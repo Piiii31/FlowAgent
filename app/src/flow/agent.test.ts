@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+import {
+  mentionEntries,
+  mentionParts,
+  sameFlow,
+  commandsMatching,
+  contextShare,
+  lastAsk,
+  insertMention,
+  nextMode,
+  splitProposal,
+  splitSkills,
+  skillRequest,
+  tokens,
+  triggerAt,
+  voiceTypingHere,
+} from "./agent";
+import type { ChatItem } from "./chat";
+
+describe("the microphone", () => {
+  const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/140.0";
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+  const linux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15";
+
+  it("is offered on Windows, which has voice typing", () => {
+    expect(voiceTypingHere(windows)).toBe(true);
+  });
+
+  it("is left out where the app cannot open dictation", () => {
+    expect(voiceTypingHere(mac)).toBe(false);
+    expect(voiceTypingHere(linux)).toBe(false);
+  });
+});
+
+describe("a changed flow inside an answer", () => {
+  const file = "---\nflowagent: 1\nname: x\n---\n# x\n\n```flow\nnodes: []\n```";
+
+  it("is cut out, with what was said around it", () => {
+    const text = `I added a check.\n\n<flow-file>\n${file}\n</flow-file>\n\nPress Run to try it.`;
+
+    expect(splitProposal(text)).toEqual({
+      before: "I added a check.",
+      file,
+      after: "Press Run to try it.",
+      writing: false,
+    });
+  });
+
+  it("is held back while it is still being written", () => {
+    const text = "I added a check.\n\n<flow-file>\n---\nflowagent: 1";
+
+    expect(splitProposal(text)).toEqual({
+      before: "I added a check.",
+      file: null,
+      after: "",
+      writing: true,
+    });
+  });
+
+  it("is not looked for where the marks are only talked about", () => {
+    const text = "Put it between <flow-file> and </flow-file> marks.";
+
+    expect(splitProposal(text)).toEqual({ before: text, file: null, after: "", writing: false });
+  });
+
+  it("takes the last one when Claude writes it twice", () => {
+    const text = "<flow-file>\none\n</flow-file>\nBetter:\n<flow-file>\ntwo\n</flow-file>";
+
+    expect(splitProposal(text)).toEqual({ before: "Better:", file: "two", after: "", writing: false });
+  });
+});
+
+describe("what typing / or @ asks for", () => {
+  it("opens the commands for a slash that starts the message", () => {
+    expect(triggerAt("/mod", 4)).toEqual({ kind: "command", query: "mod", from: 0, to: 4 });
+    expect(triggerAt("/", 1)).toEqual({ kind: "command", query: "", from: 0, to: 1 });
+  });
+
+  it("leaves a slash in the middle of a sentence alone", () => {
+    expect(triggerAt("read src/app", 12)).toBe(null);
+    expect(triggerAt("this /or that", 8)).toBe(null);
+  });
+
+  it("opens the files for an @ that starts a word", () => {
+    expect(triggerAt("look at @rea", 12)).toEqual({ kind: "mention", query: "rea", from: 8, to: 12 });
+    expect(triggerAt("mail me@here", 12)).toBe(null);
+  });
+
+  it("closes once the word is finished", () => {
+    expect(triggerAt("/model now", 10)).toBe(null);
+    expect(triggerAt("@a.txt ", 7)).toBe(null);
+  });
+
+  it("puts a chosen file where the @ was", () => {
+    const at = triggerAt("look at @rea please", 12)!;
+
+    expect(insertMention("look at @rea please", at, "docs/readme.md")).toEqual({
+      text: "look at @docs/readme.md please",
+      caret: 24,
+    });
+  });
+
+  it("adds a space after a mention at the end", () => {
+    expect(insertMention("", { kind: "mention", query: "", from: 0, to: 0 }, "a.txt")).toEqual({
+      text: "@a.txt ",
+      caret: 7,
+    });
+  });
+});
+
+describe("the command menu", () => {
+  const all = [
+    { id: "new", section: "Conversation", label: "New conversation" },
+    { id: "model-opus", section: "Model", label: "Model: Opus", words: "change" },
+    { id: "mode-plan", section: "Modes", label: "Plan mode" },
+  ];
+
+  it("shows everything until something is typed", () => {
+    expect(commandsMatching(all, "")).toEqual(all);
+  });
+
+  it("finds by any part of the name, the section or its other words", () => {
+    expect(commandsMatching(all, "opus").map((c) => c.id)).toEqual(["model-opus"]);
+    expect(commandsMatching(all, "CONVERS").map((c) => c.id)).toEqual(["new"]);
+    expect(commandsMatching(all, "change").map((c) => c.id)).toEqual(["model-opus"]);
+    expect(commandsMatching(all, "mode plan").map((c) => c.id)).toEqual(["mode-plan"]);
+    expect(commandsMatching(all, "zzz")).toEqual([]);
+  });
+});
+
+describe("the modes, in turn", () => {
+  it("goes round, as Shift and Tab do in Claude Code", () => {
+    expect(nextMode("ask", true)).toBe("edits");
+    expect(nextMode("edits", true)).toBe("plan");
+    expect(nextMode("plan", true)).toBe("auto");
+    expect(nextMode("auto", true)).toBe("ask");
+  });
+
+  it("passes over Auto for a model without it", () => {
+    expect(nextMode("plan", false)).toBe("ask");
+  });
+});
+
+describe("how full the conversation is", () => {
+  it("is the share of the model's window", () => {
+    expect(contextShare(50_000, 200_000)).toBe(25);
+    expect(contextShare(300_000, 200_000)).toBe(100);
+  });
+
+  it("takes the usual window until the model has said", () => {
+    expect(contextShare(20_000, null)).toBe(10);
+    expect(contextShare(0, null)).toBe(0);
+  });
+
+  it("writes token counts shortly", () => {
+    expect(tokens(850)).toBe("850");
+    expect(tokens(23_400)).toBe("23k");
+    expect(tokens(1_000_000)).toBe("1M");
+    expect(tokens(1_500_000)).toBe("1.5M");
+  });
+});
+
+describe("files to mention", () => {
+  const entries = [
+    { name: "src", dir: true },
+    { name: "README.md", dir: false },
+    { name: "readme-old.txt", dir: false },
+    { name: "notes.txt", dir: false },
+  ];
+
+  it("looks in the folder that was typed so far", () => {
+    expect(mentionParts("")).toEqual({ dir: "", prefix: "" });
+    expect(mentionParts("rea")).toEqual({ dir: "", prefix: "rea" });
+    expect(mentionParts("src/flow/ch")).toEqual({ dir: "src/flow", prefix: "ch" });
+    expect(mentionParts("src\\fl")).toEqual({ dir: "src", prefix: "fl" });
+  });
+
+  it("offers what starts as typed, folders first, whatever the capitals", () => {
+    expect(mentionEntries(entries, "", "read")).toEqual([
+      { path: "README.md", dir: false },
+      { path: "readme-old.txt", dir: false },
+    ]);
+    expect(mentionEntries(entries, "", "")[0]).toEqual({ path: "src/", dir: true });
+  });
+
+  it("says the path from the working folder, and offers only a few", () => {
+    const many = Array.from({ length: 30 }, (_, n) => ({ name: `f${n}`, dir: false }));
+
+    expect(mentionEntries(entries, "docs", "not")).toEqual([{ path: "docs/notes.txt", dir: false }]);
+    expect(mentionEntries(many, "", "f")).toHaveLength(8);
+  });
+});
+
+describe("the flow a change was written about", () => {
+  const about = (name: string, path: string | null = null) => ({ name, path });
+
+  it("is the open one when the file is, whatever it is called now", () => {
+    expect(sameFlow(about("Old", "C:/a.md"), about("New", "C:/a.md"))).toBe(true);
+  });
+
+  it("goes by the name when a file is not known", () => {
+    expect(sameFlow(about("A"), about("A", "C:/a.md"))).toBe(true);
+    expect(sameFlow(about("A"), about("B"))).toBe(false);
+  });
+
+  it("is another one when both have files and they differ", () => {
+    expect(sameFlow(about("A", "C:/a.md"), about("A", "C:/b.md"))).toBe(false);
+  });
+});
+
+describe("a request for skills inside an answer", () => {
+  const needs = '[{"step": "write", "search": "word documents", "repos": ["anthropics/skills"]}]';
+
+  it("is taken out of what is shown", () => {
+    const text = `I will look for one.\n\n<skills-needed>\n${needs}\n</skills-needed>\n\nThat is all.`;
+
+    expect(splitSkills(text)).toEqual({
+      text: "I will look for one.\n\n\nThat is all.",
+      needs: [{ step: "write", search: "word documents", repos: ["anthropics/skills"] }],
+      writing: false,
+    });
+  });
+
+  it("is hidden while it is still being written", () => {
+    expect(splitSkills('One moment.\n<skills-needed>\n[{"step": "wri')).toEqual({
+      text: "One moment.",
+      needs: [],
+      writing: true,
+    });
+  });
+
+  it("leaves an answer without one as it was", () => {
+    const text = "Use `<skills-needed>` to ask.\n\n";
+
+    expect(splitSkills(text)).toEqual({ text, needs: [], writing: false });
+  });
+
+  it("is read even when it is wrapped in a code block", () => {
+    const text = `<skills-needed>\n\`\`\`json\n${needs}\n\`\`\`\n</skills-needed>`;
+
+    expect(splitSkills(text).needs).toHaveLength(1);
+  });
+
+  it("drops what is not a step and words to search with, and keeps only a few", () => {
+    const list = [
+      { step: "a", search: "one" },
+      { step: "", search: "two" },
+      { step: "c" },
+      "d",
+      ...["e", "f", "g", "h", "i", "j"].map((step) => ({ step, search: "words", repos: "no" })),
+    ];
+    const text = `<skills-needed>\n${JSON.stringify(list)}\n</skills-needed>`;
+
+    const { needs: kept } = splitSkills(text);
+
+    expect(kept.map((need) => need.step)).toEqual(["a", "e", "f", "g", "h"]);
+    expect(kept[0].repos).toEqual([]);
+    expect(splitSkills("<skills-needed>\nnot json\n</skills-needed>").needs).toEqual([]);
+  });
+
+  it("is what the button on a step asks for", () => {
+    expect(skillRequest("write")).toBe('Find a skill for the step "write".');
+  });
+});
+
+describe("what the last answer asked for", () => {
+  const block = (step: string) => `<skills-needed>\n[{"step": "${step}", "search": "words"}]\n</skills-needed>`;
+  const about = { name: "news", path: null };
+  const file = "---\nflowagent: 1\nname: news\n---";
+
+  it("is gathered from every part of it, with the changed flow and what it was about", () => {
+    const items: ChatItem[] = [
+      { type: "you", text: "before", about },
+      { type: "claude", text: block("old") },
+      { type: "you", text: "now", about },
+      { type: "claude", text: `<flow-file>\n${file}\n</flow-file>\n${block("write")}` },
+      { type: "tool", id: "1", name: "Read", summary: "x", state: "ok" },
+      { type: "claude", text: block("check") },
+    ];
+
+    const asked = lastAsk(items);
+
+    expect(asked?.needs.map((need) => need.step)).toEqual(["write", "check"]);
+    expect(asked?.file).toBe(file);
+    expect(asked?.about).toEqual(about);
+  });
+
+  it("is nothing when the last answer asked for none", () => {
+    expect(lastAsk([{ type: "you", text: "a", about }, { type: "claude", text: block("write") }, { type: "you", text: "b" }])).toBeNull();
+    expect(lastAsk([])).toBeNull();
+  });
+});

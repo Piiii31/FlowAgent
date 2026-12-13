@@ -1,0 +1,273 @@
+import { useEffect, useState } from "react";
+import { api } from "../../api";
+import { sameFlow } from "../../flow/agent";
+import { ago, money } from "../../flow/form";
+import type { Flow } from "../../flow/types";
+import type { Talk } from "../../useChat";
+import { Dialog } from "../Dialog";
+import type { SkillChoice } from "../Extras";
+import { Check, ChevronDown, MessageSquare, MonitorSmartphone, Sparkles, SquarePen, Trash2 } from "../icons";
+import { IconButton } from "../kit/IconButton";
+import { Menu, type MenuEntry } from "../kit/Menu";
+import { showToast } from "../kit/toasts";
+import { Composer } from "./Composer";
+import { Proposal } from "./Proposal";
+import { SkillCard, type SkillHand } from "./SkillCard";
+import { Transcript } from "./Transcript";
+
+/** The flow beside the panel, and how a change is put into it. */
+export interface CanvasHand {
+  flow: Flow;
+  path: string | null;
+  step: string | null;
+  /** A run draws on the canvas, so nothing can be applied until it ends. */
+  running: boolean;
+  onApply: (flow: Flow) => void;
+  skills: SkillHand;
+}
+
+interface Props {
+  talk: Talk;
+  folder: string;
+  defaultModel: string;
+  /** Left out where there is no flow to talk about. */
+  canvas?: CanvasHand;
+}
+
+const IDEAS = {
+  folder: ["Explain what is in this folder", "Find problems here and suggest fixes", "Write a README for this project"],
+  flow: ["Explain what this flow does", "Make it cheaper without losing quality", "Add a step that checks the result"],
+  blank: ["Make a flow that researches a topic and checks the facts", "What kinds of steps are there?"],
+};
+
+/** Claude, beside the work: what was said, and the box to say more in. */
+export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
+  const { chat } = talk;
+  const [skills, setSkills] = useState<SkillChoice[]>([]);
+  /** Which question is on the screen. */
+  const [asking, setAsking] = useState<"remote" | "forget" | null>(null);
+
+  useEffect(() => {
+    if (!folder) return;
+    api.skillChoices(folder).then(setSkills, () => setSkills([]));
+  }, [folder]);
+
+  const first = chat.items.find((item) => item.type === "you");
+  const title = first?.type === "you" ? first.text.trim().split("\n")[0] : "New conversation";
+  const connected = chat.remote.state !== "off";
+  const elsewhere = chat.items.length > 0 && chat.folder !== folder;
+  // A turn asked from another device can be left behind: the connection is let go.
+  const locked = chat.busy && !connected;
+  const mine = talk.past.filter((one) => one.folder === folder);
+
+  const history: (MenuEntry | null)[] = mine.length
+    ? [
+        ...mine.map((one) => ({
+          id: one.id,
+          label: one.title,
+          hint: `${ago(one.at / 1000, Date.now())}${one.cost ? `, ${money(one.cost)}` : ""}`,
+          icon: one.id === chat.session ? <Check size={16} /> : <MessageSquare size={16} />,
+          disabled: locked,
+          run: () => talk.resume(one),
+        })),
+        null,
+        { label: "Forget past conversations…", icon: <Trash2 size={16} />, run: () => setAsking("forget") },
+      ]
+    : [{ label: "No past conversations in this folder", disabled: true, run: () => {} }];
+
+  const toggleRemote = () => {
+    if (connected) talk.remoteOff();
+    else if (!folder) showToast({ kind: "info", text: "Choose a working folder first." });
+    else setAsking("remote");
+  };
+
+  const ideas = !canvas ? IDEAS.folder : canvas.flow.graph.nodes.length ? IDEAS.flow : IDEAS.blank;
+
+  return (
+    <section className="agent" aria-label="Claude">
+      <header className="agent-head">
+        <Menu
+          trigger={
+            <button type="button" className="agent-title" title="Past conversations">
+              <span>{title}</span>
+              <ChevronDown size={14} aria-hidden="true" />
+            </button>
+          }
+          entries={history}
+        />
+        <span className="grow" />
+        {chat.cost > 0 && (
+          <span className="hint" title="What this conversation has cost">
+            {money(chat.cost)}
+          </span>
+        )}
+        <IconButton
+          label={connected ? "Turn Remote Control off" : "Remote Control"}
+          aria-pressed={connected}
+          icon={<MonitorSmartphone size={17} aria-hidden="true" />}
+          onClick={toggleRemote}
+        />
+        <IconButton
+          label="New conversation"
+          icon={<SquarePen size={17} aria-hidden="true" />}
+          disabled={locked || !chat.items.length}
+          onClick={talk.clear}
+        />
+      </header>
+
+      {connected && (
+        <p className="agent-remote" data-state={chat.remote.state} role="status">
+          <span className="agent-remote-dot" aria-hidden="true" />
+          {chat.remote.state === "connecting" ? (
+            <span>Connecting Remote Control…</span>
+          ) : (
+            <span>
+              Remote Control is active.{" "}
+              <button
+                type="button"
+                className="link"
+                onClick={() =>
+                  api.openClaudeLink(chat.remote.url ?? "").catch((e) => showToast({ kind: "error", text: String(e) }))
+                }
+              >
+                Open on claude.ai
+              </button>
+            </span>
+          )}
+          <span className="grow" />
+          <button type="button" className="btn btn-small btn-quiet" onClick={talk.remoteOff}>
+            Turn off
+          </button>
+        </p>
+      )}
+
+      <Transcript
+        talk={talk}
+        welcome={
+          <div className="agent-welcome">
+            <Sparkles size={26} aria-hidden="true" />
+            <p>
+              <strong>{canvas ? "What should this flow do?" : "What should Claude do here?"}</strong>
+            </p>
+            <p className="hint">
+              {canvas
+                ? "Ask about the flow, or say what to change. You see a change before it is applied."
+                : "It reads the files in this folder on its own, and asks before it changes anything."}
+            </p>
+            <div className="agent-ideas">
+              {ideas.map((idea) => (
+                <button
+                  key={idea}
+                  type="button"
+                  className="chip"
+                  onClick={() => {
+                    talk.setDraft(idea);
+                    document.querySelector<HTMLElement>('[aria-label="Message to Claude"]')?.focus();
+                  }}
+                >
+                  {idea}
+                </button>
+              ))}
+            </div>
+          </div>
+        }
+        proposal={(file, about) => (
+          <Proposal
+            file={file}
+            about={about}
+            canvas={canvas}
+            folder={folder}
+            browser={talk.options.browser}
+            onFix={(problem) =>
+              talk.setDraft(`That change could not be applied: ${problem}. Please fix it and send the whole file again.`)
+            }
+          />
+        )}
+        skills={(needs, about) => (
+          <SkillCard
+            needs={needs}
+            hand={
+              canvas && about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
+                ? canvas.skills
+                : null
+            }
+          />
+        )}
+      />
+
+      {elsewhere && (
+        <p className="warn mx-3">This conversation was about another folder. Your next message starts a new one here.</p>
+      )}
+
+      <Composer
+        talk={talk}
+        folder={folder}
+        defaultModel={defaultModel}
+        canvas={canvas}
+        skills={skills}
+        onRemote={toggleRemote}
+        onNew={() => !locked && talk.clear()}
+      />
+
+      {asking === "remote" && (
+        <Dialog
+          title="Turn on Remote Control?"
+          onClose={() => setAsking(null)}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setAsking(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setAsking(null);
+                  talk.remoteOn(folder, defaultModel);
+                }}
+              >
+                Turn on
+              </button>
+            </>
+          }
+        >
+          <p>You can then follow this conversation, and go on with it, from claude.ai and the Claude app.</p>
+          <ul className="agent-remote-facts">
+            <li>Claude stays running on this computer, so FlowAgent has to stay open.</li>
+            <li>
+              Whoever is signed in to your claude.ai account can send it messages, and approve what it does in{" "}
+              <span className="mono">{folder}</span>.
+            </li>
+            <li>The conversation goes through claude.ai.</li>
+          </ul>
+          <p className="hint">It needs Claude Code signed in with a claude.ai account, not an API key.</p>
+        </Dialog>
+      )}
+      {asking === "forget" && (
+        <Dialog
+          title="Forget past conversations?"
+          onClose={() => setAsking(null)}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setAsking(null)}>
+                Keep them
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  setAsking(null);
+                  talk.forgetPast();
+                }}
+              >
+                Forget them
+              </button>
+            </>
+          }
+        >
+          <p>FlowAgent forgets its list of past conversations, in every folder. What Claude Code keeps is not touched.</p>
+        </Dialog>
+      )}
+    </section>
+  );
+}

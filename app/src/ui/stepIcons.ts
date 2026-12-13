@@ -1,0 +1,34 @@
+import type { NodeType } from "../flow/types";
+import {
+  CombineDuo as Combine,
+  MessagesSquareDuo as MessagesSquare,
+  PauseDuo as Pause,
+  RepeatDuo as Repeat,
+  SparkleDuo as Sparkle,
+  SplitDuo as Split,
+  WorkflowDuo as Workflow,
+  type IconType,
+} from "./icons";
+
+/** One picture for each kind of step, the same wherever it is shown. */
+export const STEP_ICONS: Record<NodeType, IconType> = {
+  agent: Sparkle,
+  split: Split,
+  debate: MessagesSquare,
+  merge: Combine,
+  loop: Repeat,
+  checkpoint: Pause,
+  flow: Workflow,
+};
+
+/** The colour behind that picture: rose where Claude does the work, lime where
+ *  work is only moved around, amber where it waits for a person. */
+export const STEP_TONES: Record<NodeType, "rose" | "lime" | "amber"> = {
+  agent: "rose",
+  debate: "rose",
+  split: "lime",
+  merge: "lime",
+  flow: "lime",
+  loop: "lime",
+  checkpoint: "amber",
+};

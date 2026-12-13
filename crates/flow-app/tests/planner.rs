@@ -1,0 +1,296 @@
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flow_app::{CreateError, CreateOptions, Pick, PlanTurn, Planner};
+use flow_core::NodeKind;
+use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session};
+use serde_json::json;
+use skill_hub::Hub;
+use tokio::sync::mpsc::UnboundedSender;
+
+mod common;
+use common::{hub, web};
+
+/// Answers in order. A planning answer costs 0.1 more than the last in its
+/// conversation, as the real CLI reports it; choosing skills costs 0.05.
+/// `hang` never answers.
+#[derive(Default)]
+struct Scripted {
+    answers: Mutex<Vec<String>>,
+    asked: Mutex<Vec<ClaudeRequest>>,
+    total: Mutex<f64>,
+}
+
+fn scripted(answers: &[String]) -> Scripted {
+    let engine = Scripted::default();
+    engine.say(answers);
+    engine
+}
+
+impl Scripted {
+    fn say(&self, answers: &[String]) {
+        let mut queue: Vec<String> = answers.iter().rev().cloned().collect();
+        queue.append(&mut self.answers.lock().unwrap());
+        *self.answers.lock().unwrap() = queue;
+    }
+
+    fn asked(&self) -> Vec<ClaudeRequest> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Engine for Scripted {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        // A call with no session reads skills.
+        let reads_skills = matches!(req.session, Session::None);
+        self.asked.lock().unwrap().push(req);
+        let text = self.answers.lock().unwrap().pop().expect("an answer");
+        if text == "hang" {
+            std::future::pending::<()>().await;
+        }
+        let cost_usd = match reads_skills {
+            true => 0.05,
+            false => {
+                let mut total = self.total.lock().unwrap();
+                *total += 0.1;
+                *total
+            }
+        };
+        Ok(NodeResult {
+            subtype: "success".into(),
+            structured: serde_json::from_str(&text).ok(),
+            text,
+            cost_usd,
+            ..Default::default()
+        })
+    }
+}
+
+const FLOW: &str = "---\nflowagent: 1\nname: News\npermissions: [WebSearch]\n---\n# News\n\n```flow\nnodes:\n  - { id: a, type: agent, model: haiku, effort: low, prompt: write }\n  - { id: b, type: agent, model: sonnet, mode: auto, prompt: send }\nedges:\n  - a -> b\n```\n";
+
+fn plan(summary: &str) -> String {
+    json!({
+        "summary": summary,
+        "flow": FLOW,
+        "needs": [{ "step": "a", "search": "news writing", "repos": ["claude/found"] }],
+    })
+    .to_string()
+}
+
+/// What the reading model answers: these are good, and nothing is said of the rest.
+fn picks(ids: &[(&str, &str)]) -> String {
+    let verdicts: Vec<_> = ids
+        .iter()
+        .map(|(step, id)| {
+            json!({ "step": step, "id": id, "fits": true, "quality": "good",
+                    "why": "it helps", "warnings": [] })
+        })
+        .collect();
+    json!({ "verdicts": verdicts }).to_string()
+}
+
+const NEWS: &str = "anthropics/skills/skills/zz-news-writing";
+const REPORTER: &str = "claude/found/zz-reporter";
+
+fn pick(step: &str, id: &str) -> Pick {
+    Pick {
+        step: step.into(),
+        id: id.into(),
+        why: String::new(),
+    }
+}
+
+fn turn(message: &str, restart: bool, folder: &Path) -> PlanTurn {
+    PlanTurn {
+        message: message.into(),
+        restart,
+        options: CreateOptions::default(),
+        folder: folder.into(),
+        connectors: Vec::new(),
+        about_connectors: Default::default(),
+        reading_model: "claude-haiku-5-5".into(),
+    }
+}
+
+fn agent_skills(flow: &flow_core::Flow, id: &str) -> Vec<String> {
+    match &flow.graph.nodes.iter().find(|n| n.id == id).unwrap().kind {
+        NodeKind::Agent(agent) => agent.skills.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plan_comes_with_its_skills_and_what_it_may_do() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("Writes the news."), picks(&[("a", NEWS)])]);
+    let said = Mutex::new(Vec::new());
+
+    let view = Planner::default()
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &hub(),
+            &|line| said.lock().unwrap().push(line),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(view.summary, "Writes the news.");
+    assert_eq!(view.flow.meta.name, "News");
+    assert_eq!(view.description.permissions, ["WebSearch"]);
+    assert_eq!(view.description.auto, ["b"]);
+    assert_eq!(view.picks, [pick_with(&view.picks[0], "a", NEWS)]);
+    assert_eq!(view.skills.len(), 1);
+    assert_eq!(view.skills[0].id, NEWS);
+    assert!((view.cost_usd - 0.15).abs() < 1e-9, "{}", view.cost_usd);
+    assert!(view.problems.is_empty(), "{:?}", view.problems);
+    // Nothing is installed before approval.
+    assert!(!folder.path().join(".claude").exists());
+    assert!(said.lock().unwrap().iter().any(|l| l.contains("GitHub")));
+    // Skills are read by the cheap model, not the one that plans.
+    assert_eq!(engine.asked()[1].model.as_deref(), Some("claude-haiku-5-5"));
+}
+
+fn pick_with(like: &Pick, step: &str, id: &str) -> Pick {
+    Pick {
+        why: like.why.clone(),
+        ..pick(step, id)
+    }
+}
+
+#[tokio::test]
+async fn a_change_continues_the_conversation_and_a_new_description_starts_over() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("one"), picks(&[]), plan("two"), picks(&[])]);
+    let planner = Planner::default();
+    let hub = hub();
+
+    let first = turn("news please", true, folder.path());
+    planner.turn(first, &engine, &hub, &|_| {}).await.unwrap();
+    let change = turn("shorter", false, folder.path());
+    let view = planner.turn(change, &engine, &hub, &|_| {}).await.unwrap();
+
+    assert_eq!(view.summary, "two");
+    // 0.1 + 0.05 for the first turn, then 0.1 more and 0.05.
+    assert!((view.cost_usd - 0.3).abs() < 1e-9, "{}", view.cost_usd);
+    let asked = engine.asked();
+    let Session::New(id) = &asked[0].session else {
+        panic!("{:?}", asked[0].session);
+    };
+    assert_eq!(asked[2].session, Session::Resume(id.clone()));
+
+    engine.say(&[plan("three"), picks(&[])]);
+    let fresh = turn("something else", true, folder.path());
+    let view = planner.turn(fresh, &engine, &hub, &|_| {}).await.unwrap();
+    assert!(matches!(engine.asked()[4].session, Session::New(_)));
+    assert!(view.cost_usd > 0.0);
+}
+
+#[tokio::test]
+async fn stopping_keeps_the_plan_there_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Arc::new(scripted(&[
+        plan("one"),
+        picks(&[("a", NEWS)]),
+        "hang".into(),
+    ]));
+    let planner = Arc::new(Planner::default());
+    let first = turn("news please", true, folder.path());
+    planner
+        .turn(first, &*engine, &hub(), &|_| {})
+        .await
+        .unwrap();
+
+    let running = {
+        let (planner, engine) = (planner.clone(), engine.clone());
+        let change = turn("shorter", false, folder.path());
+        tokio::spawn(async move {
+            let hub = hub();
+            planner.turn(change, &*engine, &hub, &|_| {}).await
+        })
+    };
+    while engine.asked().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(planner.stop());
+    assert!(matches!(running.await.unwrap(), Err(CreateError::Stopped)));
+    // Nothing is left to stop.
+    assert!(!planner.stop());
+
+    let approved = planner
+        .approve(&hub(), &[pick("a", NEWS)], false)
+        .await
+        .unwrap();
+    assert_eq!(agent_skills(&approved.flow, "a"), ["zz-news-writing"]);
+}
+
+#[tokio::test]
+async fn approving_installs_what_was_ticked_where_the_plan_was_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("one"), picks(&[("a", NEWS), ("a", REPORTER)])]);
+    let planner = Planner::default();
+    let first = turn("news please", true, folder.path());
+    planner.turn(first, &engine, &hub(), &|_| {}).await.unwrap();
+
+    // Only what was found, for steps the plan has.
+    let unknown = [pick("a", "someone/else")];
+    assert!(planner.approve(&hub(), &unknown, true).await.is_err());
+    let ghost = [pick("ghost", NEWS)];
+    assert!(planner.approve(&hub(), &ghost, true).await.is_err());
+    // A risky one needs a yes.
+    let risky = [pick("a", REPORTER)];
+    assert!(planner.approve(&hub(), &risky, false).await.is_err());
+    assert!(!folder.path().join(".claude").exists());
+
+    let approved = planner
+        .approve(&hub(), &[pick("a", NEWS), pick("a", REPORTER)], true)
+        .await
+        .unwrap();
+    assert!(approved.notes.is_empty(), "{:?}", approved.notes);
+    assert_eq!(
+        agent_skills(&approved.flow, "a"),
+        ["zz-news-writing", "zz-reporter"]
+    );
+    let installed = folder
+        .path()
+        .join(".claude/skills/zz-news-writing/SKILL.md");
+    assert!(fs::read_to_string(installed)
+        .unwrap()
+        .contains("Lead first."));
+}
+
+#[tokio::test]
+async fn a_github_limit_still_gives_the_plan() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("one")]);
+    let mut limited = web();
+    limited.limited = true;
+
+    let view = Planner::default()
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &Hub::new(limited),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(view.flow.meta.name, "News");
+    assert!(view.picks.is_empty() && view.skills.is_empty());
+    assert!(!view.problems.is_empty());
+    // With nothing to read, no skill reading call is made.
+    assert_eq!(engine.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn there_is_nothing_to_approve_before_a_plan() {
+    let planner = Planner::default();
+    assert!(planner.approve(&hub(), &[], false).await.is_err());
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="FlowAgent. Build. Automate. Flow.">
+  <clipPath id="r"><rect width="1280" height="320" rx="28"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="1280" height="320" fill="#24262B"/>
+    <path d="M640 320C840 300 900 190 1040 200C1150 208 1210 140 1280 100V320Z" fill="#9BEA52" opacity=".28"/>
+    <path d="M780 320C940 312 970 236 1100 252C1190 262 1230 214 1280 180V320Z" fill="#FE3494" opacity=".45"/>
+    <g fill="none" stroke-width="42" stroke-linecap="round">
+      <path d="M112 186L166 102" stroke="#9BEA52"/>
+      <path d="M186 186L240 102" stroke="#FE3494"/>
+    </g>
+    <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+      <text x="298" y="164" font-size="96" font-weight="800" fill="#FFFFFF">FlowAgent</text>
+      <text x="304" y="212" font-size="32" font-weight="600" fill="#9BEA52">Build. Automate. Flow.</text>
+      <text x="112" y="268" font-size="24" fill="#C7C9D1">AI workflows and small apps, run by your own Claude Code.</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,93 @@
+use std::fs;
+
+use flow_app::{pin_skills, problems, read_flow, write_flow};
+use flow_core::parse;
+
+const FLOW: &str = "---\nflowagent: 1\nname: t\n---\nNotes\n\n```flow\nnodes:\n  - { id: a, type: agent, prompt: x }\n```\n";
+
+#[test]
+fn a_flow_file_is_read_and_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.md");
+    fs::write(&path, FLOW).unwrap();
+    let flow = read_flow(&path).unwrap();
+    assert_eq!(flow.meta.name, "t");
+
+    let copy = dir.path().join("copy.md");
+    write_flow(&copy, &flow).unwrap();
+    assert_eq!(read_flow(&copy).unwrap(), flow);
+}
+
+#[test]
+fn files_that_are_too_big_or_not_flows_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.md");
+    fs::write(&path, "x".repeat(2_000_000)).unwrap();
+    assert!(read_flow(&path).unwrap_err().contains("too big"));
+    fs::write(&path, "just notes").unwrap();
+    assert!(read_flow(&path).unwrap_err().contains("front matter"));
+    assert!(read_flow(&dir.path().join("none.md")).is_err());
+}
+
+#[test]
+fn problems_lists_everything_that_would_stop_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(problems(&parse(FLOW).unwrap(), dir.path()).is_empty());
+
+    let mut broken = parse(FLOW).unwrap();
+    broken.graph.nodes.push(broken.graph.nodes[0].clone());
+    broken.meta.budget_usd = Some(-1.0);
+    let found = problems(&broken, dir.path());
+    assert!(found.len() >= 2, "{found:?}");
+
+    let skilled = parse(&FLOW.replace("prompt: x", "prompt: x, skills: [absent-zz]")).unwrap();
+    let found = problems(&skilled, dir.path());
+    assert!(
+        found.len() == 1 && found[0].contains("absent-zz"),
+        "{found:?}"
+    );
+}
+
+/// A skill in the folder's own skills, installed by FlowAgent when `origin` is given.
+fn skill(dir: &std::path::Path, name: &str, origin: Option<&str>) {
+    let folder = dir.join(".claude").join("skills").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\ndescription: d\n---\nDo it.\n",
+    )
+    .unwrap();
+    if let Some(origin) = origin {
+        fs::write(folder.join(".flowagent.json"), origin).unwrap();
+    }
+}
+
+#[test]
+fn sharing_a_flow_says_where_its_installed_skills_come_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = format!(
+        r#"{{"repo":"o/r","path":"skills/pinned-zz","sha":"{}"}}"#,
+        "a".repeat(40)
+    );
+    skill(dir.path(), "pinned-zz", Some(&origin));
+    skill(dir.path(), "hand-made-zz", None);
+    let mut flow =
+        parse(&FLOW.replace("prompt: x", "prompt: x, skills: [pinned-zz, hand-made-zz]")).unwrap();
+
+    let unknown = pin_skills(&mut flow, dir.path());
+
+    assert_eq!(unknown, vec!["hand-made-zz".to_string()]);
+    let skills = &flow.meta.requires.skills;
+    assert_eq!(skills.len(), 1);
+    assert_eq!(
+        (skills[0].repo.as_str(), skills[0].path.as_str()),
+        ("o/r", "skills/pinned-zz")
+    );
+    assert_eq!(skills[0].git_ref, "a".repeat(40));
+
+    // The author's own pin is kept, and nothing is listed twice.
+    flow.meta.requires.skills[0].git_ref = "b".repeat(40);
+    pin_skills(&mut flow, dir.path());
+    assert_eq!(flow.meta.requires.skills.len(), 1);
+    assert_eq!(flow.meta.requires.skills[0].git_ref, "b".repeat(40));
+}

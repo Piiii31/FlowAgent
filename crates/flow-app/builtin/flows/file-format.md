@@ -1,0 +1,50 @@
+The flow file:
+
+---
+flowagent: 1
+name: <short name>
+description: <one sentence>
+inputs:              # values the person gives before a run; leave out if none
+  topic: { type: text, label: "Topic", required: true }   # type: text, url or path
+permissions: []      # tools the steps need: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, "Bash(git log *)"
+---
+# <name>
+<two or three sentences for people>
+
+```flow
+nodes:
+  - { id: write, type: agent, model: sonnet, effort: medium, prompt: "Explain {{inputs.topic}}" }
+  - { id: check, type: agent, model: haiku, effort: low, prompt: "Find mistakes in:\n{{write.output}}" }
+edges:
+  - write -> check
+```
+
+Step types:
+- agent: prompt (required), model, effort, mode, browser, skills, mcp, helpers
+- split: mode (same, or divide to write one assignment for each step after it, which reads it as {{split-id.output}}), prompt, model, effort. divide needs two or more steps after it.
+- debate: participants: [{model, effort, role, mcp}] (2 to 8), max_rounds (1 to 20), stop (agreement or rounds), prompt, judge_model
+- merge: strategy (combine, pick_best or vote), prompt, model, effort. It needs incoming edges.
+- loop: max_iterations (1 to 50), until (a condition a judge checks), body: { nodes, edges }. Inside the body {{loop-id.output}} is the previous round's result and {{loop-id.feedback}} says what to improve.
+- checkpoint: message. A person approves or edits what arrives before it goes on.
+
+Choose for every step:
+- model: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
+- effort, how much the model thinks: low (almost none), medium, high, xhigh, max. Use no more than the step needs.
+- mode: leave it out for a safe step, which uses only the listed permissions. `plan` for a step that changes files or takes actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.
+- browser: true only when a step has to use websites in the person's own browser.
+- mcp: the names of the connectors a step uses, only ones the flow already has or you are told of.
+  A step only reads the data of the person's own apps. `may_change`, which lets it write, is for
+  the person to switch on: keep it where a step has it and never add it.
+- helpers: true only where one step has many small jobs that can be done at once and you cannot
+  say how many when planning, such as checking every file in a folder. It lets the step start
+  helper agents of its own, which costs more. Where you know the jobs, give each its own step.
+  In a plan you write it as `helpers: true` on the step.
+
+Rules:
+- Ids use letters, digits, `_` and `-`, are unique in the whole file, and are never `inputs`.
+- {{inputs.name}} is an input. {{id.output}} is the result of an earlier step, which edges must lead from. An agent sees only what its prompt references; merge, debate and checkpoint also see what flows into them.
+- Edges never form a cycle; use a loop to repeat.
+- Ask for as few permissions as possible, and none for steps that only think and write.
+- A flow is shared with other people. Put no path, user name or other detail of this computer in
+  it: an example file is `report.docx`, not a full path.
+- Do not add `budget_usd`, `requires` or MCP servers.

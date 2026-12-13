@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "app/src-tauri"]
+# `cargo test` and `cargo build` skip the desktop shell, which needs the web UI.
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"

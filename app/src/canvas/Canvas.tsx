@@ -1,0 +1,551 @@
+import {
+  Background,
+  ConnectionLineType,
+  MarkerType,
+  Panel,
+  ReactFlow,
+  SelectionMode,
+  useEdgesState,
+  useNodesState,
+  type Edge,
+  useNodes,
+  useNodesInitialized,
+  useReactFlow,
+  useViewportStore,
+  type NodeChangeset,
+} from "@xyflow/react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ends, NOTIFY, START } from "../flow/ends";
+import { canConnect, isInView, layout, parseEdge } from "../flow/graph";
+import { usedBy, type ConnectorState } from "../flow/connectorStatus";
+import type { RunState } from "../flow/runState";
+import { suggestionsFor, type Finding, type Suggestion } from "../flow/skills";
+import type { Graph, McpServer } from "../flow/types";
+import { onlyAnswers } from "../flow/wire";
+import { HelpersDialog, type ShownHelper } from "../ui/HelpersDialog";
+import { Merge, Trash2 } from "../ui/icons";
+import { End, type EndNode } from "./End";
+import { Link, type LinkData } from "./Link";
+import { Station, type StationNode } from "./Station";
+import { FIT, type Point } from "./view";
+
+const nodeTypes = { station: Station, end: End };
+const edgeTypes = { link: Link };
+
+/** Where the pointer is, for a mouse or a finger. */
+const pointer = (event: MouseEvent | TouchEvent) =>
+  "changedTouches" in event ? event.changedTouches[0] : event;
+
+type CanvasNode = StationNode | EndNode;
+
+const ARROW = { type: MarkerType.ArrowClosed, color: "var(--wire)", width: 16, height: 16 };
+/** Brings a step that was just added into view, without changing the zoom. */
+function ShowNewSteps() {
+  const nodes = useNodes();
+  // False until every station has been measured, which fitting needs.
+  const measured = useNodesInitialized();
+  const { fitView, getZoom, getViewport, getEdges } = useReactFlow();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  const known = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!measured) return;
+    const before = known.current;
+    known.current = new Set(nodes.map((n) => n.id));
+    // A rename changes an id without adding anything.
+    if (!before || nodes.length <= before.size) return;
+    const added = nodes.filter((n) => !before.has(n.id));
+    const view = getViewport();
+    const seen = added.every((n) => {
+      // Room for the small toolbar under the new step too.
+      const box = { ...n.position, width: n.measured?.width ?? 0, height: (n.measured?.height ?? 0) + 56 };
+      return isInView(box, view, { width, height });
+    });
+    // Nothing moves under someone who can already see what they added.
+    if (seen) return;
+    // The step it follows comes into the frame too, so you know where you are.
+    const from = getEdges()
+      .filter((edge) => added.some((n) => n.id === edge.target))
+      .map((edge) => ({ id: edge.source }));
+    const zoom = getZoom();
+    void fitView({ nodes: [...from, ...added], minZoom: zoom, maxZoom: zoom, duration: 200 });
+  }, [nodes, measured, fitView, getZoom, getViewport, getEdges, width, height]);
+
+  return null;
+}
+
+/** When the canvas gets smaller, what was all in view stays all in view. A view
+ *  that someone panned themselves is left alone. */
+function KeepInView() {
+  const { fitView, getViewport, getNodes } = useReactFlow();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  const before = useRef({ width, height });
+
+  useEffect(() => {
+    const was = before.current;
+    before.current = { width, height };
+    const view = getViewport();
+    const allSeen = (screen: { width: number; height: number }) =>
+      getNodes().every((n) => {
+        const box = { ...n.position, width: n.measured?.width ?? 0, height: n.measured?.height ?? 0 };
+        return isInView(box, view, screen);
+      });
+    if (allSeen(was) && !allSeen({ width, height })) void fitView(FIT);
+  }, [width, height, fitView, getViewport, getNodes]);
+
+  return null;
+}
+
+interface Props {
+  graph: Graph;
+  /** Whether to draw the dot grid. */
+  grid: boolean;
+  selected: string | null;
+  run: RunState | null;
+  /** Where a person dragged a station. Owned by whoever knows which flow this is. */
+  moved: Map<string, { x: number; y: number }>;
+  onMoved: () => void;
+  /** Counts how often the steps were put back in order. */
+  arranged: number;
+  /** Counts how often every step was asked to be selected. */
+  selectAll: number;
+  /** Whether dragging on empty space draws a box round steps, instead of moving the view. */
+  selecting: boolean;
+  /** Steps to point out as needing a fix. */
+  marked: ReadonlySet<string>;
+  /** Every step with a problem, pointed out or not: the others are ready. */
+  troubled: ReadonlySet<string>;
+  /** The Start and Notify boxes. Left out inside a Repeat step. */
+  ends?: {
+    asks: number;
+    notify: boolean;
+    onStart: () => void;
+    onNotify: () => void;
+  };
+  /** What can be done to the flow here. Left out while it cannot change. */
+  actions?: {
+    add: (id: string, at: Point) => void;
+    duplicate: (id: string) => void;
+    remove: (id: string) => void;
+    connect: (from: string, to: string) => void;
+    /** A step in the line between two; one end is left out beside Start or Notify. */
+    insert: (from: string | undefined, to: string | undefined, at: Point) => void;
+    cut: (from: string, to: string) => void;
+    /** A line let go of over nothing: `place` is where on the drawing. */
+    drop: (at: Point, place: Point, ends: { after?: string; before?: string }) => void;
+    merge: (ids: string[]) => void;
+  };
+
+  /** The flow's connectors and whether each answers. */
+  connectors?: {
+    servers: McpServer[];
+    states: Record<string, ConnectorState | undefined>;
+    onCheck: (name: string) => void;
+    onKeys: (name: string) => void;
+    /** Left out, like the next, while the flow cannot change. */
+    onToggle?: (step: string, name: string, on: boolean) => void;
+    onNew?: (step: string) => void;
+  };
+  /** Skills looked for and found for the steps of this flow. */
+  finding?: Finding;
+  /** What can be done about skills. Left out while the flow cannot change. */
+  skillActions?: {
+    choose: (suggestion: Suggestion) => void;
+    find: (step: string) => void;
+  };
+
+  onSelect: (id: string | null) => void;
+  onEnter: (id: string) => void;
+  onConnect: (from: string, to: string) => void;
+  onDelete: (nodes: string[], edges: [string, string][]) => void;
+}
+
+/** The step's own id and those of the steps inside it. */
+const stepsIn = (node: Graph["nodes"][number]): string[] =>
+  node.type === "loop" || node.type === "flow" ? node.body.nodes.flatMap(stepsIn) : [node.id];
+
+/** What a step's card shows of its connectors. Only agents and debates have any. */
+function plugsOf(node: Graph["nodes"][number], connectors: Props["connectors"]) {
+  if (!connectors || (node.type !== "agent" && node.type !== "debate")) return undefined;
+  const { servers, states, onCheck, onKeys, onToggle, onNew } = connectors;
+  const used = usedBy(node);
+  return {
+    items: used.map((name) => ({
+      name,
+      config: servers.find((server) => server.name === name)?.config,
+      state: states[name],
+    })),
+    more: servers.map((server) => server.name).filter((name) => !used.includes(name)),
+    onAdd: onToggle && ((name: string) => onToggle(node.id, name, true)),
+    onNew: onNew && (() => onNew(node.id)),
+    onRemove: onToggle && ((name: string) => onToggle(node.id, name, false)),
+    onCheck,
+    onKeys,
+  };
+}
+
+/** The helpers of a step, and of the steps inside it, in the run that is shown. */
+function helpersOf(node: Graph["nodes"][number], run: RunState | null): ShownHelper[] {
+  return [...new Set([node.id, ...stepsIn(node)])].flatMap((id) => {
+    const ran = run?.nodes[id];
+    return (ran?.helpers ?? []).map((helper) => ({ ...helper, running: ran!.status === "running" }));
+  });
+}
+
+/** An agent that is handed answers and told nothing about them. */
+const bare = (node: Graph["nodes"][number]) => node.type === "agent" && onlyAnswers(node.prompt);
+
+export function Canvas(props: Props) {
+  const { graph, selected, run, moved } = props;
+  const [nodes, setNodes, onNodesChange] = useNodesState<CanvasNode>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const { screenToFlowPosition } = useReactFlow();
+  /** The line under the pointer. */
+  const [hot, setHot] = useState<string | null>(null);
+  /** Steps picked together with Ctrl or Shift, to merge them. */
+  const [group, setGroup] = useState<string[]>([]);
+  const picked = group.filter((id) => graph.nodes.some((node) => node.id === id));
+  const latestGroup = useRef<string[]>([]);
+  latestGroup.current = picked;
+  /** Set while a box is being drawn round steps. */
+  const boxing = useRef(false);
+  /** Where a line that is being drawn started. */
+  const drawing = useRef<(Point & { id: string; type: "source" | "target" }) | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  /** Whose helpers are being read, and which one was pressed. */
+  const [reading, setReading] = useState<{ step: string; id?: string } | null>(null);
+  const read = reading && graph.nodes.find((node) => node.id === reading.step);
+  const helpers = read ? helpersOf(read, run) : [];
+
+  useEffect(() => {
+    const places = layout(graph);
+    const at = Object.fromEntries(
+      graph.nodes.map((node) => [node.id, moved.get(node.id) ?? places[node.id]]),
+    );
+    const outer = props.ends && ends(graph, at);
+    setNodes((before) => {
+      const steps = graph.nodes.map((node): CanvasNode => {
+        const old = before.find((n) => n.id === node.id) as StationNode | undefined;
+        const ran = run?.nodes[node.id];
+        const waiting = run?.checkpoints.some((c) => c.node === node.id);
+        return {
+          ...old,
+          id: node.id,
+          type: "station" as const,
+          position: at[node.id],
+          selected: group.length > 0 ? group.includes(node.id) : node.id === selected,
+          data: {
+            node,
+            state: waiting ? ("waiting" as const) : ran?.status,
+            note: ran?.status === "running" ? ran.progress : undefined,
+            kept: ran?.kept,
+            // A Repeat step is doing what the steps inside it are.
+            doing: stepsIn(node)
+              .map((id) => (run?.nodes[id]?.status === "running" ? run.nodes[id].doing : undefined))
+              .find(Boolean),
+            problem: props.marked.has(node.id),
+            ready: !props.troubled.has(node.id) && !bare(node),
+            bare: bare(node),
+            onAdd: props.actions && ((at: Point) => props.actions!.add(node.id, at)),
+            onDuplicate: props.actions && (() => props.actions!.duplicate(node.id)),
+            onRemove: props.actions && (() => props.actions!.remove(node.id)),
+            targets: graph.nodes.map((n) => n.id).filter((id) => canConnect(graph, node.id, id)),
+            onConnectTo: props.actions && ((to: string) => props.actions!.connect(node.id, to)),
+            tools: group.length < 2,
+            looking: stepsIn(node).some((id) => props.finding?.looking.includes(id)),
+            offered: props.finding && suggestionsFor(props.finding, node),
+            onSkill: props.skillActions?.choose,
+            onFindSkill: props.skillActions && (() => props.skillActions!.find(node.id)),
+            plugs: plugsOf(node, props.connectors),
+            helpers: {
+              items: helpersOf(node, run),
+              onRead: (id?: string) => setReading({ step: node.id, id }),
+            },
+          },
+        };
+      });
+      if (!outer) return steps;
+      const fixed = (id: string, position: { x: number; y: number }, data: EndNode["data"]) => ({
+        ...(before.find((n) => n.id === id) as EndNode | undefined),
+        id,
+        type: "end" as const,
+        position,
+        data,
+        draggable: false,
+        selectable: false,
+        deletable: false,
+        connectable: false,
+        // The card is a button, so the box around it needs no stop of its own.
+        focusable: false,
+      });
+      const { asks, notify, onStart, onNotify } = props.ends!;
+      return [
+        fixed(START, outer.start, { end: "start", asks, onPress: onStart }),
+        ...steps,
+        fixed(NOTIFY, outer.notify, { end: "notify", on: notify, onPress: onNotify }),
+      ];
+    });
+    const can = props.actions;
+    setEdges((before) => [
+      ...graph.edges.map((text) => {
+        const [from, to] = parseEdge(text);
+        const data: LinkData = can
+          ? {
+              addLabel: `Add a step between ${from} and ${to}`,
+              onAdd: (spot) => can.insert(from, to, spot),
+              cutLabel: `Remove the line from ${from} to ${to}`,
+              onCut: () => can.cut(from, to),
+            }
+          : {};
+        return {
+          id: text,
+          source: from,
+          target: to,
+          type: "link",
+          data,
+          selected: before.find((e) => e.id === text)?.selected,
+          markerEnd: ARROW,
+        };
+      }),
+      ...(outer ? outer.edges : []).map(([from, to]) => {
+        const data: LinkData = !can
+          ? {}
+          : from === START
+            ? { addLabel: `Add a step before ${to}`, onAdd: (spot) => can.insert(undefined, to, spot) }
+            : { addLabel: `Add a step after ${from}`, onAdd: (spot) => can.insert(from, undefined, spot) };
+        return {
+          id: `${from} -> ${to}`,
+          source: from,
+          target: to,
+          type: "link",
+          data,
+          markerEnd: ARROW,
+          selectable: false,
+          deletable: false,
+          focusable: false,
+        };
+      }),
+    ]);
+  }, [
+    graph,
+    selected,
+    run,
+    moved,
+    props.arranged,
+    props.marked,
+    props.troubled,
+    props.actions,
+    props.ends,
+    props.finding,
+    props.skillActions,
+    props.connectors,
+    group,
+    setNodes,
+    setEdges,
+  ]);
+
+  // A step chosen from outside (one just added, say) ends a group picked together.
+  useEffect(() => {
+    if (selected) setGroup([]);
+  }, [selected]);
+
+  // Every step, picked together. One step is only selected, as a click would.
+  useEffect(() => {
+    if (props.selectAll === 0) return;
+    const ids = graph.nodes.map((node) => node.id);
+    if (ids.length === 0) return;
+    setGroup(ids.length > 1 ? ids : []);
+    props.onSelect(ids.length > 1 ? null : ids[0]);
+    // Only a new press matters here; the rest is read as it is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.selectAll]);
+
+  // The box drawn on empty space picks the steps it touches, as it grows.
+  const boxed = useCallback(({ nodes: inside }: { nodes: { id: string; type?: string }[] }) => {
+    if (!boxing.current) return;
+    const ids = inside.filter((n) => n.type === "station").map((n) => n.id);
+    const now = latestGroup.current;
+    if (ids.length === now.length && ids.every((id) => now.includes(id))) return;
+    setGroup(ids);
+  }, []);
+  const boxEnded = () => {
+    // The last change to the selection lands a moment after the button goes up.
+    setTimeout(() => {
+      boxing.current = false;
+      const ids = latestGroup.current;
+      if (ids.length === 1) {
+        setGroup([]);
+        props.onSelect(ids[0]);
+      }
+    }, 0);
+  };
+
+  // A step moved with the arrow keys ends no drag, so it is kept as it moves.
+  const change = (changes: NodeChangeset<CanvasNode>) => {
+    onNodesChange(changes);
+    let kept = false;
+    for (const c of changes.getByType("position")) {
+      if (!c.position || c.dragging) continue;
+      moved.set(c.id, c.position);
+      kept = true;
+    }
+    if (kept) props.onMoved();
+  };
+
+  // React Flow chooses a station for Enter and Space on its own. The settings
+  // beside the canvas have to follow, or Delete would remove a step they do not show.
+  const choose = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (!target.classList.contains("react-flow__node-station")) return;
+    if (event.key === "Enter" || event.key === " ") props.onSelect(target.dataset.id!);
+    else if (event.key === "Escape") props.onSelect(null);
+    else return;
+    setGroup([]);
+  };
+
+  return (
+    <>
+    <ReactFlow
+      nodes={nodes}
+      edges={hot ? edges.map((e) => (e.id === hot ? { ...e, data: { ...e.data, hot: true } } : e)) : edges}
+      nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
+      onNodesChange={change}
+      onKeyDown={choose}
+      onEdgesChange={onEdgesChange}
+      onEdgeMouseEnter={(_, edge) => setHot(edge.id)}
+      onEdgeMouseLeave={() => setHot(null)}
+      onNodeClick={(event, node) => {
+        if (node.type !== "station") return;
+        if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          setGroup([]);
+          props.onSelect(node.id);
+          return;
+        }
+        const now = picked.length > 0 ? picked : selected ? [selected] : [];
+        const next = now.includes(node.id) ? now.filter((id) => id !== node.id) : [...now, node.id];
+        // One step left is just selected; several are a group, which has no settings of its own.
+        if (next.length === 1) {
+          setGroup([]);
+          props.onSelect(next[0]);
+        } else {
+          setGroup(next);
+          props.onSelect(null);
+        }
+      }}
+      onPaneClick={() => {
+        setGroup([]);
+        props.onSelect(null);
+      }}
+      onNodeDoubleClick={(_, node) => node.type === "station" && props.onEnter(node.id)}
+      onNodeDragStop={(_, node, dragged) => {
+        // Steps picked together move together.
+        for (const each of dragged.length > 0 ? dragged : [node])
+          if (each.type === "station") moved.set(each.id, each.position);
+        props.onMoved();
+      }}
+      onConnect={(c) => props.onConnect(c.source, c.target)}
+      // A press on the "+" opens the list of next steps, so a line is only dragged.
+      connectOnClick={false}
+      connectionRadius={36}
+      isValidConnection={(c) => canConnect(graph, c.source, c.target)}
+      onConnectStart={(event, { nodeId, handleType }) => {
+        const { clientX: x, clientY: y } = pointer(event);
+        drawing.current = { x, y, id: nodeId!, type: handleType! };
+        setConnecting(true);
+      }}
+      // A line may be let go of anywhere on a step, not only on its dot; over
+      // nothing, it asks what should be there.
+      onConnectEnd={(event, end) => {
+        setConnecting(false);
+        const start = drawing.current;
+        drawing.current = null;
+        if (!start || end.isValid || !props.actions) return;
+        const { clientX: x, clientY: y } = pointer(event);
+        if (Math.hypot(x - start.x, y - start.y) < 8) return;
+        const under = document.elementFromPoint(x, y);
+        const card = under?.closest<HTMLElement>(".react-flow__node");
+        const other = end.toNode?.id ?? card?.dataset.id;
+        const forward = start.type === "source";
+        if (other) {
+          if (other === start.id || !graph.nodes.some((n) => n.id === other)) return;
+          props.onConnect(forward ? start.id : other, forward ? other : start.id);
+        } else if (under?.closest(".react-flow__pane")) {
+          const ends = forward ? { after: start.id } : { before: start.id };
+          props.actions.drop({ x, y }, screenToFlowPosition({ x, y }), ends);
+        }
+      }}
+      data-connecting={connecting || undefined}
+      multiSelectionKeyCode={null}
+      selectNodesOnDrag={false}
+      // A box round steps: Shift and drag, or the Select button, then drag. The
+      // view is then moved with the middle or right button.
+      selectionKeyCode="Shift"
+      selectionOnDrag={props.selecting}
+      panOnDrag={props.selecting ? [1, 2] : true}
+      selectionMode={SelectionMode.Partial}
+      onSelectionStart={() => {
+        boxing.current = true;
+        setGroup([]);
+        props.onSelect(null);
+      }}
+      onSelectionChange={boxed}
+      onSelectionEnd={boxEnded}
+      onDelete={({ nodes: gone, edges: cut }) =>
+        props.onDelete(
+          gone.map((n) => n.id),
+          cut.map((e) => [e.source, e.target]),
+        )
+      }
+      deleteKeyCode={["Delete", "Backspace"]}
+      // While any question is on the screen, the keys must not reach what is behind it.
+      onBeforeDelete={async () => !document.querySelector("dialog[open]")}
+      connectionLineType={ConnectionLineType.SmoothStep}
+      // Where the first step of an empty flow lands; fitView takes over otherwise.
+      defaultViewport={{ x: 80, y: 240, zoom: 1 }}
+      fitView
+      fitViewOptions={FIT}
+      minZoom={0.3}
+    >
+      <ShowNewSteps />
+      <KeepInView />
+      {props.actions && picked.length > 1 && (
+        <Panel position="bottom-center" className="merge-bar">
+          <span role="status" className="merge-count">
+            {picked.length} steps selected
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-small"
+            onClick={() => {
+              setGroup([]);
+              props.actions!.merge(picked);
+            }}
+          >
+            <Merge size={15} aria-hidden="true" /> Merge
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-small"
+            onClick={() => {
+              setGroup([]);
+              props.onDelete(picked, []);
+            }}
+          >
+            <Trash2 size={15} aria-hidden="true" /> Delete
+          </button>
+          <button type="button" className="btn btn-small" onClick={() => setGroup([])}>
+            Cancel
+          </button>
+        </Panel>
+      )}
+      {props.grid && <Background gap={24} size={1.5} />}
+    </ReactFlow>
+    {reading && helpers.length > 0 && (
+      <HelpersDialog step={reading.step} helpers={helpers} open={reading.id} onClose={() => setReading(null)} />
+    )}
+    </>
+  );
+}

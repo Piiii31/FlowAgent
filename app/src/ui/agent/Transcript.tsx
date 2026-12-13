@@ -1,0 +1,143 @@
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { splitProposal, splitSkills, type SkillNeed } from "../../flow/agent";
+import type { About, ChatItem } from "../../flow/chat";
+import type { Talk } from "../../useChat";
+import { Answer } from "../Answer";
+import { LoaderCircle, Smartphone } from "../icons";
+import { PermissionCard } from "../PermissionCard";
+
+interface Props {
+  talk: Talk;
+  /** What is shown before anything is said. */
+  welcome: ReactNode;
+  /** Draws a flow file found in an answer. */
+  proposal: (file: string, about: About | undefined) => ReactNode;
+  /** Draws the skills an answer asked for. */
+  skills: (needs: SkillNeed[], about: About | undefined) => ReactNode;
+}
+
+const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
+
+/** Everything said and done, the latest at the bottom. */
+export function Transcript({ talk, welcome, proposal, skills }: Props) {
+  const { items, busy } = talk.chat;
+  const log = useRef<HTMLDivElement>(null);
+  const said = useRef<HTMLDivElement>(null);
+  /** Follows what arrives, unless the person has scrolled back to read. */
+  const following = useRef(true);
+  /** Where it was scrolled to last, which tells up from down. */
+  const last = useRef(0);
+  const follow = () => {
+    const at = log.current;
+    if (at && following.current) at.scrollTop = at.scrollHeight;
+  };
+
+  useLayoutEffect(() => {
+    // A message of one's own is always shown.
+    if (items.at(-1)?.type === "you") following.current = true;
+    follow();
+  }, [items, busy]);
+
+  // Some of it grows after it has arrived: a change is checked first.
+  useEffect(() => {
+    const watching = new ResizeObserver(follow);
+    if (log.current) watching.observe(log.current);
+    if (said.current) watching.observe(said.current);
+    return () => watching.disconnect();
+  }, []);
+
+  /** The flow the last message was about, for the answers that follow it. */
+  let about: About | undefined;
+  const draw = (item: ChatItem, at: number) => {
+    switch (item.type) {
+      case "you":
+        about = item.about;
+        return (
+          <div key={at} className="agent-you selectable">
+            <span className="sr-only">You: </span>
+            {item.text}
+            {item.elsewhere && (
+              <span className="agent-from">
+                <Smartphone size={12} aria-hidden="true" /> from another device
+              </span>
+            )}
+          </div>
+        );
+      case "claude": {
+        const asked = splitSkills(item.text);
+        const parts = splitProposal(asked.text);
+        return (
+          <div key={at} className="agent-step" data-dot="claude">
+            {parts.before && <Answer text={parts.before} />}
+            {parts.writing && (
+              <p className="hint proposal-wait">
+                <LoaderCircle size={14} aria-hidden="true" /> Writing the changed flow…
+              </p>
+            )}
+            {parts.file !== null && proposal(parts.file, about)}
+            {parts.after && <Answer text={parts.after} />}
+            {asked.writing && (
+              <p className="hint proposal-wait">
+                <LoaderCircle size={14} aria-hidden="true" /> Asking for skills…
+              </p>
+            )}
+            {asked.needs.length > 0 && skills(asked.needs, about)}
+          </div>
+        );
+      }
+      case "tool":
+        return (
+          <div key={at} className="agent-step" data-dot={item.state}>
+            <p className="agent-tool">
+              <span className="sr-only">{TOOL_STATE[item.state]}: </span>
+              <strong>{item.name}</strong>
+              <span className="mono selectable">{item.summary}</span>
+            </p>
+          </div>
+        );
+      case "ask":
+        return <PermissionCard key={at} ask={item} onAnswer={talk.answer} />;
+      case "note":
+        return (
+          <p key={at} className={item.tone === "bad" ? "bad selectable" : "hint"}>
+            {item.text}
+          </p>
+        );
+    }
+  };
+
+  return (
+    <div
+      className="agent-log"
+      role="log"
+      aria-label="Conversation"
+      tabIndex={0}
+      ref={log}
+      onScroll={(e) => {
+        const at = e.currentTarget;
+        // Only going back up stops the following: the text also moves as it grows.
+        if (at.scrollHeight - at.scrollTop - at.clientHeight < 40) following.current = true;
+        else if (at.scrollTop < last.current) following.current = false;
+        last.current = at.scrollTop;
+      }}
+      // Opening something to read it must not move it out from under the pointer.
+      onClickCapture={(e) => {
+        if ((e.target as Element).closest("summary")) following.current = false;
+      }}
+    >
+      <div ref={said} className="agent-said">
+        {!items.length && welcome}
+        {items.map(draw)}
+        {busy && (
+          <p className="agent-working" data-waiting={talk.waiting || undefined}>
+            <span aria-hidden="true" />
+            {talk.waiting ? "Waiting for your answer" : "Working…"}
+          </p>
+        )}
+      </div>
+      <p className="sr-only" role="status">
+        {talk.waiting ? "Claude is waiting for your answer." : busy ? "Claude is working." : ""}
+      </p>
+    </div>
+  );
+}

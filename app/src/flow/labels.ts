@@ -1,0 +1,104 @@
+// What the canvas writes on a station, and which line colour it gets.
+
+import { modelName } from "./models";
+import type { FlowNode, NodeType } from "./types";
+
+/** What people read. The flow file keeps its own words, so every file still opens. */
+export const STEP_NAMES: Record<NodeType, string> = {
+  agent: "Agent",
+  split: "Split",
+  debate: "Debate",
+  merge: "Combine",
+  loop: "Repeat",
+  checkpoint: "Pause for me",
+  flow: "Flow",
+};
+
+/** What each kind of step is for, in a few words. */
+export const STEP_ABOUT: Record<NodeType, string> = {
+  agent: "Handles a task using Claude Code",
+  split: "Sends work down several branches",
+  debate: "Models argue until they agree",
+  merge: "Joins branches into one answer",
+  loop: "Does steps again until a goal is met",
+  checkpoint: "Waits for your yes before going on",
+  flow: "A whole flow as one step",
+};
+
+/** A colour for a name's picture: the same name always gets the same one. */
+export function tileTone(name: string): "rose" | "lime" | "amber" {
+  const sum = [...name].reduce((total, letter) => total + letter.charCodeAt(0), 0);
+  return (["rose", "lime", "amber"] as const)[sum % 3];
+}
+
+export type Route = "haiku" | "sonnet" | "opus" | "plain" | "control";
+
+export function route(model: string | undefined): Route {
+  const name = model?.toLowerCase() ?? "";
+  return (["haiku", "sonnet", "opus"] as const).find((r) => name.includes(r)) ?? "plain";
+}
+
+export function routes(node: FlowNode): Route[] {
+  switch (node.type) {
+    case "agent":
+      return [route(node.model)];
+    case "debate":
+      return node.participants.map((p) => route(p.model));
+    case "split":
+      return node.mode === "divide" ? [route(node.model)] : ["control"];
+    case "merge":
+      return [route(node.model)];
+    case "loop":
+    case "flow":
+    case "checkpoint":
+      return ["control"];
+  }
+}
+
+export { modelName };
+
+export function detail(node: FlowNode): string {
+  switch (node.type) {
+    case "agent":
+      return modelName(node.model);
+    case "debate":
+      return `Debate: ${node.participants.map((p) => modelName(p.model)).join(", ")}`;
+    case "split":
+      return node.mode === "divide" ? "Splits the work" : "Same task to each";
+    case "merge":
+      return { combine: "Combines", pick_best: "Picks the best", vote: "Votes" }[node.strategy];
+    case "loop":
+      return `Repeats up to ${node.max_iterations} ${node.max_iterations === 1 ? "time" : "times"}`;
+    case "checkpoint":
+      return "Waits for you";
+    case "flow":
+      return `A flow of ${node.body.nodes.length} ${node.body.nodes.length === 1 ? "step" : "steps"}`;
+  }
+}
+
+/** `{{pick.output}}` is read as "pick", `{{polish.feedback}}` as "polish feedback". */
+export const pieceName = (piece: string) =>
+  piece.slice(2, -2).replace(/^inputs\./, "").replace(/\.output$/, "").replace(".", " ");
+
+const QUOTE = 40;
+
+/** The start of a step's instructions, or what kind of step it is when there are none. */
+export function preview(node: FlowNode): string {
+  const written =
+    node.type === "checkpoint"
+      ? node.message
+      : node.type === "flow"
+        ? node.description
+        : "prompt" in node
+          ? node.prompt
+          : "";
+  const text = written?.replace(/\s+/g, " ").trim();
+  if (!text) return detail(node);
+  return text.length > QUOTE ? `${text.slice(0, QUOTE)}…` : text;
+}
+
+/** The step a problem is about: the first one it names. */
+export function problemStep(problem: string, ids: string[]): string | null {
+  const names = [...problem.matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return names.find((name) => ids.includes(name)) ?? null;
+}

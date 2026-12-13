@@ -1,0 +1,864 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flow_app::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
+use flow_runner::{
+    ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult, Reply, Session,
+    Told,
+};
+use serde_json::json;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, Notify};
+
+/// Stands for Claude. The message says what it does: `run:<command>` and
+/// `write:<file>` ask first, `hang` never ends, anything else just answers.
+#[derive(Default)]
+struct Fake {
+    requests: Mutex<Vec<ChatRequest>>,
+    replies: Mutex<Vec<Reply>>,
+    skills: Mutex<Vec<String>>,
+    /// The names in the plugins the app adds of its own.
+    ours: Mutex<Vec<String>>,
+    total: Mutex<f64>,
+    /// What each kept conversation was asked for, and what it was told.
+    kept: Mutex<Vec<(ChatRequest, String)>>,
+    told: Mutex<Vec<Told>>,
+    /// Remote Control is not for this account.
+    refuses: bool,
+    /// Told to stop, it stays until this is said.
+    lingers: Option<Arc<Notify>>,
+}
+
+impl Fake {
+    fn sessions(&self) -> Vec<Session> {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().map(|r| r.session.clone()).collect()
+    }
+
+    fn result(&self, req: &ChatRequest) -> NodeResult {
+        // Claude reports the running total of a conversation.
+        let mut total = self.total.lock().unwrap();
+        *total = match req.session {
+            Session::Resume(_) => *total + 0.25,
+            _ => 0.25,
+        };
+        let failed = req.message == "fail";
+        NodeResult {
+            subtype: if failed {
+                "error_during_execution"
+            } else {
+                "success"
+            }
+            .into(),
+            is_error: failed,
+            text: if failed { "something broke" } else { "done" }.into(),
+            structured: None,
+            cost_usd: *total,
+            input_tokens: 0,
+            output_tokens: 0,
+            denials: Vec::new(),
+        }
+    }
+}
+
+impl Converse for Fake {
+    async fn converse(
+        &self,
+        req: ChatRequest,
+        events: UnboundedSender<ChatEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        self.requests.lock().unwrap().push(req.clone());
+        if let Some(plugin) = &req.plugin_dir {
+            let found = std::fs::read_dir(plugin.join("skills")).unwrap();
+            let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
+            self.skills.lock().unwrap().extend(names);
+        }
+        for plugin in &req.extra_plugins {
+            let found = std::fs::read_dir(plugin.join("skills")).unwrap();
+            let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
+            self.ours.lock().unwrap().extend(names);
+        }
+        if req.message == "lost" && matches!(req.session, Session::Resume(_)) {
+            return Err(EngineError::NoResult {
+                code: Some(1),
+                stderr: "No conversation found with session ID: x".into(),
+            });
+        }
+        let _ = events.send(ChatEvent::Started);
+
+        if let Some((kind, what)) = req.message.split_once(':') {
+            let (tool, input) = match kind {
+                "write" => (
+                    "Write",
+                    json!({ "file_path": req.cwd.join(what), "content": "x" }),
+                ),
+                "guide" => ("Skill", json!({ "skill": what })),
+                _ => ("PowerShell", json!({ "command": what })),
+            };
+            let _ = events.send(ChatEvent::Tool {
+                id: what.into(),
+                name: tool.into(),
+                input: input.clone(),
+            });
+            let (reply, replied) = oneshot::channel();
+            let _ = events.send(ChatEvent::Ask {
+                id: what.into(),
+                tool: tool.into(),
+                input,
+                reply,
+            });
+            let reply = replied
+                .await
+                .unwrap_or_else(|_| Reply::Deny("dropped".into()));
+            let ok = reply == Reply::Allow;
+            self.replies.lock().unwrap().push(reply);
+            let _ = events.send(ChatEvent::ToolDone {
+                id: what.into(),
+                ok,
+            });
+        }
+        let _ = events.send(ChatEvent::Text("hello".into()));
+        if req.message == "hang" {
+            std::future::pending::<()>().await;
+        }
+        Ok(self.result(&req))
+    }
+
+    /// `ask` puts a question and withdraws it, `phone` is heard from elsewhere,
+    /// `hang` waits to be interrupted, anything else just answers.
+    async fn keep(
+        &self,
+        req: ChatRequest,
+        name: String,
+        mut told: UnboundedReceiver<Told>,
+        events: UnboundedSender<ChatEvent>,
+    ) -> Result<(), EngineError> {
+        self.kept.lock().unwrap().push((req.clone(), name));
+        if self.refuses {
+            return Err(EngineError::Remote("Sign in to claude.ai first".into()));
+        }
+        let _ = events.send(ChatEvent::Remote("https://claude.ai/code/s".into()));
+        let turn = |is_error: bool| {
+            let mut result = self.result(&req);
+            result.is_error = is_error;
+            ChatEvent::Turn(result)
+        };
+        while let Some(next) = told.recv().await {
+            self.told.lock().unwrap().push(next.clone());
+            match next {
+                Told::Off => break,
+                Told::Interrupt => {
+                    let _ = events.send(turn(true));
+                }
+                Told::Say { message, .. } => {
+                    let _ = events.send(ChatEvent::Started);
+                    if message.ends_with("phone") {
+                        let _ = events.send(ChatEvent::Heard("from my phone".into()));
+                    }
+                    if message.ends_with("ask") {
+                        let (reply, _replied) = oneshot::channel();
+                        let _ = events.send(ChatEvent::Ask {
+                            id: "q".into(),
+                            tool: "PowerShell".into(),
+                            input: json!({ "command": "dir" }),
+                            reply,
+                        });
+                        let _ = events.send(ChatEvent::Withdrawn("q".into()));
+                    }
+                    let _ = events.send(ChatEvent::Text("hello".into()));
+                    if !message.ends_with("hang") {
+                        let _ = events.send(turn(false));
+                    }
+                }
+            }
+        }
+        if let Some(leave) = &self.lingers {
+            leave.notified().await;
+        }
+        Ok(())
+    }
+}
+
+fn message(folder: &Path, text: &str) -> ChatMessage {
+    ChatMessage {
+        text: text.into(),
+        folder: folder.to_string_lossy().into_owned(),
+        ..ChatMessage::default()
+    }
+}
+
+/// Sends a message, answering whatever is asked with `allow` and `always`.
+/// A `hang` turn is stopped as soon as it has said something.
+async fn turn(
+    chat: &Chat,
+    claude: &Fake,
+    message: ChatMessage,
+    (allow, always): (bool, bool),
+) -> Vec<ChatUpdate> {
+    let hangs = message.text == "hang";
+    let mut seen = Vec::new();
+    chat.send(message, claude, |update| {
+        match &update {
+            ChatUpdate::Ask { id, .. } => assert!(chat.answer(id, allow, always)),
+            ChatUpdate::Text { .. } if hangs => assert!(chat.stop()),
+            _ => {}
+        }
+        seen.push(update);
+    })
+    .await
+    .unwrap();
+    seen
+}
+
+const YES: (bool, bool) = (true, false);
+const NO: (bool, bool) = (false, false);
+
+fn asked(updates: &[ChatUpdate]) -> bool {
+    updates.iter().any(|u| matches!(u, ChatUpdate::Ask { .. }))
+}
+
+/// Whether the question was marked as an edit to look at twice.
+fn risky(updates: &[ChatUpdate]) -> Option<bool> {
+    updates.iter().find_map(|u| match u {
+        ChatUpdate::Ask { risky, .. } => Some(*risky),
+        _ => None,
+    })
+}
+
+fn done(updates: &[ChatUpdate]) -> (f64, Option<&str>, bool) {
+    match updates.last() {
+        Some(ChatUpdate::Done {
+            cost_usd,
+            error,
+            stopped,
+        }) => (*cost_usd, error.as_deref(), *stopped),
+        other => panic!("a turn ends with Done, not {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_next_message_continues_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let first = turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    let second = turn(&chat, &claude, message(dir.path(), "and?"), NO).await;
+
+    let sessions = claude.sessions();
+    let Session::New(id) = &sessions[0] else {
+        panic!("{sessions:?}");
+    };
+    assert_eq!(sessions[1], Session::Resume(id.clone()));
+    assert_eq!(claude.requests.lock().unwrap()[0].cwd, dir.path());
+    assert!(first
+        .iter()
+        .any(|u| matches!(u, ChatUpdate::Text { text } if text == "hello")));
+    // Each turn shows its own cost, not the total so far.
+    assert_eq!(done(&first), (0.25, None, false));
+    assert_eq!(done(&second), (0.25, None, false));
+}
+
+#[tokio::test]
+async fn a_new_chat_or_another_folder_starts_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    let again = ChatMessage {
+        restart: true,
+        ..message(dir.path(), "hi")
+    };
+    turn(&chat, &claude, again, NO).await;
+    turn(&chat, &claude, message(other.path(), "hi"), NO).await;
+
+    let sessions = claude.sessions();
+    assert!(
+        sessions.iter().all(|s| matches!(s, Session::New(_))),
+        "{sessions:?}"
+    );
+    assert_ne!(sessions[0], sessions[1]);
+}
+
+#[tokio::test]
+async fn a_question_reaches_the_person_and_their_answer_reaches_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let updates = turn(&chat, &claude, message(dir.path(), "run:cargo test"), NO).await;
+    turn(&chat, &claude, message(dir.path(), "run:cargo build"), YES).await;
+
+    let question = updates.iter().find_map(|u| match u {
+        ChatUpdate::Ask {
+            tool,
+            summary,
+            input,
+            ..
+        } => Some((tool.as_str(), summary.as_str(), input.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        question,
+        Some((
+            "PowerShell",
+            "cargo test",
+            json!({ "command": "cargo test" })
+        ))
+    );
+    assert!(updates
+        .iter()
+        .any(|u| matches!(u, ChatUpdate::ToolDone { ok: false, .. })));
+    assert_eq!(
+        *claude.replies.lock().unwrap(),
+        [Reply::Deny("The person said no.".into()), Reply::Allow]
+    );
+    assert!(!chat.answer("cargo test", true, false), "already answered");
+}
+
+#[tokio::test]
+async fn edits_can_be_allowed_for_the_rest_of_the_chat() {
+    let outer = tempfile::tempdir().unwrap();
+    let dir = outer.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let always = (true, true);
+
+    let first = turn(&chat, &claude, message(&dir, "write:src/a.txt"), always).await;
+    let second = turn(&chat, &claude, message(&dir, "write:b.txt"), NO).await;
+    // Still asked: outside the folder, its settings, and any command.
+    let outside = turn(&chat, &claude, message(&dir, "write:../beside.txt"), NO).await;
+    let settings = turn(&chat, &claude, message(&dir, "write:.claude/s.json"), NO).await;
+    let command = turn(&chat, &claude, message(&dir, "run:dir"), NO).await;
+    let fresh = ChatMessage {
+        restart: true,
+        ..message(&dir, "write:c.txt")
+    };
+    let fresh = turn(&chat, &claude, fresh, NO).await;
+
+    assert!(asked(&first));
+    assert_eq!(risky(&first), Some(false));
+    assert_eq!(risky(&outside), Some(true));
+    assert_eq!(risky(&settings), Some(true));
+    assert_eq!(risky(&command), Some(false), "a command is not a file");
+    assert!(!asked(&second));
+    assert!(asked(&outside));
+    assert!(asked(&settings));
+    assert!(asked(&command));
+    assert!(asked(&fresh), "a new chat asks again");
+    assert_eq!(claude.replies.lock().unwrap()[1], Reply::Allow);
+    assert!(first
+        .iter()
+        .any(|u| matches!(u, ChatUpdate::Tool { summary, .. } if summary == "src/a.txt")));
+}
+
+#[tokio::test]
+async fn stopping_ends_the_turn_and_the_conversation_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let stopped = turn(&chat, &claude, message(dir.path(), "hang"), NO).await;
+    turn(&chat, &claude, message(dir.path(), "next"), NO).await;
+
+    assert_eq!(done(&stopped), (0.0, None, true));
+    assert!(matches!(claude.sessions()[1], Session::Resume(_)));
+    assert!(!chat.stop(), "nothing is running");
+}
+
+#[tokio::test]
+async fn one_turn_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Arc::new(Chat::default()), Arc::new(Fake::default()));
+    let (send, mut updates) = unbounded_channel();
+    let running = tokio::spawn({
+        let (chat, claude) = (chat.clone(), claude.clone());
+        let message = message(dir.path(), "hang");
+        async move {
+            chat.send(message, &*claude, |u| drop(send.send(u)))
+                .await
+                .unwrap();
+        }
+    });
+    updates.recv().await.unwrap();
+
+    let second = chat
+        .send(message(dir.path(), "me too"), &*claude, |_| {})
+        .await;
+
+    assert_eq!(second, Err(ChatError::Busy));
+    chat.stop();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_claude_no_longer_has_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    let updates = turn(&chat, &claude, message(dir.path(), "lost"), NO).await;
+
+    let sessions = claude.sessions();
+    assert_eq!(sessions.len(), 3);
+    assert!(matches!(sessions[2], Session::New(_)), "{sessions:?}");
+    assert_eq!(done(&updates), (0.25, None, false));
+}
+
+#[tokio::test]
+async fn what_went_wrong_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let updates = turn(&chat, &claude, message(dir.path(), "fail"), NO).await;
+
+    assert_eq!(done(&updates).1, Some("something broke"));
+}
+
+#[tokio::test]
+async fn an_empty_message_or_a_missing_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let empty = chat.send(message(dir.path(), "  "), &claude, |_| {}).await;
+    let nowhere = chat
+        .send(message(&dir.path().join("gone"), "hi"), &claude, |_| {})
+        .await;
+
+    assert_eq!(empty, Err(ChatError::Empty));
+    assert_eq!(nowhere, Err(ChatError::NoFolder));
+    assert!(claude.sessions().is_empty());
+}
+
+#[tokio::test]
+async fn the_folders_skills_are_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let skill = dir.path().join(".claude/skills/tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy\ndescription: Tidies\nallowed-tools: Bash\n---\nTidy up.\n",
+    )
+    .unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+
+    assert_eq!(*claude.skills.lock().unwrap(), ["tidy"]);
+}
+
+#[tokio::test]
+async fn the_folders_notes_are_given_once_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("CLAUDE.md"), "Indent with tabs.").unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    turn(&chat, &claude, message(dir.path(), "again"), NO).await;
+
+    let requests = claude.requests.lock().unwrap();
+    assert!(requests[0].message.contains("Indent with tabs."));
+    assert!(requests[0].message.ends_with("hi"));
+    assert_eq!(
+        requests[1].message, "again",
+        "the conversation has them already"
+    );
+}
+
+const OPEN: &str = "---\nflowagent: 1\nname: Morning news\nbudget_usd: 7.5\n---\n# Morning news\n\n```flow\nnodes:\n  - { id: gather, type: agent, prompt: gather the news }\nedges: []\n```\n";
+
+#[tokio::test]
+async fn the_window_learns_the_session_to_come_back_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let updates = turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+
+    let Session::New(id) = &claude.sessions()[0] else {
+        panic!();
+    };
+    assert!(updates.contains(&ChatUpdate::Session { id: id.clone() }));
+}
+
+#[tokio::test]
+async fn an_earlier_conversation_is_gone_on_with_and_costs_only_what_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    *claude.total.lock().unwrap() = 1.0;
+    let resumed = ChatMessage {
+        resume: Some(Earlier {
+            id: "old".into(),
+            spent: 1.0,
+        }),
+        ..message(dir.path(), "and?")
+    };
+
+    let updates = turn(&chat, &claude, resumed, NO).await;
+
+    assert_eq!(claude.sessions(), [Session::Resume("old".into())]);
+    assert_eq!(done(&updates), (0.25, None, false));
+}
+
+fn about_flow(folder: &Path, text: &str, file: &str) -> ChatMessage {
+    ChatMessage {
+        flow: Some(flow_core::parse(file).unwrap()),
+        ..message(folder, text)
+    }
+}
+
+#[tokio::test]
+async fn the_open_flow_is_told_once_and_again_when_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let changed = OPEN.replace("gather the news", "gather good news");
+
+    let first = about_flow(dir.path(), "what is this?", OPEN);
+    turn(&chat, &claude, first, NO).await;
+    let second = ChatMessage {
+        step: Some("gather".into()),
+        ..about_flow(dir.path(), "and this step?", OPEN)
+    };
+    turn(&chat, &claude, second, NO).await;
+    turn(&chat, &claude, about_flow(dir.path(), "now?", &changed), NO).await;
+    turn(&chat, &claude, about_flow(dir.path(), "same", &changed), NO).await;
+
+    let requests = claude.requests.lock().unwrap();
+    let said = |at: usize| requests[at].message.as_str();
+    // How a flow is read and changed is one of the app's skills, named here
+    // rather than sent along.
+    assert!(said(0).contains("`flowagent:flows`"), "{}", said(0));
+    assert!(!said(0).contains("Step types:"), "{}", said(0));
+    assert!(said(0).contains("name: Morning news"));
+    assert!(said(0).ends_with("what is this?"));
+    assert!(said(1).contains("`gather`"), "{}", said(1));
+    assert!(!said(1).contains("Morning news"), "{}", said(1));
+    assert!(said(2).contains("gather good news"), "{}", said(2));
+    assert_eq!(said(3), "same");
+}
+
+#[tokio::test]
+async fn the_flow_is_told_without_what_only_the_person_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, about_flow(dir.path(), "hi", OPEN), NO).await;
+
+    let said = claude.requests.lock().unwrap()[0].message.clone();
+    assert!(!said.contains("budget_usd: 7.5"), "{said}");
+}
+
+/// Keeps a conversation with Remote Control on, and hands over what it says.
+struct Remote {
+    chat: Arc<Chat>,
+    claude: Arc<Fake>,
+    updates: UnboundedReceiver<ChatUpdate>,
+    run: tokio::task::JoinHandle<Result<(), ChatError>>,
+}
+
+fn remote(folder: &Path, claude: Fake) -> Remote {
+    let (chat, claude) = (Arc::new(Chat::default()), Arc::new(claude));
+    let (send, updates) = unbounded_channel();
+    let run = tokio::spawn({
+        let (chat, claude) = (chat.clone(), claude.clone());
+        let message = message(folder, "");
+        async move { chat.remote(message, &*claude, |u| drop(send.send(u))).await }
+    });
+    Remote {
+        chat,
+        claude,
+        updates,
+        run,
+    }
+}
+
+impl Remote {
+    async fn next(&mut self) -> ChatUpdate {
+        tokio::time::timeout(Duration::from_secs(20), self.updates.recv())
+            .await
+            .expect("hung")
+            .expect("ended early")
+    }
+
+    /// Everything up to the end of the turn.
+    async fn turn(&mut self) -> Vec<ChatUpdate> {
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.next().await);
+            if matches!(seen.last(), Some(ChatUpdate::Done { .. })) {
+                return seen;
+            }
+        }
+    }
+
+    async fn say(&self, folder: &Path, text: &str) {
+        // Nothing comes back here: it all arrives where the connection was opened.
+        self.chat
+            .send(message(folder, text), &*self.claude, |u| {
+                panic!("not here: {u:?}")
+            })
+            .await
+            .unwrap();
+    }
+}
+
+fn switched(update: &ChatUpdate) -> Option<(bool, Option<&str>, Option<&str>)> {
+    match update {
+        ChatUpdate::Remote { on, url, error, .. } => Some((*on, url.as_deref(), error.as_deref())),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn remote_control_keeps_one_claude_and_messages_go_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    let on = remote.next().await;
+    assert_eq!(
+        switched(&on),
+        Some((true, Some("https://claude.ai/code/s"), None))
+    );
+
+    remote.say(dir.path(), "one").await;
+    let first = remote.turn().await;
+    remote.say(dir.path(), "two").await;
+    remote.turn().await;
+    assert!(remote.chat.remote_off());
+    let off = remote.next().await;
+    remote.run.await.unwrap().unwrap();
+
+    assert_eq!(switched(&off), Some((false, None, None)));
+    assert_eq!(done(&first), (0.25, None, false));
+    assert_eq!(remote.claude.kept.lock().unwrap().len(), 1);
+    assert!(remote.claude.sessions().is_empty(), "no Claude of its own");
+    // Turned off, the conversation goes on as before.
+    let after = turn(
+        &remote.chat,
+        &remote.claude,
+        message(dir.path(), "three"),
+        NO,
+    )
+    .await;
+    assert!(matches!(remote.claude.sessions()[0], Session::Resume(_)));
+    assert_eq!(done(&after).1, None);
+}
+
+#[tokio::test]
+async fn stopping_while_remote_ends_the_turn_and_not_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+
+    remote.say(dir.path(), "hang").await;
+    while !matches!(remote.next().await, ChatUpdate::Text { .. }) {}
+    assert!(remote.chat.stop());
+    let stopped = remote.turn().await;
+    remote.say(dir.path(), "more").await;
+    let more = remote.turn().await;
+
+    assert!(done(&stopped).2);
+    assert_eq!(done(&stopped).1, None, "stopping is not an error");
+    assert!(!done(&more).2);
+}
+
+#[tokio::test]
+async fn what_happens_on_another_device_reaches_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+
+    remote.say(dir.path(), "phone").await;
+    let heard = remote.turn().await;
+    remote.say(dir.path(), "ask").await;
+    let asked = remote.turn().await;
+
+    assert!(heard.contains(&ChatUpdate::Heard {
+        text: "from my phone".into()
+    }));
+    assert!(asked.contains(&ChatUpdate::Withdrawn { id: "q".into() }));
+    assert!(!remote.chat.answer("q", true, false), "nothing waits");
+}
+
+#[tokio::test]
+async fn a_change_of_mode_while_remote_goes_with_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+
+    let planned = ChatMessage {
+        mode: ChatMode::Plan,
+        model: Some("opus".into()),
+        ..message(dir.path(), "look first")
+    };
+    remote
+        .chat
+        .send(planned, &*remote.claude, |_| {})
+        .await
+        .unwrap();
+    remote.turn().await;
+
+    let told = remote.claude.told.lock().unwrap();
+    assert!(
+        matches!(&told[0], Told::Say { mode: ChatMode::Plan, model, .. } if model.as_deref() == Some("opus")),
+        "{told:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_remote_control_says_why_and_leaves_the_chat_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Fake {
+        refuses: true,
+        ..Fake::default()
+    };
+    let mut remote = remote(dir.path(), claude);
+
+    let off = remote.next().await;
+    remote.run.await.unwrap().unwrap();
+
+    let (on, _, error) = switched(&off).unwrap();
+    assert!(!on);
+    assert!(error.unwrap().contains("claude.ai"), "{error:?}");
+    let after = turn(&remote.chat, &remote.claude, message(dir.path(), "hi"), NO).await;
+    assert_eq!(done(&after).1, None);
+}
+
+#[tokio::test]
+async fn another_folder_turns_remote_control_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+
+    turn(
+        &remote.chat,
+        &remote.claude,
+        message(other.path(), "hi"),
+        NO,
+    )
+    .await;
+    let off = remote.next().await;
+    remote.run.await.unwrap().unwrap();
+
+    assert_eq!(switched(&off).map(|s| s.0), Some(false));
+    assert_eq!(remote.claude.told.lock().unwrap().last(), Some(&Told::Off));
+}
+
+#[tokio::test]
+async fn closing_the_app_ends_a_kept_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+    assert!(remote.chat.is_open());
+
+    remote.chat.close();
+    remote.next().await;
+    remote.run.await.unwrap().unwrap();
+
+    assert_eq!(remote.claude.told.lock().unwrap().last(), Some(&Told::Off));
+    assert!(!remote.chat.is_open());
+}
+
+#[tokio::test]
+async fn closing_the_app_ends_the_turn_that_is_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake::default();
+    let mut seen = Vec::new();
+
+    let run = chat.send(message(dir.path(), "hang"), &claude, |update| {
+        if matches!(update, ChatUpdate::Text { .. }) {
+            assert!(chat.is_open());
+            chat.close();
+        }
+        seen.push(update);
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .expect("still running")
+        .unwrap();
+
+    assert!(done(&seen).2, "stopped");
+    assert!(!chat.is_open());
+}
+
+/// A Claude that was let go may take a moment to end. By then another may be
+/// kept, and the window must not be told that Remote Control is off.
+#[tokio::test]
+async fn a_claude_that_was_let_go_says_nothing_about_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let leave = Arc::new(Notify::new());
+    let claude = Fake {
+        lingers: Some(leave.clone()),
+        ..Fake::default()
+    };
+    let mut old = remote(dir.path(), claude);
+    old.next().await;
+    turn(&old.chat, &old.claude, message(other.path(), "hi"), NO).await;
+
+    let (send, mut newer) = unbounded_channel();
+    let run = tokio::spawn({
+        let (chat, message) = (old.chat.clone(), message(other.path(), ""));
+        async move {
+            let claude = Fake::default();
+            chat.remote(message, &claude, |u| drop(send.send(u))).await
+        }
+    });
+    newer.recv().await;
+    leave.notify_one();
+    old.run.await.unwrap().unwrap();
+
+    let late = old.updates.try_recv();
+    assert!(late.is_err(), "{late:?}");
+    assert!(old.chat.remote_off(), "the newer one is still on");
+    run.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_apps_own_skills_are_there_and_are_read_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    let ours = message(dir.path(), "guide:flowagent:flows");
+    let updates = turn(&chat, &claude, ours, NO).await;
+
+    assert!(claude.ours.lock().unwrap().contains(&"flows".to_string()));
+    assert_eq!(*claude.replies.lock().unwrap(), [Reply::Allow]);
+    assert!(!updates.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+    assert!(
+        updates.contains(&ChatUpdate::Tool {
+            id: "flowagent:flows".into(),
+            name: "Read".into(),
+            summary: "FlowAgent's guide".into(),
+        }),
+        "{updates:?}"
+    );
+
+    // Anyone else's skill is still the person's to allow.
+    let theirs = message(dir.path(), "guide:deploy");
+    let updates = turn(&chat, &claude, theirs, NO).await;
+    assert!(updates.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+}
+
+#[tokio::test]
+async fn the_hooked_plugin_is_set_by_the_app_and_never_by_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let hooked = Hooked {
+        plugin: "saver".into(),
+        env: Vec::new(),
+    };
+    let sent = ChatMessage {
+        hooked: Some(hooked.clone()),
+        ..message(folder.path(), "hi")
+    };
+    turn(&chat, &claude, sent, YES).await;
+    assert_eq!(claude.requests.lock().unwrap()[0].hooked, Some(hooked));
+
+    // What the window sends cannot turn hooks on.
+    let from_window: ChatMessage = serde_json::from_value(json!({
+        "text": "hi",
+        "hooked": { "plugin": "planted", "env": [] },
+    }))
+    .unwrap();
+    assert_eq!(from_window.hooked, None);
+}

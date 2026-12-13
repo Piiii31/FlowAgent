@@ -1,0 +1,333 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_yaml_ng::{Mapping, Value};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    pub meta: FlowMeta,
+    /// The readable markdown, without front matter and flow block.
+    pub body: String,
+    pub graph: Graph,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowMeta {
+    pub flowagent: u32,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, InputSpec>,
+    #[serde(default)]
+    pub requires: Requires,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputSpec {
+    #[serde(rename = "type", default)]
+    pub kind: InputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    #[default]
+    Text,
+    Url,
+    Path,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requires {
+    #[serde(default)]
+    pub skills: Vec<SkillRef>,
+    #[serde(default)]
+    pub mcp: Vec<McpServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRef {
+    pub repo: String,
+    pub path: String,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub name: String,
+    pub config: serde_json::Value,
+}
+
+impl McpServer {
+    /// The id of the app of FlowAgent's this stands for, when its settings are
+    /// `{app: id}` and nothing else.
+    pub fn app(&self) -> Option<&str> {
+        match self.config.as_object() {
+            Some(config) if config.len() == 1 => config.get("app")?.as_str(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+}
+
+/// In YAML a node is one flat map: `id`, `type`, then the fields of that type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Mapping", into = "Mapping")]
+pub struct Node {
+    pub id: String,
+    pub kind: NodeKind,
+}
+
+impl TryFrom<Mapping> for Node {
+    type Error = String;
+
+    fn try_from(mut map: Mapping) -> Result<Self, String> {
+        let id = match map.remove("id") {
+            Some(Value::String(id)) => id,
+            Some(_) => return Err("a node `id` must be text".into()),
+            None => return Err("a node is missing `id`".into()),
+        };
+        let kind = serde_yaml_ng::from_value(Value::Mapping(map))
+            .map_err(|e| format!("node `{id}`: {e}"))?;
+        Ok(Node { id, kind })
+    }
+}
+
+impl From<Node> for Mapping {
+    fn from(node: Node) -> Mapping {
+        let mut map = Mapping::new();
+        map.insert("id".into(), node.id.into());
+        // A NodeKind is plain data with string keys, so this cannot fail.
+        if let Ok(Value::Mapping(fields)) = serde_yaml_ng::to_value(node.kind) {
+            map.extend(fields);
+        }
+        map
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NodeKind {
+    Agent(AgentNode),
+    Split(SplitNode),
+    Debate(DebateNode),
+    Merge(MergeNode),
+    Loop(LoopNode),
+    Flow(FlowStep),
+    Checkpoint(CheckpointNode),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentNode {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// One of `EFFORTS`; `off` asks for no thinking at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "StepMode::is_safe")]
+    pub mode: StepMode,
+    /// Whether this node works in the person's own browser, as them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
+    /// Whether this step may start helper agents, each with a part of its task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helpers: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// Names from `requires.mcp` that this node may talk to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
+    /// Apps in `mcp` whose data this step may change. It only reads the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_change: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
+/// The values a step's `effort` may take.
+pub const EFFORTS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+
+/// What a step may do on its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMode {
+    /// Only the tools the flow lists.
+    #[default]
+    Safe,
+    /// Looks first, and works after a person approves its plan.
+    Plan,
+    /// Claude picks its tools, and a second check blocks risky actions.
+    Auto,
+}
+
+impl StepMode {
+    pub fn is_safe(&self) -> bool {
+        *self == StepMode::Safe
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitNode {
+    #[serde(default)]
+    pub mode: SplitMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitMode {
+    #[default]
+    Same,
+    Divide,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebateNode {
+    pub participants: Vec<Participant>,
+    #[serde(default = "default_rounds")]
+    pub max_rounds: u32,
+    #[serde(default)]
+    pub stop: StopRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_model: Option<String>,
+}
+
+fn default_rounds() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopRule {
+    #[default]
+    Agreement,
+    Rounds,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Participant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeNode {
+    #[serde(default)]
+    pub strategy: MergeStrategy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStrategy {
+    #[default]
+    Combine,
+    PickBest,
+    Vote,
+}
+
+/// A whole flow as one step: its steps live inside it and run once. What it
+/// hands on is what its last steps answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowStep {
+    /// What it does, for the card and for whoever reads the file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub body: Graph,
+}
+
+/// The repeated steps live inside the node, so every graph stays acyclic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopNode {
+    pub body: Graph,
+    pub max_iterations: u32,
+    pub until: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointNode {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+}
+
+impl TryFrom<String> for Edge {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        match text.split_once("->") {
+            Some((from, to)) if !from.trim().is_empty() && !to.trim().is_empty() => Ok(Edge {
+                from: from.trim().into(),
+                to: to.trim().into(),
+            }),
+            _ => Err(format!("edge `{text}` must look like `from -> to`")),
+        }
+    }
+}
+
+impl From<Edge> for String {
+    fn from(edge: Edge) -> String {
+        format!("{} -> {}", edge.from, edge.to)
+    }
+}

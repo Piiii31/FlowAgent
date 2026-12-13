@@ -1,0 +1,143 @@
+// The ready-made step cards. A card makes ordinary steps: nothing about it is
+// kept in the flow file, and it never changes what steps are allowed to do.
+
+import { allIds, edge, freeId, graphAt, withGraph, type Path } from "./graph";
+import { groupState, type Group } from "./permissions";
+import type { Flow, FlowNode } from "./types";
+
+export type PresetId = "assistant" | "code" | "search" | "files" | "parallel" | "approval";
+
+export interface Preset {
+  id: PresetId;
+  name: string;
+  about: string;
+  /** Switches its steps cannot do their work without. */
+  needs: Group[];
+}
+
+export const PRESETS: Preset[] = [
+  { id: "assistant", name: "AI Assistant", about: "Ask Claude to do anything", needs: [] },
+  {
+    id: "code",
+    name: "Write or Review Code",
+    about: "Reads and fixes the code in your folder",
+    needs: ["read", "write"],
+  },
+  { id: "search", name: "Search the Web", about: "Finds answers with their sources", needs: ["web"] },
+  {
+    id: "files",
+    name: "Work with Files",
+    about: "Reads and changes files in your folder",
+    needs: ["read", "write"],
+  },
+  { id: "parallel", name: "Work in Parallel", about: "Shares a job between two steps", needs: [] },
+  { id: "approval", name: "Ask for Approval", about: "Waits until you say yes", needs: [] },
+];
+
+/** The switches a card needs that the flow does not have on. */
+export const missing = (flow: Flow, preset: Preset): Group[] =>
+  preset.needs.filter((group) => groupState(flow.meta.permissions ?? [], group) !== "on");
+
+/** A question asked before each run, shared by the cards that ask the same one. */
+function ask(flow: Flow, key: string, label: string): { flow: Flow; piece: string } {
+  const inputs = flow.meta.inputs ?? {};
+  let name = key;
+  for (let n = 2; inputs[name] && inputs[name].label !== label; n++) name = `${key}-${n}`;
+  const next = {
+    ...flow,
+    meta: {
+      ...flow.meta,
+      inputs: { ...inputs, [name]: inputs[name] ?? { type: "text", label, required: true } },
+    },
+  } satisfies Flow;
+  return { flow: next, piece: `{{inputs.${name}}}` };
+}
+
+/** Adds a card's steps, fed by `selected` when that is a step of this graph.
+ *  `id` is the last of them, which is the one the next card should follow. */
+export function addPreset(
+  flow: Flow,
+  path: Path,
+  preset: PresetId,
+  selected: string | null,
+  model = "sonnet",
+): { flow: Flow; id: string } {
+  const before = graphAt(flow, path).nodes.some((node) => node.id === selected) ? selected : null;
+  const taken = new Set([...allIds(flow.graph), "inputs"]);
+  const name = (base: string) => freeId(taken, base);
+  const made = before ? `{{${before}.output}}` : null;
+  let next = flow;
+  /** What the step before made, or else a question asked before the run. */
+  const source = (key: string, question: string) => {
+    if (made) return made;
+    const asked = ask(next, key, question);
+    next = asked.flow;
+    return asked.piece;
+  };
+
+  let nodes: FlowNode[];
+  const inside: [string, string][] = [];
+  const agent = (base: string, prompt: string): FlowNode => ({
+    id: name(base),
+    type: "agent",
+    prompt,
+    model,
+  });
+
+  switch (preset) {
+    case "assistant":
+      nodes = [agent("assistant", made ? `Work with this:\n\n${made}` : "")];
+      break;
+    case "code": {
+      const job =
+        "Review the code in the working folder. List the problems you find, with the file and " +
+        "line, most serious first, then fix them.";
+      nodes = [agent("code", made ? `${job}\n\n${made}` : job)];
+      break;
+    }
+    case "search": {
+      const what = source("topic", "What should it search for?");
+      nodes = [
+        agent("search", `Search the web and answer this, with the addresses of the pages you used:\n\n${what}`),
+      ];
+      break;
+    }
+    case "files": {
+      const what = source("files-task", "What should it do with the files?");
+      nodes = [
+        agent("files", `Do this with the files in the working folder, then say what you changed:\n\n${what}`),
+      ];
+      break;
+    }
+    case "parallel": {
+      const share = name("share");
+      // A split is handed what feeds it, so it needs words only for a question.
+      const prompt = made ? undefined : source("work", "What is the work to share out?");
+      const part = () =>
+        agent("part", `Do your part of the work. Reply with the result only.\n\n{{${share}.output}}`);
+      const parts = [part(), part()];
+      const together = name("together");
+      nodes = [
+        { id: share, type: "split", mode: "divide", model: "haiku", ...(prompt && { prompt }) },
+        ...parts,
+        { id: together, type: "merge", strategy: "combine", model },
+      ];
+      for (const each of parts) inside.push([share, each.id]);
+      for (const each of parts) inside.push([each.id, together]);
+      break;
+    }
+    case "approval":
+      // The person is shown what feeds it, so the words need not quote it.
+      nodes = [{ id: name("approval"), type: "checkpoint", message: "Check this before it goes on." }];
+      break;
+  }
+
+  const edges: [string, string][] = before ? [[before, nodes[0].id], ...inside] : inside;
+  return {
+    id: nodes[nodes.length - 1].id,
+    flow: withGraph(next, path, (graph) => ({
+      nodes: [...graph.nodes, ...nodes],
+      edges: [...graph.edges, ...edges.map(([from, to]) => edge(from, to))],
+    })),
+  };
+}

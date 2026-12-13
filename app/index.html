@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>FlowAgent</title>
+    <!-- The launch screen. It is only HTML and CSS, so it shows before any script has
+         loaded, and src/splash.ts takes it away once the app is ready. -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #141518;
+      }
+      #splash {
+        position: fixed;
+        z-index: 9999;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: radial-gradient(120% 90% at 50% 0%, #23252b 0%, #141518 62%);
+        transition: opacity 300ms ease, visibility 0s linear 300ms;
+      }
+      #splash.hide {
+        opacity: 0;
+        visibility: hidden;
+      }
+      .splash-wave {
+        position: absolute;
+        width: 46vmax;
+        height: 46vmax;
+        border-radius: 50%;
+        filter: blur(80px);
+        opacity: 0.32;
+        animation: splash-drift 9s ease-in-out infinite alternate;
+      }
+      .splash-wave-a {
+        left: -14vmax;
+        bottom: -22vmax;
+        background: #9bea52;
+      }
+      .splash-wave-b {
+        right: -16vmax;
+        bottom: -26vmax;
+        background: #fe3494;
+        animation-delay: -4s;
+      }
+      .splash-center {
+        position: relative;
+        display: grid;
+        justify-items: center;
+        gap: 1.1rem;
+      }
+      .splash-logo {
+        width: 9.5rem;
+        height: auto;
+        overflow: visible;
+        animation: splash-breathe 2.6s ease-in-out 0.9s infinite;
+      }
+      .splash-stroke {
+        fill: none;
+        stroke-width: 9;
+        stroke-linecap: round;
+        stroke-dasharray: 1;
+        stroke-dashoffset: 1;
+        opacity: 0;
+        animation: splash-draw 540ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards;
+      }
+      .splash-lime {
+        stroke: #9bea52;
+      }
+      .splash-rose {
+        stroke: #fe3494;
+        animation-delay: 140ms;
+      }
+      .splash-name {
+        margin: 0;
+        color: #ecedf0;
+        font: 800 1.5rem/1 system-ui, "Segoe UI", sans-serif;
+        letter-spacing: -0.01em;
+        opacity: 0;
+        animation: splash-rise 420ms ease 400ms forwards;
+      }
+      .splash-track {
+        width: 5.5rem;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 3px;
+        background: rgb(255 255 255 / 0.1);
+        opacity: 0;
+        animation: splash-rise 360ms ease 600ms forwards;
+      }
+      .splash-track span {
+        display: block;
+        width: 40%;
+        height: 100%;
+        border-radius: 3px;
+        background: #9bea52;
+        animation: splash-run 1.3s ease-in-out infinite;
+      }
+      @keyframes splash-draw {
+        0% {
+          stroke-dashoffset: 1;
+          opacity: 0;
+        }
+        10% {
+          opacity: 1;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+      }
+      @keyframes splash-rise {
+        from {
+          opacity: 0;
+          transform: translateY(10px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes splash-breathe {
+        50% {
+          transform: scale(1.05);
+        }
+      }
+      @keyframes splash-run {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(250%);
+        }
+      }
+      @keyframes splash-drift {
+        to {
+          transform: translate3d(5vmax, -4vmax, 0) scale(1.12);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #splash *,
+        .splash-wave {
+          animation: none !important;
+        }
+        .splash-stroke,
+        .splash-name,
+        .splash-track {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="splash" aria-hidden="true">
+      <div class="splash-wave splash-wave-a"></div>
+      <div class="splash-wave splash-wave-b"></div>
+      <div class="splash-center">
+        <svg class="splash-logo" viewBox="0 0 36 26">
+          <path class="splash-stroke splash-lime" pathLength="1" d="M6 20 15 6" />
+          <path class="splash-stroke splash-rose" pathLength="1" d="M21 20 30 6" />
+        </svg>
+        <p class="splash-name">FlowAgent</p>
+        <div class="splash-track"><span></span></div>
+      </div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

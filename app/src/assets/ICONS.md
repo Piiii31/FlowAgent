@@ -1,0 +1,21 @@
+# Pictures in FlowAgent
+
+## Icons
+
+[Solar](https://www.figma.com/community/file/1166831539721848736) by 480 Design,
+licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), fetched
+through [Iconify](https://iconify.design). They are in `../ui/icons.tsx`.
+
+Changes from the originals: made into React components, the left-panel pictures
+drawn mirrored, and line width and "no fill" moved onto the picture itself.
+
+## Brand logos (`logos/`)
+
+Claude, GitHub, Notion, Slack, Figma, Gmail, Google Drive, Google Calendar,
+Linear, Sentry, Stripe and Playwright are from
+[gilbarbara/logos](https://github.com/gilbarbara/logos) (CC0). Context7 is from
+theSVG (MIT). Each file was checked for scripts and links to outside.
+
+The names and logos belong to their owners. FlowAgent shows them only to say
+which service is meant. FlowAgent is not made or endorsed by Anthropic or by any
+of these companies.

@@ -1,0 +1,529 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import { api, type Entry } from "../../api";
+import {
+  commandsMatching,
+  contextShare,
+  insertMention,
+  mentionEntries,
+  mentionParts,
+  nextMode,
+  tokens,
+  triggerAt,
+  USUAL_WINDOW,
+  voiceTypingHere,
+  type Command,
+} from "../../flow/agent";
+import type { ChatMode } from "../../flow/chat";
+import { EFFORT_NAMES, effortsFor, modelName, MODELS, supportsAuto, validEffort } from "../../flow/models";
+import type { Talk } from "../../useChat";
+import {
+  ArrowUp,
+  AtSign,
+  Check,
+  FilePen,
+  Folder,
+  Globe,
+  Hand,
+  ListTodo,
+  Mic,
+  Paperclip,
+  Plus,
+  Square,
+  SquareSlash,
+  Workflow,
+  X,
+  Zap,
+} from "../icons";
+import { Menu } from "../kit/Menu";
+import { showToast } from "../kit/toasts";
+import type { SkillChoice } from "../Extras";
+import type { CanvasHand } from "./AgentPanel";
+
+export const MODES: { id: ChatMode; name: string; hint: string; icon: typeof Hand }[] = [
+  {
+    id: "ask",
+    name: "Manual",
+    hint: "Reads this folder on its own. Asks before it changes anything or looks outside it.",
+    icon: Hand,
+  },
+  {
+    id: "edits",
+    name: "Accept edits",
+    hint: "Changes and deletes files in this folder without asking. Other things still ask.",
+    icon: FilePen,
+  },
+  {
+    id: "plan",
+    name: "Plan mode",
+    hint: "Looks around and proposes a plan. Changes nothing until you approve it.",
+    icon: ListTodo,
+  },
+  { id: "auto", name: "Auto", hint: "Claude decides what is safe to run, without asking you.", icon: Zap },
+];
+
+/** A line of the "/" or "@" list. */
+interface Choice extends Command {
+  hint?: string;
+  checked?: boolean;
+  /** `rest` is the message without the words typed to find this. */
+  run: (rest: string) => void;
+}
+
+interface Props {
+  talk: Talk;
+  folder: string;
+  defaultModel: string;
+  canvas?: CanvasHand;
+  skills: SkillChoice[];
+  /** Turns Remote Control on (after asking) or off. */
+  onRemote: () => void;
+  onNew: () => void;
+}
+
+/** How full the conversation is. */
+function Ring({ used, window }: { used: number; window: number | null }) {
+  const share = contextShare(used, window);
+  const round = 2 * Math.PI * 7;
+  const words = `Context: ${tokens(used)} of ${tokens(window ?? USUAL_WINDOW)} tokens (${share}%)`;
+  return (
+    <span className="agent-ring" role="img" aria-label={words} title={words} data-full={share > 80 || undefined}>
+      <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
+        <circle cx="9" cy="9" r="7" />
+        <circle cx="9" cy="9" r="7" strokeDasharray={`${(round * share) / 100} ${round}`} transform="rotate(-90 9 9)" />
+      </svg>
+    </span>
+  );
+}
+
+/** A path as it is mentioned: from the working folder when the file is in it. */
+function fromFolder(folder: string, path: string): string {
+  const plain = (p: string) => p.replace(/\\/g, "/");
+  const inside = `${plain(folder).replace(/\/$/, "")}/`;
+  return plain(path).startsWith(inside) ? plain(path).slice(inside.length) : plain(path);
+}
+
+/** Puts `addition` at the end of a message, with a space before it when needed. */
+const appended = (text: string, addition: string) =>
+  text && !/\s$/.test(text) ? `${text} ${addition}` : `${text}${addition}`;
+
+/** The box to write in, and what goes with the message. */
+export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote, onNew }: Props) {
+  const { chat, options, draft } = talk;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(0);
+  /** The command list was opened with its button. */
+  const [opened, setOpened] = useState(false);
+  /** The text for which Escape closed the list. */
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [at, setAt] = useState(0);
+  const [withFlow, setWithFlow] = useState(true);
+  const [files, setFiles] = useState<{ dir: string; entries: Entry[] } | null>(null);
+
+  const model = options.model || defaultModel;
+  const auto = supportsAuto(model);
+  const mode = options.mode === "auto" && !auto ? "ask" : options.mode;
+  const current = MODES.find((each) => each.id === mode)!;
+  const ModeIcon = current.icon;
+
+  const trigger = dismissed === draft ? null : triggerAt(draft, caret);
+  const kind = opened ? "command" : trigger?.kind;
+  const query = opened ? "" : (trigger?.query ?? "");
+  const parts = kind === "mention" ? mentionParts(query) : null;
+  const dir = parts?.dir;
+
+  useEffect(() => {
+    if (dir === undefined || !folder) return;
+    let wanted = true;
+    api.folderList(folder, dir).then(
+      (entries) => wanted && setFiles({ dir, entries }),
+      () => wanted && setFiles({ dir, entries: [] }),
+    );
+    return () => void (wanted = false);
+  }, [folder, dir]);
+
+  /** Sets the message and the place of the cursor, and keeps the keys here. */
+  const write = (text: string, position = text.length) => {
+    talk.setDraft(text);
+    setCaret(position);
+    // After a menu has closed, which gives the keys back to its button first.
+    setTimeout(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(position, position);
+    }, 50);
+  };
+
+  const attach = (rest: string) => {
+    api.pickFile(folder).then(
+      (picked) => picked && write(appended(rest, `@${fromFolder(folder, picked)} `)),
+      (e) => showToast({ kind: "error", text: String(e) }),
+    );
+  };
+
+  const commands: Choice[] = [
+    { id: "mention", section: "Context", label: "Mention a file", words: "@", run: (rest) => write(appended(rest, "@")) },
+    { id: "attach", section: "Context", label: "Attach a file…", run: attach },
+    ...["", ...MODELS.filter((each) => each.group === "newest" || each.id === options.model).map((each) => each.id)].map(
+      (id): Choice => ({
+        id: `model:${id}`,
+        section: "Model",
+        label: id ? modelName(id) : `As in Settings (${modelName(defaultModel)})`,
+        words: "switch model",
+        checked: options.model === id,
+        run: (rest) => {
+          talk.change({ model: id });
+          write(rest);
+        },
+      }),
+    ),
+    ...effortsFor(model).map((effort): Choice => ({
+      id: `effort:${effort}`,
+      section: "Thinking",
+      label: EFFORT_NAMES[effort],
+      words: "effort",
+      checked: validEffort(model, options.effort) === effort,
+      run: (rest) => {
+        talk.change({ effort });
+        write(rest);
+      },
+    })),
+    ...MODES.filter((each) => auto || each.id !== "auto").map((each): Choice => ({
+      id: `mode:${each.id}`,
+      section: "Mode",
+      label: each.name,
+      words: "permissions",
+      checked: mode === each.id,
+      run: (rest) => {
+        talk.change({ mode: each.id });
+        write(rest);
+      },
+    })),
+    {
+      id: "new",
+      section: "Conversation",
+      label: "New conversation",
+      words: "clear",
+      run: (rest) => {
+        onNew();
+        write(rest);
+      },
+    },
+    {
+      id: "remote-control",
+      section: "Conversation",
+      label: "Remote Control",
+      words: "remote-control phone claude.ai",
+      checked: chat.remote.state !== "off",
+      run: (rest) => {
+        write(rest);
+        onRemote();
+      },
+    },
+    {
+      id: "chrome",
+      section: "Setup",
+      label: "Use my Chrome",
+      words: "browser",
+      checked: options.browser,
+      run: (rest) => {
+        talk.change({ browser: !options.browser });
+        write(rest);
+      },
+    },
+    {
+      id: "claude-setup",
+      section: "Setup",
+      label: "Use my Claude Code setup",
+      words: "settings CLAUDE.md skills",
+      checked: options.userSettings,
+      run: (rest) => {
+        talk.change({ userSettings: !options.userSettings });
+        write(rest);
+      },
+    },
+    ...skills.map((skill): Choice => ({
+      id: `skill:${skill.name}`,
+      section: "Skills",
+      label: skill.name,
+      hint: skill.about,
+      run: (rest) => write(`Use the ${skill.name} skill. ${rest}`),
+    })),
+  ];
+
+  const listed: Choice[] =
+    kind === "command"
+      ? commandsMatching(commands, query)
+      : parts && files && files.dir === parts.dir
+        ? mentionEntries(files.entries, parts.dir, parts.prefix).map((entry) => ({
+            id: entry.path,
+            section: "Files in this folder",
+            label: entry.path,
+            run: () => {
+              if (!trigger) return;
+              if (entry.dir) {
+                // Stays open, to look further in.
+                const word = `@${entry.path}`;
+                write(draft.slice(0, trigger.from) + word + draft.slice(trigger.to), trigger.from + word.length);
+              } else {
+                const made = insertMention(draft, trigger, entry.path);
+                write(made.text, made.caret);
+              }
+            },
+          }))
+        : [];
+  const chosen = Math.min(at, listed.length - 1);
+
+  useEffect(() => setAt(0), [kind, query]);
+  useEffect(() => {
+    document.getElementById(`agent-choice-${chosen}`)?.scrollIntoView({ block: "nearest" });
+  }, [chosen]);
+
+  const pick = (choice: Choice) => {
+    const typed = !opened && trigger?.kind === "command" ? draft.slice(trigger.to) : draft;
+    setOpened(false);
+    choice.run(typed);
+  };
+
+  /** Windows writes what it hears into the box that has the cursor. */
+  const speak = () => {
+    box.current?.focus();
+    api.voiceTyping().catch((e) => showToast({ kind: "error", text: String(e) }));
+  };
+
+  const send = () => {
+    const text = draft.trim();
+    if (!text || !folder) return;
+    const about = canvas && withFlow ? { name: canvas.flow.meta.name, path: canvas.path } : undefined;
+    setOpened(false);
+    talk.send(text, folder, defaultModel, about);
+  };
+
+  const keys = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (listed.length) {
+      const step = { ArrowDown: 1, ArrowUp: listed.length - 1 }[e.key];
+      if (step) {
+        e.preventDefault();
+        setAt((chosen + step) % listed.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        pick(listed[chosen]);
+        return;
+      }
+    }
+    if (e.key === "Escape") {
+      if (kind) {
+        setOpened(false);
+        setDismissed(draft);
+      } else if (chat.busy) talk.stop();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      talk.change({ mode: nextMode(mode, auto) });
+      return;
+    }
+    // Shift+Enter is a new line.
+    if (e.key !== "Enter" || e.shiftKey) return;
+    e.preventDefault();
+    // Ctrl+Enter sends here; it must not also run the flow.
+    e.stopPropagation();
+    send();
+  };
+
+  return (
+    <div className="agent-composer" data-mode={mode}>
+      {chat.queue.length > 0 && (
+        <ul className="agent-queue" aria-label="Waiting to be sent">
+          {chat.queue.map((message, index) => (
+            <li key={index}>
+              <span>{message.text}</span>
+              <button type="button" aria-label="Do not send this" onClick={() => talk.unqueue(index)}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {kind && (listed.length > 0 || kind === "command") && (
+        <ul
+          className="agent-choices"
+          role="listbox"
+          id="agent-choices"
+          aria-label={kind === "command" ? "Commands" : "Files"}
+        >
+          {!listed.length && <li className="hint agent-choices-none">No command like that.</li>}
+          {listed.map((choice, index) => (
+            <Fragment key={choice.id}>
+              {listed[index - 1]?.section !== choice.section && (
+                <li className="agent-choices-head" role="presentation">
+                  {choice.section}
+                </li>
+              )}
+              <li
+                id={`agent-choice-${index}`}
+                role="option"
+                aria-selected={index === chosen}
+                // The box keeps the keys.
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setAt(index)}
+                onClick={() => pick(choice)}
+              >
+                <span className="agent-choice-mark">
+                  {choice.checked && <Check size={14} aria-hidden="true" />}
+                  {kind === "mention" &&
+                    (choice.label.endsWith("/") ? (
+                      <Folder size={14} aria-hidden="true" />
+                    ) : (
+                      <AtSign size={14} aria-hidden="true" />
+                    ))}
+                </span>
+                <span className="agent-choice-name">{choice.label}</span>
+                {choice.hint && <span className="hint agent-choice-hint">{choice.hint}</span>}
+              </li>
+            </Fragment>
+          ))}
+        </ul>
+      )}
+
+      <div className="agent-box">
+        <textarea
+          ref={box}
+          aria-label="Message to Claude"
+          aria-controls={kind ? "agent-choices" : undefined}
+          aria-activedescendant={kind && listed.length ? `agent-choice-${chosen}` : undefined}
+          placeholder={
+            chat.busy
+              ? "Write the next message. It is sent when Claude is done."
+              : "Ask Claude… / for commands, @ for files"
+          }
+          rows={2}
+          value={draft}
+          onChange={(e) => {
+            talk.setDraft(e.target.value);
+            setCaret(e.target.selectionStart);
+            setOpened(false);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+          onBlur={(e) => {
+            if (!e.currentTarget.closest(".agent-composer")?.contains(e.relatedTarget)) setOpened(false);
+          }}
+          onKeyDown={keys}
+        />
+        <div className="agent-foot">
+          <Menu
+            trigger={
+              <button type="button" className="foot-btn" aria-label="Add to the message" title="Add to the message">
+                <Plus size={17} aria-hidden="true" />
+              </button>
+            }
+            entries={[
+              { label: "Mention a file", icon: <AtSign size={16} />, run: () => write(appended(draft, "@")) },
+              { label: "Attach a file…", icon: <Paperclip size={16} />, run: () => attach(draft) },
+              {
+                label: options.browser ? "Stop using my Chrome" : "Use my Chrome",
+                icon: <Globe size={16} />,
+                run: () => talk.change({ browser: !options.browser }),
+              },
+            ]}
+          />
+          <button
+            type="button"
+            className="foot-btn"
+            aria-label="Show command menu (/)"
+            title="Show command menu (/)"
+            aria-expanded={opened}
+            onClick={() => {
+              setOpened(!opened);
+              box.current?.focus();
+            }}
+          >
+            <SquareSlash size={17} aria-hidden="true" />
+          </button>
+          {chat.used > 0 && <Ring used={chat.used} window={chat.window} />}
+          <span className="foot-line" aria-hidden="true" />
+          {canvas &&
+            (withFlow ? (
+              <span
+                className="agent-chip"
+                title={`Claude is told about ${canvas.flow.meta.name}${canvas.step ? ` and that ${canvas.step} is chosen` : ""}`}
+              >
+                <Workflow size={13} aria-hidden="true" />
+                <span>
+                  {canvas.flow.meta.name}
+                  {canvas.step ? ` · ${canvas.step}` : ""}
+                </span>
+                <button type="button" aria-label="Do not send the flow" onClick={() => setWithFlow(false)}>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </span>
+            ) : (
+              <button type="button" className="agent-chip" data-off onClick={() => setWithFlow(true)}>
+                <Plus size={13} aria-hidden="true" /> <span>Add the flow</span>
+              </button>
+            ))}
+          <span className="grow" />
+          {options.browser && (
+            <span className="foot-note" title="Claude may use your Chrome. It asks before each thing it does there.">
+              <Globe size={14} aria-hidden="true" />
+              <span className="sr-only">Claude may use your Chrome</span>
+            </span>
+          )}
+          <Menu
+            trigger={
+              <button
+                type="button"
+                className="foot-mode"
+                aria-label={`Mode: ${current.name}`}
+                title={`${current.hint} Shift+Tab changes it.`}
+              >
+                <ModeIcon size={15} aria-hidden="true" />
+                <span>{current.name}</span>
+              </button>
+            }
+            entries={MODES.map((each) => ({
+              label: each.name,
+              hint: each.hint,
+              icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
+              disabled: each.id === "auto" && !auto,
+              run: () => talk.change({ mode: each.id }),
+            }))}
+          />
+          {voiceTypingHere(navigator.userAgent) && (
+            <button
+              type="button"
+              className="foot-btn"
+              aria-label="Voice typing"
+              title="Voice typing (Win+H). Windows turns your speech into text."
+              onClick={speak}
+            >
+              <Mic size={16} aria-hidden="true" />
+            </button>
+          )}
+          {chat.busy && !draft.trim() ? (
+            <button type="button" className="foot-send" data-stop aria-label="Stop" title="Stop (Esc)" onClick={talk.stop}>
+              <Square size={13} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="foot-send"
+              aria-label={chat.busy ? "Send when Claude is done" : "Send"}
+              title={chat.busy ? "Send when Claude is done" : "Send (Enter)"}
+              disabled={!draft.trim() || !folder}
+              onClick={send}
+            >
+              <ArrowUp size={17} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

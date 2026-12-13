@@ -1,0 +1,2016 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
+import { Tabs } from "@base-ui/react/tabs";
+import { api, type Offer, type When } from "./api";
+import type { Shown } from "./canvas/Toolbar";
+import { FIT } from "./canvas/view";
+import { agreed, appOf, changeAllowed, toAllow, type Consents, type FlowApp } from "./flow/appUse";
+import { addConnector } from "./flow/connectors";
+import { connectorProblems, withConnector } from "./flow/connectorStatus";
+import { serverSummary } from "./flow/developer";
+import { ago, fileName } from "./flow/form";
+import { looksLikeFlow } from "./flow/paste";
+import { problemStep } from "./flow/labels";
+import type { Fix } from "./flow/result";
+import { appDropNotice, dropNotice, dropped, droppedApp } from "./flow/dropped";
+import { shortcut } from "./flow/shortcuts";
+import { addPreset, missing, type Preset } from "./flow/presets";
+import { setGroup } from "./flow/permissions";
+import {
+  bodyOf,
+  allIds,
+  COLUMN,
+  duplicateNode,
+  emptyFlow,
+  freeSpot,
+  graphAt,
+  layout,
+  pathTo,
+  pinned,
+  renameNode,
+  updateNode,
+  validPath,
+  type Path,
+} from "./flow/graph";
+import { addFlow, addFlowAsStep, below } from "./flow/combine";
+import { put, type Spot } from "./flow/spot";
+import { addAfter, dropStep, mergeSteps, unwire, wire } from "./flow/wire";
+import type { Point } from "./canvas/view";
+import {
+  CalendarClock,
+  ChevronDown,
+  CircleAlert,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FilePlus,
+  FolderOpen,
+  Info,
+  Merge as MergeIcon,
+  Save,
+  SaveAll,
+  Sparkles,
+  WandSparkles,
+  Workflow as WorkflowIcon,
+  Star,
+  X,
+} from "./ui/icons";
+import { StepPicker } from "./ui/StepPicker";
+import type { Flow, Graph, McpServer, NodeType } from "./flow/types";
+import { Home } from "./screens/Home";
+import { StartBox } from "./ui/StartBox";
+import { StepList } from "./ui/StepList";
+import { ClaudeBanner } from "./ui/ClaudeBanner";
+import { Developer } from "./ui/developer";
+import { ConnectorDialog } from "./ui/ConnectorDialog";
+import { AppAllowDialog } from "./ui/AppAllowDialog";
+import { PressDialog } from "./ui/PressDialog";
+import { SitesDialog } from "./ui/SitesDialog";
+import { Dialog } from "./ui/Dialog";
+import { CheckpointDialog, PasteDialog } from "./ui/dialogs";
+import { Header } from "./ui/Header";
+import { IconButton } from "./ui/kit/IconButton";
+import type { MenuEntry } from "./ui/kit/Menu";
+import { showToast } from "./ui/kit/toasts";
+import { Palette } from "./ui/Palette";
+import { Rail, type View } from "./ui/Rail";
+import type { Resume, RunChoices } from "./ui/RunDialog";
+import type { SkillChoice } from "./ui/Extras";
+import { Waves } from "./ui/Waves";
+import { useAppButtons } from "./useAppButtons";
+import { useApps } from "./useApps";
+import { useBuild } from "./useBuild";
+import { builtText, pinnedApps, togglePin } from "./flow/apps";
+import { useClaude } from "./useClaude";
+import { useConnectors } from "./useConnectors";
+import { useDocument } from "./useDocument";
+import { diffFlows } from "./flow/diff";
+import { sideAfter, type Side } from "./flow/dock";
+import { PanelEdge } from "./ui/PanelEdge";
+import type { CanvasHand } from "./ui/agent/AgentPanel";
+import { useSideWidth } from "./useSideWidth";
+import { useNarrow } from "./useNarrow";
+import { notifyTheSystem, useDoneNotice } from "./useDoneNotice";
+import { showNotice } from "./ui/kit/notices";
+import { TitleBar } from "./ui/TitleBar";
+import { useRecovery } from "./useRecovery";
+import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
+import { alreadyHere, attachSkill, stepSkills, type Suggestion } from "./flow/skills";
+import { SkillReview } from "./ui/SkillReview";
+import { useSkillSearch } from "./useSkillSearch";
+import { useRun } from "./useRun";
+import { useChat } from "./useChat";
+import { useSettings } from "./useSettings";
+import { useStoredFlag } from "./stored";
+import { useFavorites } from "./useFavorites";
+import { favoriteFor } from "./flow/favorites";
+import {
+  AgentPanel,
+  AllowDialog,
+  Apps,
+  BuildDialog,
+  Canvas,
+  CanvasProvider,
+  ConnectDialog,
+  CreateDialog,
+  FlowPicker,
+  FlowSettings,
+  Help,
+  History,
+  ImportDialog,
+  NodeSettings,
+  PublishDialog,
+  ReceiveDialog,
+  RunDialog,
+  RunPanel,
+  Schedules,
+  ScheduleDialog,
+  Settings,
+  Skills,
+  Toolbar,
+  warmUp,
+  Workspace,
+} from "./lazy";
+import { useLaunchScreen } from "./splash";
+import { withFolder } from "./flow/settings";
+
+/** Where the folder was kept before there was a settings file. */
+const OLD_FOLDER = "flowagent.folder";
+
+const say = (message: unknown) => showToast({ kind: "error", text: String(message) });
+
+type Ask =
+  /** `kept` means the flow can be had again, so there is nothing to lose. */
+  | {
+      kind: "import";
+      flow: Flow;
+      source: string;
+      path: string | null;
+      kept?: boolean;
+      /** Set when it was opened to be run again. */
+      answers?: Record<string, string>;
+      resume?: Resume;
+      /** Set when it was chosen to go into the flow that is open. */
+      adding?: boolean;
+      /** Set when it goes into the open flow as one step, joined where `asStep` says. */
+      asStep?: Spot;
+    }
+  /** Which flow to add as one step, and where. */
+  | { kind: "flowpicker"; spot: Spot }
+  | { kind: "run"; answers?: Record<string, string>; resume?: Resume }
+  /** A step card whose step needs something the flow does not allow yet. */
+  | { kind: "allow"; preset: Preset; spot?: Spot }
+  | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" }
+  /** `start` is what was already typed and picked on the empty canvas. */
+  | { kind: "describe"; start?: { description: string; connectors: McpServer[] } }
+  /** Starting a connector nobody has approved yet; adding one to a step; its keys. */
+  | { kind: "connector-check" | "connector-keys"; name: string }
+  | { kind: "connector-new"; step: string }
+  | null;
+
+export function App() {
+  const doc = useDocument();
+  const { flow, change, replace: replaceDocument, startBlank } = doc;
+  const recovery = useRecovery(flow, doc.path, doc.dirty, say);
+  const [loops, setLoops] = useState<Path>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<View>("home");
+  const [shown, setShown] = useState<Shown>("canvas");
+  /** Beside a flow the sidebar gives up its words sooner. */
+  const compact = useNarrow(view === "canvas" ? 1500 : 1180);
+  /** Which part of the right-hand panel is open. */
+  const [side, setSide] = useState<Side>("agent");
+  /** The panel stays out with nothing chosen, until it is closed. A narrow window starts without it. */
+  const [sideOpen, setSideOpen] = useStoredFlag("flowagent.side", window.innerWidth >= 1100);
+  /** The list of steps to add, at the left. It stays folded until it is asked for. */
+  const [palette, setPalette] = useStoredFlag("flowagent.palette", true);
+  /** The flow's own settings were asked for, so the panel is there even if it was closed. */
+  const [flowAsked, setFlowAsked] = useState(false);
+  const sideWidth = useSideWidth(palette);
+  const [dragging, setDragging] = useState(false);
+  /** Whether the panel under the canvas is unfolded. A short window starts without it. */
+  const [dock, setDock] = useState(() => window.innerHeight >= 700);
+  /** What is being dragged over the window, if anything is. */
+  const [dropping, setDropping] = useState<"flow" | "app" | null>(null);
+  /** An app from a file, waiting for a yes or a no. */
+  const [received, setReceived] = useState<{ offer: Offer; combining: boolean } | null>(null);
+  const [fallback, setFallback] = useState("");
+  const [ask, setAsk] = useState<Ask>(null);
+  /** What you said yes to for your apps, in the flow that is open. */
+  const consents = useRef<Consents>({});
+  useEffect(() => {
+    consents.current = {};
+  }, [doc.serial]);
+  /** The flow needs a yes before it touches your apps. Over whatever asked for the run. */
+  const [consenting, setConsenting] = useState<{
+    apps: FlowApp[];
+    then: "run" | "schedule";
+    answer: (yes: boolean) => void;
+  } | null>(null);
+  /** Where the next step is being chosen on the canvas. */
+  const [picking, setPicking] = useState<(Spot & { at: Point }) | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [showProblems, setShowProblems] = useState(false);
+  const [arranged, setArranged] = useState(0);
+  /** Counts presses of "select every step". */
+  const [everything, setEverything] = useState(0);
+  const [selecting, setSelecting] = useState(false);
+  /** Steps that were selected once and then left. Only those are marked. */
+  const [visited, setVisited] = useState<ReadonlySet<string>>(new Set());
+  const [skills, setSkills] = useState<SkillChoice[]>([]);
+  const skillSearch = useSkillSearch();
+  /** A found skill being read before it is installed. */
+  const [reviewing, setReviewing] = useState<Suggestion | null>(null);
+  const [installs, setInstalls] = useState(0);
+  const { run, running, start: startRun, answer, stop, close: closeRun } = useRun(say);
+  /** The steps as they were when the run started, whatever is edited since. */
+  const [ran, setRan] = useState<Graph | null>(null);
+
+  const graph = graphAt(flow, loops);
+  const node = graph.nodes.find((n) => n.id === selected) ?? null;
+  /** The panel at the right is there unless it was closed; a chosen step brings it back. */
+  const inspector = node !== null || flowAsked || sideOpen;
+  // While the panel slides away it keeps showing the step it had, not an empty hint.
+  const [kept, setKept] = useState(node);
+  useEffect(() => {
+    if (node) setKept(node);
+  }, [node]);
+  const shown_ = node ?? (inspector ? null : kept);
+  const empty = flow.graph.nodes.length === 0;
+
+  const { settings, loaded, update: updateSettings, dark } = useSettings(say);
+  useLaunchScreen(loaded);
+  // While the first screen is up, the rest is fetched.
+  useEffect(() => {
+    if (loaded) warmUp();
+  }, [loaded]);
+  const favorites = useFavorites(say);
+  const apps = useApps(say);
+  // What a button in an app asks for: one of your flows, after a yes.
+  const press = useAppButtons(() => void apps.refresh());
+  const openApp = (id: string) => void apps.open(id);
+  /** An app was finished while the person was elsewhere. */
+  const [newApp, setNewApp] = useState(false);
+  // What was made or removed since shows when the screen is opened.
+  useEffect(() => {
+    if (view !== "apps") return;
+    void apps.refresh();
+    setNewApp(false);
+  }, [view, apps.refresh]);
+  const tellSystem = (body: string) => {
+    if (settings.notifyWhenDone) void notifyTheSystem(body).catch(console.warn);
+  };
+  const build = useBuild(
+    (built, change) => {
+      void apps.refresh();
+      setNewApp(view !== "apps");
+      const title = change ? `${built.name} is changed` : `${built.name} is ready`;
+      showNotice({
+        kind: "done",
+        title,
+        text: builtText(built),
+        action: { label: "Open", run: () => openApp(built.id) },
+      });
+      tellSystem(`${title}.`);
+    },
+    (job) => {
+      const title = job.change ? `${job.name} was not changed` : "The app was not built";
+      showNotice({
+        kind: "failed",
+        title,
+        text: "The Apps screen says why.",
+        action: { label: "See why", run: () => setView("apps") },
+      });
+      tellSystem(`${title}.`);
+    },
+  );
+  /** Looks at an app someone sent. Nothing is added before the person says so. */
+  const receive = async (path: string) => {
+    try {
+      const offer = await api.appReceive(path);
+      setView("apps");
+      setReceived({ offer, combining: false });
+    } catch (e) {
+      say(e);
+    }
+  };
+  const addAppFile = async () => {
+    const path = await api.pickAppFile().catch((e) => void say(e));
+    if (path) await receive(path);
+  };
+  const turnDown = (offer: Offer) => {
+    setReceived(null);
+    void api.appReceiveDiscard(offer.token).catch(say);
+  };
+  const take = (offer: Offer, choice: "add" | "replace") => {
+    setReceived(null);
+    void api.appReceiveAccept(offer.token, choice).then(() => {
+      showToast({ kind: "info", text: `${offer.name} is ${choice === "add" ? "added" : "updated"}.` });
+      return apps.refresh();
+    }, say);
+  };
+  const claude = useClaude(loaded ? settings.claudePath : undefined);
+  const talk = useChat();
+  useDoneNotice(run, flow.meta.name, settings.notifyWhenDone, () => {
+    setView("canvas");
+    setDock(true);
+  });
+  /** Whether there is a GitHub token, so that Publish can be offered. `null` until known. */
+  const [githubReady, setGithubReady] = useState<boolean | null>(null);
+  const refreshGithub = () =>
+    api.githubToken().then(
+      (token) => setGithubReady(token.stored || token.environment),
+      () => setGithubReady(false),
+    );
+  useEffect(() => void refreshGithub(), []);
+  const pressGithub = () => {
+    if (!githubReady) return setAsk({ kind: "connect" });
+    if (empty) return showToast({ kind: "info", text: "Add a step first. Then there is a flow to publish." });
+    setAsk({ kind: "publish" });
+  };
+  /** Where steps work. Empty until the settings have been read. */
+  const folder = loaded ? (settings.defaultFolder ?? fallback) : "";
+  const blankFlow = () => emptyFlow(settings.newFlowBudgetUsd);
+  const workIn = (folder: string) => updateSettings(withFolder(settings, folder));
+  /** Edits that refuse impossible requests say why. */
+  const attempt = (edit: () => void) => {
+    try {
+      edit();
+    } catch (e) {
+      say(e instanceof Error ? e.message : e);
+    }
+  };
+
+  useEffect(() => {
+    if (!loaded || settings.defaultFolder) return;
+    const old = localStorage.getItem(OLD_FOLDER);
+    if (!old) return void api.defaultFolder().then(setFallback, say);
+    workIn(old);
+    localStorage.removeItem(OLD_FOLDER);
+  }, [loaded, settings.defaultFolder, updateSettings]);
+
+  const lastSelected = useRef<string | null>(null);
+  useEffect(() => {
+    const was = lastSelected.current;
+    lastSelected.current = selected;
+    if (was && was !== selected) setVisited((now) => new Set(now).add(was));
+  }, [selected]);
+
+  // Choosing a step shows its settings. Letting go of it goes back to Claude.
+  useEffect(() => {
+    setSide((now) => sideAfter(now, selected));
+    if (selected) setFlowAsked(false);
+  }, [selected]);
+  /** Also opens the settings of a step that was chosen already. */
+  const select = (id: string | null) => {
+    setSelected(id);
+    if (id) {
+      setSide("step");
+      setFlowAsked(false);
+    }
+  };
+  /** The flow's settings, with no step chosen. */
+  const openFlowSettings = () => {
+    setSelected(null);
+    setSide("run");
+    setFlowAsked(true);
+  };
+  const closeInspector = () => {
+    setSelected(null);
+    setFlowAsked(false);
+    setSideOpen(false);
+  };
+
+  // Folding what holds the keys must not send them to the top of the page.
+  const paletteBox = useRef<HTMLDivElement>(null);
+  const inspectorBox = useRef<HTMLDivElement>(null);
+  const toToggle = (which: "palette" | "settings") =>
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-panel-toggle="${which}"]`)?.focus(),
+    );
+  useEffect(() => {
+    if (!palette && paletteBox.current?.contains(document.activeElement)) toToggle("palette");
+  }, [palette]);
+  useEffect(() => {
+    if (!inspector && inspectorBox.current?.contains(document.activeElement)) toToggle("settings");
+  }, [inspector]);
+
+  const connectors = useConnectors(flow.meta.requires.mcp, folder);
+  const plugged = useMemo(
+    () => connectorProblems(flow, connectors.states),
+    [flow, connectors.states],
+  );
+  /** What stops a run, and what is said on top of that. */
+  const blocking = useMemo(() => [...problems, ...plugged.blocking], [problems, plugged]);
+  const toFix = useMemo(() => [...blocking, ...plugged.notes], [blocking, plugged]);
+
+  /**
+   * The steps with a problem that may be pointed out, and the loops around them.
+   * A connector that does not work is pointed out at once: it is not a step you are still writing.
+   */
+  const marked = useMemo(() => {
+    const ids = allIds(flow.graph);
+    const found = new Set<string>();
+    const connector = new Set([...plugged.blocking, ...plugged.notes]);
+    for (const problem of toFix) {
+      const id = problemStep(problem, ids);
+      if (id && (connector.has(problem) || visited.has(id))) [id, ...(pathTo(flow, id) ?? [])].forEach((at) => found.add(at));
+    }
+    return found;
+  }, [toFix, plugged, visited, flow]);
+
+  const troubled = useMemo(() => {
+    const ids = allIds(flow.graph);
+    return new Set(toFix.flatMap((problem) => problemStep(problem, ids) ?? []));
+  }, [toFix, flow]);
+
+  // Undo can take away the loop you are looking into.
+  useEffect(() => {
+    setLoops((now) => {
+      const still = validPath(flow, now);
+      return still.length === now.length ? now : still;
+    });
+  }, [flow]);
+
+  useEffect(() => {
+    if (loaded) startBlank(emptyFlow(settings.newFlowBudgetUsd));
+  }, [loaded, settings.newFlowBudgetUsd, startBlank]);
+
+  useEffect(() => {
+    if (!folder) return;
+    api.skillChoices(folder).then(setSkills, say);
+  }, [folder, installs]);
+
+  useEffect(() => {
+    if (!folder || empty) return setProblems([]);
+    const timer = setTimeout(() => {
+      api.checkFlow(flow, folder).then(setProblems, (e) => setProblems([String(e)]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [flow, folder, empty, installs]);
+
+  // Closing the window must not lose a flow without asking.
+  const dirty = useRef(false);
+  dirty.current = doc.dirty;
+  useEffect(() => {
+    const listening = getCurrentWindow().onCloseRequested((event) => {
+      if (!dirty.current) return;
+      event.preventDefault();
+      setAsk({ kind: "quit" });
+    });
+    return () => void listening.then((stop) => stop());
+  }, []);
+
+  const replace = (next: Flow, path: string | null, dirty: boolean) => {
+    replaceDocument(next, path, dirty);
+    setPicking(null);
+    setLoops([]);
+    setSelected(null);
+    setView("canvas");
+    setVisited(new Set());
+    setShowProblems(false);
+    lastSelected.current = null;
+    closeRun();
+  };
+
+  /** A run draws on the canvas, so the flow stays put until it ends. */
+  const free = () => {
+    if (running) showToast({ kind: "info", text: "Stop the run before opening another flow." });
+    return !running;
+  };
+
+  const openPath = async (
+    path: string,
+    answers?: Record<string, string>,
+    adding?: boolean,
+    asStep?: Spot,
+    resume?: Resume,
+  ) => {
+    if (!free()) return;
+    try {
+      const opened = await api.openFlow(path);
+      setAsk({ kind: "import", flow: opened, source: path, path, answers, adding, asStep, resume });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  const chooseFile = async (adding: boolean, asStep?: Spot) => {
+    if (!free()) return;
+    const path = await api.pickFlowFile().catch((e) => void say(e));
+    if (path) await openPath(path, undefined, adding, asStep);
+  };
+  const openFile = () => chooseFile(false);
+
+  // A file dropped on the window goes to the same review as one chosen.
+  const latestDrop = useRef<(paths: string[]) => void>(() => {});
+  latestDrop.current = (paths) => {
+    if (ask || received) return;
+    const app = droppedApp(paths);
+    if (app) {
+      const left = appDropNotice(app, paths);
+      if (left) showToast(left);
+      void receive(app);
+      return;
+    }
+    const drop = dropped(paths);
+    if (drop.path) void openPath(drop.path);
+    const notice = dropNotice(drop);
+    if (notice) showToast(notice);
+  };
+  useEffect(() => {
+    const listening = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === "over") return;
+      setDropping(
+        payload.type === "enter" && payload.paths.length > 0 ? (droppedApp(payload.paths) ? "app" : "flow") : null,
+      );
+      if (payload.type === "drop") latestDrop.current(payload.paths);
+    });
+    return () => void listening.then((stop) => stop());
+  }, []);
+
+  // On Home, Ctrl+V takes a flow someone sent as text.
+  const latestPaste = useRef<(event: ClipboardEvent) => void>(() => {});
+  latestPaste.current = (event) => {
+    if (view !== "home" || ask) return;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (!text) return;
+    event.preventDefault();
+    if (!looksLikeFlow(text)) return showToast({ kind: "info", text: "What you pasted is not a flow." });
+    if (!free()) return;
+    api.parseFlow(text).then(
+      (flow) => setAsk({ kind: "import", flow, source: "pasted text", path: null }),
+      say,
+    );
+  };
+  useEffect(() => {
+    const pasted = (event: ClipboardEvent) => latestPaste.current(event);
+    window.addEventListener("paste", pasted);
+    return () => window.removeEventListener("paste", pasted);
+  }, []);
+
+  const chooseClaude = () => {
+    api.pickProgram().then((claudePath) => claudePath && updateSettings({ claudePath }), say);
+  };
+  const claudeBanner = (
+    <ClaudeBanner
+      status={claude.status}
+      chosen={settings.claudePath}
+      onCheck={claude.check}
+      onChoose={chooseClaude}
+      onFindAutomatically={() => updateSettings({ claudePath: null })}
+    />
+  );
+
+  const save = async (somewhereElse = false) => {
+    try {
+      const path =
+        (!somewhereElse && doc.path) || (await api.pickSaveFile(fileName(flow.meta.name)));
+      if (!path) return;
+      const saved = await api.saveFlow(path, flow, folder);
+      doc.savedAs(flow, saved.flow, path);
+      showToast({ kind: "done", text: sharedNotice("Saved", saved.unknown_skills) });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  const copy = async () => {
+    try {
+      const shared = await api.flowMarkdown(flow, folder);
+      await navigator.clipboard.writeText(shared.text);
+      const done = "Copied. Whoever you send it to can paste it into FlowAgent";
+      showToast({ kind: "done", text: sharedNotice(done, shared.unknown_skills) });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  /** A file to send. The flow stays where it was. */
+  const exportFile = async () => {
+    try {
+      const path = await api.pickSaveFile(fileName(flow.meta.name));
+      if (!path) return;
+      const saved = await api.saveFlow(path, flow, folder);
+      const done = "Saved. Send that file to whoever should have the flow";
+      showToast({ kind: "done", text: sharedNotice(done, saved.unknown_skills) });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  const pickFolder = () => {
+    api.pickFolder(folder).then((picked) => {
+      if (picked) workIn(picked);
+    }, say);
+  };
+
+  /** How the run on screen was asked for, to pick it up again. */
+  const lastRun = useRef<{ folder: string; inputs: Record<string, string>; userSettings: boolean }>(
+    null,
+  );
+  /**
+   * Whether the flow may go on to use your apps. Asks when it has to, and tells
+   * FlowAgent, which refuses a flow it was not told about.
+   */
+  const appsAllowed = async (userSettings: boolean, then: "run" | "schedule") => {
+    if (!flow.meta.requires.mcp.some((server) => appOf(server.config) !== null)) return true;
+    const { quiet, ask } = toAllow(await api.flowApps(flow, userSettings), consents.current);
+    if (ask.length > 0) {
+      const yes = await new Promise<boolean>((answer) =>
+        setConsenting({ apps: ask, then, answer }),
+      );
+      setConsenting(null);
+      if (!yes) return false;
+      consents.current = agreed(consents.current, ask);
+    }
+    const apps = [...quiet, ...ask.map((used) => used.app)];
+    if (apps.length > 0) await api.appAllow(flow, apps);
+    return true;
+  };
+
+  const start = (choices: RunChoices, resume?: Resume) => {
+    appsAllowed(choices.userSettings, "run").then((yes) => yes && begin(choices, resume), say);
+  };
+
+  const begin = (choices: RunChoices, resume?: Resume) => {
+    setAsk(null);
+    // Someone who has run a flow needs no more welcoming.
+    if (!settings.welcomeDone) updateSettings({ welcomeDone: true });
+    setRan(flow.graph);
+    setDock(true);
+    const where = resume?.folder ?? folder;
+    lastRun.current = { folder: where, inputs: choices.inputs, userSettings: choices.userSettings };
+    void startRun({ flow, folder: where, ...choices, source: doc.path, resume: resume?.run });
+  };
+
+  /** Puts the keyboard on a field once the screen showing it has been drawn. */
+  const focusField = (label: string) =>
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus(),
+    );
+
+  const addToken = () => {
+    setView("settings");
+    focusField("GitHub token");
+  };
+
+  const fixRun = (fix: Fix) => {
+    if (fix === "token") return addToken();
+    if (fix !== "limit") return setView("settings");
+    openFlowSettings();
+    focusField("Spending limit per run, in dollars");
+  };
+
+  const schedule = async (choices: RunChoices & { when: When }) => {
+    // Said no: the dialog stays, to be cancelled or tried again.
+    if (!(await appsAllowed(choices.userSettings, "schedule"))) return false;
+    await api.scheduleAdd({ flow, folder, ...choices });
+    setAsk(null);
+    setView("schedules");
+  };
+
+  const latestFlow = useRef(flow);
+  latestFlow.current = flow;
+  const deleted = (next: Flow, count: number) => {
+    change(next);
+    if (count === 0) return;
+    showToast({
+      kind: "info",
+      text: count === 1 ? "Step deleted" : `${count} steps deleted`,
+      action: {
+        label: "Undo",
+        run: () => {
+          if (latestFlow.current === next) doc.undo();
+          else showToast({ kind: "info", text: "Other changes came after. Press Ctrl+Z to go back through them." });
+        },
+      },
+    });
+  };
+
+  /** Puts boxes where they were worked out to go. */
+  const place = (places: Record<string, Point> | null) => {
+    if (!places) return;
+    for (const [id, at] of Object.entries(places)) doc.moved.set(id, at);
+    doc.keepPlaces();
+  };
+  /** What a new step follows when nothing else says: the chosen one. */
+  const afterChosen = (after: string | null, path: Path): Spot => ({
+    after: graphAt(flow, path).nodes.some((n) => n.id === after) ? after! : undefined,
+  });
+
+  const add = (type: NodeType, after: string | null = selected, path = loops, spot?: Spot) => {
+    const model = settings.defaultModel ?? undefined;
+    const done = put(
+      flow,
+      path,
+      spot ?? afterChosen(after, path),
+      (next, from) => addAfter(next, path, type, from, model),
+      doc.moved,
+    );
+    place(done.places);
+    change(done.flow);
+    setLoops(path);
+    setSelected(done.id);
+  };
+  const duplicate = (id: string, path = loops) => {
+    const copy = duplicateNode(flow, path, id);
+    change(copy.flow);
+    setLoops(path);
+    setSelected(copy.id);
+  };
+  const removeStep = (id: string, path = loops) => {
+    deleted(dropStep(flow, path, id), 1);
+    if (selected === id) setSelected(null);
+  };
+  const link = (from: string, to: string) => attempt(() => change(wire(flow, loops, from, to)));
+  const cut = (from: string, to: string) => change(unwire(flow, loops, from, to));
+  const merge = (ids: string[]) => {
+    const made = mergeSteps(flow, loops, ids);
+    if (doc.moved.size > 0) {
+      const places = pinned(graph, doc.moved);
+      const theirs = ids.map((id) => places[id]);
+      places[made.id] = freeSpot(places, {
+        x: Math.max(...theirs.map((p) => p.x)) + COLUMN,
+        y: theirs.reduce((sum, p) => sum + p.y, 0) / theirs.length,
+      });
+      place(places);
+    }
+    change(made.flow);
+    setSelected(made.id);
+  };
+  const latestEdit = useRef({ duplicate, removeStep, link, cut, merge });
+  latestEdit.current = { duplicate, removeStep, link, cut, merge };
+  // One object for the canvas, so that stations are not rebuilt on every render.
+  const stepActions = useMemo(
+    () => ({
+      add: (after: string, at: Point) => setPicking({ at, after }),
+      duplicate: (id: string) => latestEdit.current.duplicate(id),
+      remove: (id: string) => latestEdit.current.removeStep(id),
+      connect: (from: string, to: string) => latestEdit.current.link(from, to),
+      insert: (after: string | undefined, before: string | undefined, at: Point) =>
+        setPicking({ at, after, before }),
+      cut: (from: string, to: string) => latestEdit.current.cut(from, to),
+      drop: (at: Point, where: Point, ends: { after?: string; before?: string }) =>
+        setPicking({ at, place: where, ...ends }),
+      merge: (ids: string[]) => latestEdit.current.merge(ids),
+    }),
+    [],
+  );
+  // The list shows the whole flow, so each row says which Repeat step it is in.
+  const rowActions = {
+    add: (id: string) => add("agent", id, pathTo(flow, id) ?? []),
+    duplicate: (id: string) => duplicate(id, pathTo(flow, id) ?? []),
+    remove: (id: string) => removeStep(id, pathTo(flow, id) ?? []),
+  };
+
+  const addCard = (preset: Preset, allow: boolean, spot?: Spot) => {
+    const model = settings.defaultModel ?? undefined;
+    const added = put(
+      flow,
+      loops,
+      spot ?? afterChosen(selected, loops),
+      (next, from) => addPreset(next, loops, preset.id, from, model),
+      doc.moved,
+    );
+    const permissions = allow
+      ? missing(flow, preset).reduce(
+          (tools, group) => setGroup(tools, group, true),
+          flow.meta.permissions ?? [],
+        )
+      : flow.meta.permissions;
+    place(added.places);
+    change({ ...added.flow, meta: { ...added.flow.meta, ...(permissions && { permissions }) } });
+    setSelected(added.id);
+  };
+  const pickCard = (preset: Preset, spot?: Spot) => {
+    if (missing(flow, preset).length > 0) setAsk({ kind: "allow", preset, spot });
+    else addCard(preset, false, spot);
+  };
+  /** Puts another flow's steps under this one's, to be joined by hand. */
+  const addToThis = (other: Flow) => {
+    const added = addFlow(flow, other);
+    const places = pinned(flow.graph, doc.moved);
+    const theirs = {
+      nodes: added.flow.graph.nodes.filter((n) => added.ids.includes(n.id)),
+      edges: added.flow.graph.edges,
+    };
+    place({ ...places, ...below(Object.values(places), layout(theirs)) });
+    change(added.flow);
+    setLoops([]);
+    setSelected(null);
+    setInstalls((n) => n + 1);
+    const many = added.ids.length === 1 ? "1 step" : `${added.ids.length} steps`;
+    showToast({ kind: "done", text: `Added ${many} below yours. Drag from a + to join them.` });
+  };
+  /** Puts another flow in as one step, with its own steps inside, joined as `spot` asks. */
+  const addAsStep = (other: Flow, spot: Spot) =>
+    attempt(() => {
+      const done = put(
+        flow,
+        loops,
+        spot,
+        (next, from) => addFlowAsStep(next, other, loops, from),
+        doc.moved,
+      );
+      place(done.places);
+      change(done.flow);
+      setSelected(done.id);
+      setInstalls((n) => n + 1);
+      showToast({ kind: "done", text: `${other.meta.name} is now one step. Double-click it to look inside.` });
+    });
+  /** Where a new step would go, without a place picked on the canvas. */
+  const hereSpot = () => afterChosen(selected, loops);
+  /** A flow chosen to be one step: it is read first, then added. */
+  const chooseForStep = (flow: Flow, source: string, spot: Spot) =>
+    setAsk({ kind: "import", flow, source, path: null, kept: true, asStep: spot });
+  /** A ready-made flow is read before it opens, like any other. */
+  const openExample = (flow: Flow) => {
+    if (!free()) return;
+    const source = "an example that comes with FlowAgent";
+    setAsk({ kind: "import", flow, source, path: null, kept: true });
+  };
+
+  /** A favorite is read before it opens, like a ready-made flow. */
+  const openFavorite = (id: string) => {
+    if (!free()) return;
+    api.favoriteOpen(id).then(
+      (opened) => setAsk({ kind: "import", flow: opened, source: "your favorites", path: null, kept: true }),
+      say,
+    );
+  };
+
+  const mine = favoriteFor(favorites.list, flow.meta.name);
+  /** Keeps the flow as a favorite, or takes it out. */
+  const toggleStar = async () => {
+    try {
+      if (mine) {
+        await api.favoriteRemove(mine.id);
+        showToast({ kind: "info", text: `${flow.meta.name} is no longer a favorite.` });
+      } else {
+        if (empty) return showToast({ kind: "info", text: "Add a step first. Then there is a flow to keep." });
+        await api.favoriteAdd(flow, folder);
+        showToast({
+          kind: "done",
+          text: `${flow.meta.name} is now a favorite.`,
+          action: { label: "See favorites", run: () => setView("home") },
+        });
+      }
+      await favorites.refresh();
+    } catch (e) {
+      say(e);
+    }
+  };
+  /** Keeps what the flow is now, in place of the favorite of that name. */
+  const updateFavorite = async () => {
+    try {
+      await api.favoriteAdd(flow, folder);
+      showToast({ kind: "done", text: `Your favorite ${flow.meta.name} is up to date.` });
+      await favorites.refresh();
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  /** Opens the conversation beside the flow and puts the keys in its box. */
+  const askClaude = () => {
+    setView("canvas");
+    setSide("agent");
+    setSideOpen(true);
+    focusField("Message to Claude");
+  };
+
+  /** Puts Claude's change in as one edit, which Undo takes back. */
+  const applyChange = (made: Flow) => {
+    if (!free()) return;
+    const added = diffFlows(flow, made).added.length > 0;
+    change(made);
+    // New steps have no places of their own, so the drawing is laid out again.
+    if (added) {
+      doc.moved.clear();
+      doc.keepPlaces();
+      setArranged((n) => n + 1);
+    }
+    setLoops([]);
+    setSelected(null);
+    setInstalls((n) => n + 1);
+    showToast({
+      kind: "done",
+      text: "The change is in.",
+      action: {
+        label: "Undo",
+        run: () => {
+          if (latestFlow.current === made) doc.undo();
+          else showToast({ kind: "info", text: "Other changes came after. Press Ctrl+Z to go back through them." });
+        },
+      },
+    });
+  };
+  // What was found belongs to the flow it was found for.
+  useEffect(() => {
+    skillSearch.forget();
+    setReviewing(null);
+  }, [doc.serial, skillSearch.forget]);
+
+  /** Looks on GitHub for what steps would do better with. `file` is a changed
+      flow that came with the request: its new steps are read from it. */
+  const lookFor = async (needs: SkillNeed[], file: string | null = null) => {
+    const shownNow = latestFlow.current;
+    const read = file ? await api.parseFlow(file).catch(() => shownNow) : shownNow;
+    skillSearch.look(read, talk.chat.folder || folder, needs, talk.options.userSettings);
+  };
+
+  const latestAsk = useRef(() => {});
+  latestAsk.current = () => {
+    const asked = lastAsk(talk.chat.items);
+    if (!asked?.about || !talk.went.current) return;
+    if (!sameFlow(asked.about, { name: flow.meta.name, path: doc.path })) return;
+    void lookFor(asked.needs, asked.file);
+  };
+  useEffect(() => {
+    if (talk.ended) latestAsk.current();
+  }, [talk.ended]);
+
+  /** Sends Claude the request a step's button stands for. */
+  const findSkill = (step: string) => {
+    if (!folder) return showToast({ kind: "info", text: "Choose a working folder first." });
+    const draft = talk.draft;
+    askClaude();
+    talk.send(skillRequest(step), folder, settings.defaultModel ?? "sonnet", {
+      name: flow.meta.name,
+      path: doc.path,
+    });
+    // What was being written stays in the box.
+    talk.setDraft(draft);
+  };
+
+  const giveSkill = (step: string, name: string) => {
+    const made = attachSkill(latestFlow.current, step, name);
+    if (!allIds(made.graph).includes(step)) {
+      return showToast({ kind: "info", text: `The step ${step} is gone, so ${name} was not added to it.` });
+    }
+    change(made);
+    setInstalls((n) => n + 1);
+    showToast({
+      kind: "done",
+      text: `${step} now has the skill ${name}.`,
+      action: {
+        label: "Undo",
+        run: () => {
+          if (latestFlow.current === made) doc.undo();
+          else showToast({ kind: "info", text: "Other changes came after. Press Ctrl+Z to go back through them." });
+        },
+      },
+    });
+  };
+
+  /** A found skill was pressed: one already installed is added, another is read first. */
+  const chooseSkill = async (one: Suggestion) => {
+    if (running) return showToast({ kind: "info", text: "Stop the run before changing the flow." });
+    try {
+      const lists = await Promise.all([api.installedSkills(folder), api.installedSkills(null)]);
+      const here = alreadyHere(one.skill, lists.flat());
+      if (here === "same") giveSkill(one.step, one.skill.name);
+      else if (here === null) setReviewing(one);
+      else {
+        showToast({
+          kind: "info",
+          text: `A different skill called ${one.skill.name} is already installed, so this one cannot be added.`,
+        });
+      }
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  const latestSkill = useRef({ chooseSkill, findSkill });
+  latestSkill.current = { chooseSkill, findSkill };
+  const skillActions = useMemo(
+    () => ({
+      choose: (one: Suggestion) => void latestSkill.current.chooseSkill(one),
+      find: (step: string) => latestSkill.current.findSkill(step),
+    }),
+    [],
+  );
+
+  const hand: CanvasHand = {
+    flow,
+    path: doc.path,
+    step: selected,
+    running,
+    onApply: applyChange,
+    skills: {
+      search: skillSearch.search,
+      has: (step) => {
+        const at = pathTo(flow, step);
+        const node = at && graphAt(flow, at).nodes.find((n) => n.id === step);
+        return node ? stepSkills(node) : [];
+      },
+      onLook: (needs) => void lookFor(needs),
+      onChoose: skillActions.choose,
+    },
+  };
+  // What is sent with a message that had to wait is the flow as it then is.
+  talk.canvas.current = { flow, step: selected, about: { name: flow.meta.name, path: doc.path } };
+
+  const goTo = (id: string) => {
+    setLoops(pathTo(flow, id) ?? []);
+    select(id);
+  };
+
+  /** Run is never greyed out for problems: pressing it shows them. */
+  const askFor = (again: { answers?: Record<string, string>; resume?: Resume }) => {
+    if (blocking.length === 0) return setAsk({ kind: "run", ...again });
+    setShowProblems(true);
+    const first = blocking.map((p) => problemStep(p, allIds(flow.graph))).find(Boolean);
+    if (first) goTo(first);
+  };
+  const askToRun = () => askFor({});
+  const askToResume = (from: string) => {
+    const last = lastRun.current;
+    if (!run?.id || !last) return;
+    const { inputs, folder, userSettings } = last;
+    askFor({ answers: inputs, resume: { run: run.id, from, folder, userSettings } });
+  };
+
+  const connectorNamed = (name: string) =>
+    flow.meta.requires.mcp.find((server) => server.name === name);
+  /** Tries it again. One that was never approved is shown first. */
+  const checkConnector = (name: string) => {
+    const server = connectorNamed(name);
+    if (!server) return;
+    if (connectors.states[name]?.status === "unchecked")
+      setAsk({ kind: "connector-check", name });
+    else connectors.ask(server);
+  };
+  const stepAt = (id: string) => graph.nodes.find((n) => n.id === id);
+  const latestPlugs = useRef({ checkConnector, toggle: (_: string, __: string, ___: boolean) => {} });
+  latestPlugs.current = {
+    checkConnector,
+    toggle: (step, name, on) => {
+      const node = stepAt(step);
+      if (node) change(updateNode(flow, loops, step, withConnector(node, name, on)));
+    },
+  };
+  const canvasConnectors = useMemo(
+    () => ({
+      servers: flow.meta.requires.mcp,
+      states: connectors.states,
+      onCheck: (name: string) => latestPlugs.current.checkConnector(name),
+      onKeys: (name: string) => setAsk({ kind: "connector-keys", name }),
+      onToggle: running
+        ? undefined
+        : (step: string, name: string, on: boolean) => latestPlugs.current.toggle(step, name, on),
+      onNew: running ? undefined : (step: string) => setAsk({ kind: "connector-new", step }),
+    }),
+    [flow.meta.requires.mcp, connectors.states, running],
+  );
+
+  const asks = Object.keys(flow.meta.inputs ?? {}).length;
+  const canvasEnds = useMemo(
+    () => ({
+      asks,
+      notify: settings.notifyWhenDone,
+      onStart: () => {
+        setSelected(null);
+        setSide("run");
+        setFlowAsked(true);
+      },
+      onNotify: () => updateSettings({ notifyWhenDone: !settings.notifyWhenDone }),
+    }),
+    [asks, settings.notifyWhenDone, updateSettings],
+  );
+
+  const waiting = run?.checkpoints[0];
+  const runPanel = (
+    <RunPanel
+      run={run}
+      graph={ran ?? flow.graph}
+      name={flow.meta.name}
+      path={doc.path}
+      open={dock}
+      onFold={setDock}
+      onStop={stop}
+      onClear={closeRun}
+      onRunAgain={() => askToRun()}
+      onResume={askToResume}
+      onShare={copy}
+      onFix={fixRun}
+      onOpenPast={(source) => void openPath(source)}
+      onRunPast={(source, inputs, resume) =>
+        void openPath(source, inputs, false, undefined, resume)
+      }
+    />
+  );
+  const canRun = !empty && !running;
+
+  const startEmpty = () => {
+    if (!free()) return;
+    if (doc.dirty) setAsk({ kind: "new" });
+    else replace(blankFlow(), null, false);
+  };
+
+  const fileMenu: (MenuEntry | null)[] = [
+    { label: "New flow", icon: <FilePlus size={16} />, run: startEmpty },
+    { label: "Open file…", icon: <FolderOpen size={16} />, run: openFile },
+    {
+      label: "Add a flow to this one…",
+      icon: <MergeIcon size={16} />,
+      disabled: empty,
+      run: () => void chooseFile(true),
+    },
+    {
+      label: "Add a flow as one step…",
+      icon: <WorkflowIcon size={16} />,
+      run: () => free() && setAsk({ kind: "flowpicker", spot: hereSpot() }),
+    },
+    {
+      label: "Paste a flow…",
+      icon: <ClipboardPaste size={16} />,
+      run: () => free() && setAsk({ kind: "paste" }),
+    },
+    {
+      label: "Create with Claude…",
+      icon: <Sparkles size={16} />,
+      run: () => free() && setAsk({ kind: "describe" }),
+    },
+    {
+      label: "Ask Claude about this flow",
+      keys: "Ctrl+E",
+      icon: <WandSparkles size={16} />,
+      run: askClaude,
+    },
+    null,
+    { label: "Save", keys: "Ctrl+S", icon: <Save size={16} />, disabled: empty, run: () => void save() },
+    { label: "Save as…", icon: <SaveAll size={16} />, disabled: empty, run: () => void save(true) },
+    null,
+    mine
+      ? { label: "Update my favorite", icon: <Star size={16} />, run: () => void updateFavorite() }
+      : { label: "Add to favorites", icon: <Star size={16} />, disabled: empty, run: () => void toggleStar() },
+    null,
+    {
+      label: "Schedule…",
+      icon: <CalendarClock size={16} />,
+      disabled: empty || blocking.length > 0,
+      run: () => setAsk({ kind: "schedule" }),
+    },
+  ];
+  const latestKeys = useRef<(event: KeyboardEvent) => void>(() => {});
+  latestKeys.current = (event) => {
+    const typing = (event.target as Element).matches?.(
+      "input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable]",
+    );
+    const wanted = shortcut(event, Boolean(typing));
+    if (!wanted) return;
+    // Select all belongs to the canvas, and to nothing else on the screen.
+    if (wanted === "all") {
+      if (view !== "canvas" || shown !== "canvas" || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      setEverything((n) => n + 1);
+      return;
+    }
+    event.preventDefault();
+    // A question on the screen has the keys.
+    if (document.querySelector("dialog[open]")) return;
+    const editing = view === "canvas" && !running;
+    if (wanted === "new") startEmpty();
+    else if (wanted === "open") void openFile();
+    else if (wanted === "save" && !empty) void save();
+    else if (wanted === "undo" && editing) doc.undo();
+    else if (wanted === "redo" && editing) doc.redo();
+    else if (wanted === "run" && view === "canvas" && canRun) askToRun();
+    else if (wanted === "settings") setView("settings");
+    else if (wanted === "edit" && view === "canvas") askClaude();
+    else if (wanted === "find") {
+      setView("canvas");
+      setPalette(true);
+      focusField("Search steps");
+    }
+    else if (wanted === "help") setView("help");
+  };
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => latestKeys.current(event);
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+
+  const shareMenu: MenuEntry[] = [
+    { label: "Copy the text", icon: <Copy size={16} />, run: copy },
+    { label: "Save as a file…", icon: <Download size={16} />, run: exportFile },
+  ];
+
+  return (
+    <Developer.Provider value={settings.developerMode}>
+    <div className="shell">
+    <TitleBar github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
+    <div className="app">
+      <Rail
+        view={view}
+        waiting={talk.waiting}
+        newApp={newApp}
+        claude={claude.status}
+        claudeChosen={settings.claudePath}
+        compact={compact}
+        onView={setView}
+        pinned={pinnedApps(apps.list ?? [], settings.pinnedApps)}
+        onApp={openApp}
+      />
+      <div className="main">
+        <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
+        {view === "home" ? (
+          <Home
+            claude={claude.status}
+            claudeProblem={claudeBanner}
+            folder={folder}
+            folderChosen={settings.defaultFolder != null}
+            onPickFolder={pickFolder}
+            githubReady={githubReady}
+            onConnectGithub={() => setAsk({ kind: "connect" })}
+            favorites={favorites.list}
+            onFavorite={openFavorite}
+            onRemoveFavorite={(favorite) =>
+              void api.favoriteRemove(favorite.id).then(
+                () => {
+                  showToast({ kind: "info", text: `${favorite.name} is no longer a favorite.` });
+                  return favorites.refresh();
+                },
+                say,
+              )
+            }
+            onOpenFile={openFile}
+            onExample={openExample}
+            onCreate={() => free() && setAsk({ kind: "describe" })}
+            onStartEmpty={() => {
+              // An untouched blank flow is already there.
+              if (empty && !doc.dirty && !doc.path) setView("canvas");
+              else startEmpty();
+            }}
+            onRuns={() => setView("history")}
+            onSettings={() => setView("settings")}
+          />
+        ) : view === "work" ? (
+          <Workspace
+            folder={folder}
+            recent={settings.recentFolders}
+            defaultModel={settings.defaultModel ?? "sonnet"}
+            talk={talk}
+            onPickFolder={pickFolder}
+            onFolder={workIn}
+          />
+        ) : view === "canvas" ? (
+          <main className="main">
+            <h1 className="sr-only">Flow: {flow.meta.name}</h1>
+            <Header
+              name={flow.meta.name}
+              onRename={(name) => change({ ...flow, meta: { ...flow.meta, name } }, "name")}
+              dirty={doc.dirty}
+              path={doc.path}
+              savedAt={doc.savedAt}
+              folder={folder}
+              onPickFolder={pickFolder}
+              dark={dark}
+              onToggleTheme={() => updateSettings({ theme: dark ? "light" : "dark" })}
+              file={fileMenu}
+              share={shareMenu}
+              canShare={!empty}
+              canRun={canRun}
+              onRun={askToRun}
+              hint={loaded && !settings.welcomeDone && !empty && !run && problems.length === 0}
+              starred={mine !== undefined}
+              onStar={() => void toggleStar()}
+            />
+        <div
+          ref={sideWidth.ref}
+          className="workspace"
+          data-left={palette ? "open" : "closed"}
+          data-right={inspector ? "open" : "closed"}
+          data-dragging={dragging || undefined}
+          style={sideWidth.width ? ({ "--right-w": `${sideWidth.width}px` } as React.CSSProperties) : undefined}
+        >
+          <div ref={paletteBox} className="slot slot-left" inert={!palette}>
+            <Palette
+              onAdd={add}
+              onAddFlow={() => free() && setAsk({ kind: "flowpicker", spot: hereSpot() })}
+              onPreset={pickCard}
+              onTemplate={openExample}
+              onFold={() => setPalette(false)}
+              favorites={favorites.list}
+              onFavorite={openFavorite}
+            />
+          </div>
+          <div className="middle">
+            <Group orientation="vertical">
+            <Panel id="canvas" minSize="180px">
+            <div className="canvas-column">
+            {/* A new key draws the canvas afresh and fits it. The list stays outside, or it
+                would be redrawn, losing the keyboard, each time a Repeat step is looked into. */}
+            <CanvasProvider
+              key={`${doc.serial}/${loops.join("/")}/${arranged}`}
+              fitView
+              initialFitViewOptions={FIT}
+              initialMinZoom={0.3}
+            >
+            <Toolbar
+              shown={shown}
+              onShown={setShown}
+              canUndo={doc.canUndo && !running}
+              canRedo={doc.canRedo && !running}
+              onUndo={doc.undo}
+              onRedo={doc.redo}
+              grid={settings.canvasGrid}
+              onGrid={(canvasGrid) => updateSettings({ canvasGrid })}
+              onArrange={() => {
+                doc.moved.clear();
+                doc.keepPlaces();
+                setArranged((n) => n + 1);
+              }}
+              selecting={selecting}
+              onSelecting={setSelecting}
+              onSelectAll={() => setEverything((n) => n + 1)}
+              palette={palette}
+              onPalette={() => setPalette(!palette)}
+              inspector={inspector}
+              onInspector={() => (inspector ? closeInspector() : setSideOpen(true))}
+            />
+            {shown === "canvas" && (
+              <div className="canvas">
+                {loops.length > 0 && (
+                  <div className="crumbs">
+                    <button type="button" className="link" onClick={() => (setLoops([]), setSelected(null))}>
+                      {flow.meta.name}
+                    </button>
+                    {loops.map((loop, at) => (
+                      <span key={loop}>
+                        {" / "}
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => (setLoops(loops.slice(0, at + 1)), setSelected(null))}
+                        >
+                          {loop}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <Canvas
+                  graph={graph}
+                  grid={settings.canvasGrid}
+                  selected={selected}
+                  run={run}
+                  moved={doc.moved}
+                  onMoved={doc.keepPlaces}
+                  marked={marked}
+                  troubled={troubled}
+                  arranged={arranged}
+                  selectAll={everything}
+                  selecting={selecting}
+                  actions={running ? undefined : stepActions}
+                  connectors={canvasConnectors}
+                  finding={skillSearch.search}
+                  skillActions={running ? undefined : skillActions}
+                  ends={loops.length === 0 ? canvasEnds : undefined}
+                  onSelect={select}
+                  onEnter={(id) => {
+                    if (!bodyOf(graph.nodes.find((n) => n.id === id))) return;
+                    setLoops([...loops, id]);
+                    setSelected(null);
+                  }}
+                  onConnect={link}
+                  onDelete={(nodes, edges) => {
+                    let next = flow;
+                    // A line that goes with its step is that step's business.
+                    for (const [from, to] of edges)
+                      if (!nodes.includes(from) && !nodes.includes(to))
+                        next = unwire(next, loops, from, to);
+                    for (const id of nodes) next = dropStep(next, loops, id);
+                    deleted(next, nodes.length);
+                    if (selected && nodes.includes(selected)) setSelected(null);
+                  }}
+                />
+              </div>
+            )}
+            </CanvasProvider>
+            {shown === "list" && (
+              <div className="canvas">
+                <StepList
+                  graph={flow.graph}
+                  selected={selected}
+                  run={run}
+                  marked={marked}
+                  onSelect={goTo}
+                  actions={running ? undefined : rowActions}
+                />
+              </div>
+            )}
+            {empty && (
+              <StartBox
+                folder={folder}
+                servers={flow.meta.requires.mcp}
+                onBuild={(description, connectors) =>
+                  free() && setAsk({ kind: "describe", start: { description, connectors } })
+                }
+                onOpen={openFile}
+              />
+            )}
+            {toFix.length > 0 && (
+              <div className="problems">
+                <button
+                  type="button"
+                  className="problems-head"
+                  aria-expanded={showProblems}
+                  onClick={() => setShowProblems(!showProblems)}
+                >
+                  <CircleAlert size={16} aria-hidden="true" />
+                  {toFix.length === 1 ? "1 thing to fix" : `${toFix.length} things to fix`}
+                  <ChevronDown size={16} aria-hidden="true" className={showProblems ? "rotate-180" : ""} />
+                </button>
+                {showProblems && (
+                  <ul aria-label="Fix before running">
+                    {toFix.map((problem) => {
+                      const id = problemStep(problem, allIds(flow.graph));
+                      return (
+                        <li key={problem}>
+                          {id ? (
+                            <button type="button" className="problem" onClick={() => goTo(id)}>
+                              {problem}
+                            </button>
+                          ) : (
+                            problem
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+            </div>
+            </Panel>
+            {dock && (
+              <>
+                <Separator className="grip" aria-label="Resize the panel below" />
+                <Panel id="result" defaultSize="34%" minSize="150px">
+                  {runPanel}
+                </Panel>
+              </>
+            )}
+            </Group>
+            {!dock && runPanel}
+          </div>
+          <div ref={inspectorBox} className="slot slot-right" inert={!inspector}>
+          {inspector && (
+            <PanelEdge
+              width={sideWidth.shown}
+              limits={sideWidth.limits}
+              onWidth={sideWidth.set}
+              onDragging={setDragging}
+            />
+          )}
+          <aside className="inspector panel" aria-label="Claude and settings" data-side={side}>
+            <Tabs.Root
+              className="side-tabs"
+              value={side}
+              onValueChange={(value) => setSide(value as Side)}
+            >
+            <div className="inspector-head">
+              <Tabs.List className="tabs inspector-tabs">
+                <Tabs.Tab value="agent">
+                  Agent
+                  {(talk.waiting || talk.chat.busy) && (
+                    <span className="tab-dot" data-waiting={talk.waiting || undefined}>
+                      <span className="sr-only">{talk.waiting ? ": Claude is waiting for you" : ": Claude is working"}</span>
+                    </span>
+                  )}
+                </Tabs.Tab>
+                <Tabs.Tab value="step">
+                  Step<span className="tab-more"> Settings</span>
+                </Tabs.Tab>
+                <Tabs.Tab value="run">
+                  Run<span className="tab-more"> Settings</span>
+                </Tabs.Tab>
+              </Tabs.List>
+              {side !== "agent" && (
+                <IconButton
+                  className="info"
+                  label="About these settings"
+                  icon={<Info size={18} aria-hidden="true" />}
+                  onClick={() => setView("help")}
+                />
+              )}
+              <IconButton
+                label="Close the side panel"
+                icon={<X size={18} aria-hidden="true" />}
+                onClick={closeInspector}
+              />
+            </div>
+            <Tabs.Panel value="agent" className="agent-slot">
+              <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
+                <AgentPanel
+                  talk={talk}
+                  folder={folder}
+                  defaultModel={settings.defaultModel ?? "sonnet"}
+                  canvas={hand}
+                />
+              </Suspense>
+            </Tabs.Panel>
+            <Tabs.Panel value="step" className="side-scroll">
+            {shown_ ? (
+              <NodeSettings
+                key={`${doc.serial}/${shown_.id}`}
+                flow={flow}
+                path={loops}
+                node={shown_}
+                skills={skills}
+                folder={folder}
+                onPatch={(patch) =>
+                  change(updateNode(flow, loops, shown_.id, patch), `${shown_.id}.${Object.keys(patch)}`)
+                }
+                onAddConnector={(name, config, use) => {
+                  const added = addConnector(flow, name, config);
+                  change(updateNode(added.flow, loops, shown_.id, use(added.name)));
+                }}
+                onRename={(to) => {
+                  // Throws back into the name field, which shows why.
+                  change(renameNode(flow, shown_.id, to));
+                  const place = doc.moved.get(shown_.id);
+                  if (place) doc.moved.set(to, place);
+                  doc.keepPlaces();
+                  setSelected(to);
+                }}
+                onRemove={() => removeStep(shown_.id)}
+                onFindSkill={running ? undefined : () => findSkill(shown_.id)}
+                onEnter={() => {
+                  setLoops([...loops, shown_.id]);
+                  setSelected(null);
+                }}
+                onMayChange={(app) => {
+                  consents.current = changeAllowed(consents.current, app, shown_.id);
+                }}
+                onWeb={(on) => {
+                  const permissions = setGroup(flow.meta.permissions ?? [], "web", on);
+                  change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
+                }}
+              />
+            ) : (
+              <p className="hint">Select a step on the canvas or in the list to change it.</p>
+            )}
+            </Tabs.Panel>
+            <Tabs.Panel value="run" className="side-scroll">
+              <FlowSettings
+                key={doc.serial}
+                flow={flow}
+                path={doc.path}
+                folder={folder}
+                onChange={(next) => change(next, "flow settings")}
+              />
+            </Tabs.Panel>
+            </Tabs.Root>
+            {side !== "agent" && <Waves bold />}
+          </aside>
+          </div>
+        </div>
+          </main>
+        ) : view === "apps" ? (
+          <Apps
+            apps={apps.list}
+            pinned={settings.pinnedApps}
+            job={build.job}
+            folder={folder}
+            defaultModel={settings.defaultModel}
+            onBuild={(request, name) => void build.start(request, name)}
+            onStop={build.stop}
+            onDismiss={build.dismiss}
+            onBack={(app) =>
+              void api.appGoBack(app.id).then((version) => {
+                showToast({ kind: "info", text: `${app.name} is back to version ${version}.` });
+                return apps.refresh();
+              }, say)
+            }
+            onOpen={(app) => openApp(app.id)}
+            onAddFile={() => void addAppFile()}
+            onShare={(app, includeData) =>
+              void api.appShare(app.id, includeData).then((path) => {
+                if (path) showToast({ kind: "info", text: `Saved to ${path}` });
+              }, say)
+            }
+            onPin={(app) => updateSettings({ pinnedApps: togglePin(settings.pinnedApps, app.id) })}
+            onAllowSites={apps.ask}
+            onBlockSites={apps.block}
+            running={
+              press.state?.stage === "running" ? { app: press.state.app, button: press.state.button } : null
+            }
+            onChooseFlow={(app, button) =>
+              void api
+                .pickFlowFile()
+                .then(async (file) => {
+                  if (!file) return;
+                  await api.appButtonChoose(app.id, button, file);
+                  await apps.refresh();
+                })
+                .catch(say)
+            }
+            onRemoveFlow={(app, button) =>
+              void api.appButtonChoose(app.id, button, null).then(apps.refresh, say)
+            }
+            onStopRun={press.desk.stop}
+            onDelete={(app) =>
+              void api.appDelete(app.id).then(() => {
+                if (settings.pinnedApps.includes(app.id))
+                  updateSettings({ pinnedApps: togglePin(settings.pinnedApps, app.id) });
+                showToast({ kind: "info", text: `${app.name} is deleted.` });
+                return apps.refresh();
+              }, say)
+            }
+          />
+        ) : view === "skills" ? (
+          <Skills
+            folder={folder}
+            onChanged={() => setInstalls((n) => n + 1)}
+            onAddToken={addToken}
+          />
+        ) : view === "history" ? (
+          <History
+            onOpen={(source) => void openPath(source)}
+            onRunAgain={(source, inputs, resume) =>
+              void openPath(source, inputs, false, undefined, resume)
+            }
+          />
+        ) : view === "schedules" ? (
+          <Schedules />
+        ) : view === "help" ? (
+          <Help
+            onGo={setView}
+            onHints={() => {
+              updateSettings({ welcomeDone: false });
+              localStorage.removeItem("flowagent.setupHidden");
+              setView("home");
+              showToast({ kind: "info", text: "Hints are back on. They start here, on Home." });
+            }}
+          />
+        ) : (
+          <Settings
+            settings={settings}
+            folder={folder}
+            onChange={updateSettings}
+            onPickFolder={pickFolder}
+            claude={claudeBanner}
+            onChooseClaude={chooseClaude}
+          />
+        )}
+        </Suspense>
+      </div>
+
+      <Suspense fallback={null}>
+      {dropping && !ask && !received && (
+        <div className="drop-cover" aria-hidden="true">
+          <span>{dropping === "app" ? "Drop to look at this app" : "Drop to open this flow"}</span>
+          {dropping === "flow" && view === "canvas" && !empty && !running && (
+            <small>You can add it to the flow you have open instead, on the next screen.</small>
+          )}
+        </div>
+      )}
+
+      {reviewing && (
+        <SkillReview
+          repo={reviewing.skill.repo}
+          gitRef={reviewing.skill.sha}
+          paths={[reviewing.skill.path]}
+          folder={folder}
+          why={reviewing.why}
+          warnings={reviewing.skill.warnings}
+          onClose={() => setReviewing(null)}
+          onInstalled={(names) => {
+            setReviewing(null);
+            giveSkill(reviewing.step, names[0] ?? reviewing.skill.name);
+          }}
+        />
+      )}
+      {picking && view === "canvas" && !running && (
+        <StepPicker
+          at={picking.at}
+          title={
+            !picking.before
+              ? "What happens next?"
+              : picking.after
+                ? `Between ${picking.after} and ${picking.before}`
+                : `Before ${picking.before}`
+          }
+          onPreset={(preset) => {
+            setPicking(null);
+            pickCard(preset, picking);
+          }}
+          onAdd={(type) => {
+            setPicking(null);
+            add(type, null, loops, picking);
+          }}
+          onAddFlow={() => {
+            setPicking(null);
+            setAsk({ kind: "flowpicker", spot: picking });
+          }}
+          onClose={() => setPicking(null)}
+        />
+      )}
+
+      {press.state && !press.state.hidden && press.state.stage !== "looking" && (
+        <PressDialog
+          state={press.state}
+          folder={folder}
+          onRun={() => press.desk.run(folder)}
+          onCancel={press.desk.cancel}
+          onStop={press.desk.stop}
+          onHide={press.desk.hide}
+          onClose={press.desk.close}
+          onPick={press.desk.pick}
+        />
+      )}
+      {apps.asking && (
+        <SitesDialog
+          app={apps.asking.app}
+          opening={apps.asking.opening}
+          onAllow={() => void apps.answer(true)}
+          onOffline={() => void apps.answer(false)}
+          onCancel={apps.cancel}
+        />
+      )}
+      {received && !received.combining && (
+        <ReceiveDialog
+          offer={received.offer}
+          busy={build.job !== null && !build.job.failed}
+          changing={build.job !== null && !build.job.failed && build.job.id === received.offer.yours?.id}
+          onTake={(choice) => take(received.offer, choice)}
+          onCombine={() => setReceived({ ...received, combining: true })}
+          onClose={() => turnDown(received.offer)}
+        />
+      )}
+      {received?.combining &&
+        apps.list
+          ?.filter((mine) => mine.id === received.offer.yours?.id)
+          .map((mine) => (
+            <BuildDialog
+              key={mine.id}
+              app={mine}
+              combine={received.offer.token}
+              folder={folder}
+              defaultModel={settings.defaultModel}
+              onCancel={() => setReceived({ ...received, combining: false })}
+              onBuild={(request) => {
+                setReceived(null);
+                void build.start(request, mine.name);
+              }}
+            />
+          ))}
+      {ask?.kind === "import" && (
+        <ImportDialog
+          flow={ask.flow}
+          folder={folder}
+          source={ask.source}
+          discards={doc.dirty}
+          adding={ask.adding || ask.asStep !== undefined}
+          asStep={ask.asStep !== undefined}
+          gains={(ask.flow.meta.permissions ?? []).filter(
+            (tool) => !(flow.meta.permissions ?? []).includes(tool),
+          )}
+          onAdd={
+            ask.asStep
+              ? () => {
+                  addAsStep(ask.flow, ask.asStep!);
+                  // Someone else's steps have come in: your apps are asked about again.
+                  consents.current = {};
+                  setAsk(null);
+                }
+              : view === "canvas" && !empty && !running && !ask.answers
+                ? () => {
+                    addToThis(ask.flow);
+                    consents.current = {};
+                    setAsk(null);
+                  }
+                : undefined
+          }
+          onCancel={() => setAsk(null)}
+          onOpen={() => {
+            // A pasted flow has no file yet, so it is unsaved.
+            replace(ask.flow, ask.path, ask.path === null && !ask.kept);
+            setInstalls((n) => n + 1);
+            setAsk(ask.answers ? { kind: "run", answers: ask.answers, resume: ask.resume } : null);
+          }}
+        />
+      )}
+      {(ask?.kind === "new" || ask?.kind === "quit") && (
+        <Dialog
+          title="Discard your changes?"
+          onClose={() => setAsk(null)}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setAsk(null)}>
+                Keep editing
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  if (ask.kind === "quit")
+                    return void recovery.forget().then(() => getCurrentWindow().destroy());
+                  replace(blankFlow(), null, false);
+                  setAsk(null);
+                }}
+              >
+                {ask.kind === "quit" ? "Discard and close" : "Discard and start new"}
+              </button>
+            </>
+          }
+        >
+          <p>{flow.meta.name} has changes that are not saved.</p>
+        </Dialog>
+      )}
+      {recovery.found && (
+        <Dialog
+          title="Restore your unsaved work?"
+          actions={
+            <>
+              <button type="button" className="btn" onClick={recovery.settle}>
+                Discard
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const { flow, path } = recovery.found!;
+                  replace(flow, path, true);
+                  recovery.settle();
+                }}
+              >
+                Restore
+              </button>
+            </>
+          }
+        >
+          <p>
+            {recovery.found.flow.meta.name}, changed{" "}
+            {ago(recovery.found.saved_at, Date.now())}, was not saved when FlowAgent closed.
+          </p>
+        </Dialog>
+      )}
+      {ask?.kind === "paste" && (
+        <PasteDialog
+          onCancel={() => setAsk(null)}
+          onFlow={(flow) => setAsk({ kind: "import", flow, source: "pasted text", path: null })}
+        />
+      )}
+      {ask?.kind === "describe" && (
+        <CreateDialog
+          folder={folder}
+          discards={doc.dirty}
+          start={ask.start}
+          onCancel={() => setAsk(null)}
+          onFlow={(planned, notes) => {
+            // A plan without a limit gets the one for new flows.
+            const budget_usd = planned.meta.budget_usd ?? settings.newFlowBudgetUsd ?? undefined;
+            const flow = { ...planned, meta: { ...planned.meta, budget_usd } };
+            setAsk(null);
+            // It was read in full on the plan screen, so it opens at once.
+            replace(flow, null, true);
+            setInstalls((n) => n + 1);
+            notes.forEach((text) => showToast({ kind: "info", text }));
+          }}
+        />
+      )}
+      {ask?.kind === "flowpicker" && (
+        <FlowPicker
+          favorites={favorites.list}
+          onFlow={(chosen) => chooseForStep(chosen, "an example that comes with FlowAgent", ask.spot)}
+          onFavorite={(id) =>
+            void api.favoriteOpen(id).then((chosen) => chooseForStep(chosen, "your favorites", ask.spot), say)
+          }
+          onFile={() => {
+            const spot = ask.spot;
+            setAsk(null);
+            void chooseFile(true, spot);
+          }}
+          onClose={() => setAsk(null)}
+        />
+      )}
+      {ask?.kind === "allow" && (
+        <AllowDialog
+          card={ask.preset.name}
+          needs={missing(flow, ask.preset)}
+          onCancel={() => setAsk(null)}
+          onWithout={() => {
+            setAsk(null);
+            addCard(ask.preset, false, ask.spot);
+          }}
+          onAllow={() => {
+            setAsk(null);
+            addCard(ask.preset, true, ask.spot);
+          }}
+        />
+      )}
+      {ask?.kind === "run" && (
+        <RunDialog
+          flow={flow}
+          folder={ask.resume?.folder ?? folder}
+          resume={ask.resume}
+          answers={ask.answers}
+          notes={plugged.notes}
+          onRecheck={() => flow.meta.requires.mcp.forEach((server) => {
+            const status = connectors.states[server.name]?.status;
+            if (status === "failed" || status === "needs-auth") connectors.ask(server);
+          })}
+          onCancel={() => setAsk(null)}
+          onStart={(choices) => start(choices, ask.resume)}
+        />
+      )}
+      {ask?.kind === "connector-check" && connectorNamed(ask.name) && (
+        <Dialog
+          title={`Check ${ask.name}?`}
+          onClose={() => setAsk(null)}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setAsk(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  connectors.ask(connectorNamed(ask.name)!, true);
+                  setAsk(null);
+                }}
+              >
+                Check it
+              </button>
+            </>
+          }
+        >
+          <p className="break-all">{serverSummary(connectorNamed(ask.name)!.config).does}</p>
+          <p className="warn hint mt-2">
+            Checking starts it on this computer, or sends it a first message. It costs nothing. Only
+            check a connector you trust.
+          </p>
+        </Dialog>
+      )}
+      {ask?.kind === "connector-new" && (
+        <ConnectorDialog
+          folder={folder}
+          servers={flow.meta.requires.mcp}
+          onClose={() => setAsk(null)}
+          onAdd={(name, config) => {
+            const node = stepAt(ask.step);
+            if (!node) return;
+            const added = addConnector(flow, name, config);
+            change(updateNode(added.flow, loops, ask.step, withConnector(node, added.name, true)));
+          }}
+        />
+      )}
+      {ask?.kind === "connector-keys" && connectorNamed(ask.name) && (
+        <ConnectorDialog
+          folder={folder}
+          servers={flow.meta.requires.mcp}
+          of={connectorNamed(ask.name)}
+          onClose={() => setAsk(null)}
+        />
+      )}
+      {ask?.kind === "schedule" && (
+        <ScheduleDialog flow={flow} folder={folder} onCancel={() => setAsk(null)} onAdd={schedule} />
+      )}
+      {consenting && (
+        <AppAllowDialog
+          apps={consenting.apps}
+          then={consenting.then}
+          onCancel={() => consenting.answer(false)}
+          onAllow={() => consenting.answer(true)}
+        />
+      )}
+      {waiting && (
+        <CheckpointDialog
+          key={waiting.node}
+          waiting={waiting}
+          onAnswer={(text) => answer(waiting.node, text)}
+        />
+      )}
+      {ask?.kind === "connect" && (
+        <ConnectDialog onClose={() => setAsk(null)} onChange={() => void refreshGithub()} />
+      )}
+      {ask?.kind === "publish" && (
+        <PublishDialog
+          flow={flow}
+          folder={folder}
+          onClose={() => setAsk(null)}
+          onReconnect={() => setAsk({ kind: "connect" })}
+        />
+      )}
+      </Suspense>
+    </div>
+    </div>
+    </Developer.Provider>
+  );
+}
+
+function sharedNotice(done: string, unknown: string[]) {
+  if (unknown.length === 0) return `${done}.`;
+  return `${done}. The file cannot install ${unknown.join(", ")}: whoever opens it needs to have ${
+    unknown.length === 1 ? "that skill" : "those skills"
+  } already.`;
+}

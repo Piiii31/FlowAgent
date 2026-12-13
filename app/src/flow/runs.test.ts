@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import type { RunRecord } from "../api";
+import { filterRuns, isLocked, runCounts, runLabel, toggled } from "./runs";
+
+const run = (over: Partial<RunRecord>): RunRecord => ({
+  id: "1",
+  flow: "Weekly update",
+  started: 1_000_000,
+  finished: 1_000_050,
+  status: "succeeded",
+  trigger: "manual",
+  workdir: "",
+  inputs: {},
+  cost_usd: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+  error: null,
+  nodes: [],
+  source: null,
+  ...over,
+});
+
+const runs = [
+  run({ id: "a", flow: "Weekly update", status: "succeeded" }),
+  run({ id: "b", flow: "Ideas", status: "failed", title: "Friday draft" }),
+  run({ id: "c", flow: "Ideas", status: "cancelled", trigger: "scheduled", note: "Use the tea one" }),
+  run({ id: "d", flow: "Hello", status: "succeeded", trigger: "scheduled" }),
+];
+
+describe("what a run is called", () => {
+  it("is the name the person gave it, else the flow's", () => {
+    expect(runLabel(runs[1])).toBe("Friday draft");
+    expect(runLabel(runs[0])).toBe("Weekly update");
+    expect(runLabel(run({ title: "  " }))).toBe("Weekly update");
+  });
+});
+
+describe("finding runs", () => {
+  const ids = (list: RunRecord[]) => list.map((r) => r.id);
+
+  it("keeps all of them by default", () => {
+    expect(ids(filterRuns(runs, { text: "", status: "all" }))).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("filters by how the run went, and by being scheduled", () => {
+    expect(ids(filterRuns(runs, { text: "", status: "succeeded" }))).toEqual(["a", "d"]);
+    expect(ids(filterRuns(runs, { text: "", status: "failed" }))).toEqual(["b"]);
+    expect(ids(filterRuns(runs, { text: "", status: "cancelled" }))).toEqual(["c"]);
+    expect(ids(filterRuns(runs, { text: "", status: "scheduled" }))).toEqual(["c", "d"]);
+  });
+
+  it("searches the flow, the name and the note, in any case", () => {
+    expect(ids(filterRuns(runs, { text: "IDEAS", status: "all" }))).toEqual(["b", "c"]);
+    expect(ids(filterRuns(runs, { text: "friday", status: "all" }))).toEqual(["b"]);
+    expect(ids(filterRuns(runs, { text: "tea", status: "all" }))).toEqual(["c"]);
+    expect(ids(filterRuns(runs, { text: "nothing", status: "all" }))).toEqual([]);
+  });
+
+  it("combines the two", () => {
+    expect(ids(filterRuns(runs, { text: "ideas", status: "scheduled" }))).toEqual(["c"]);
+  });
+});
+
+describe("how many of each", () => {
+  it("counts for the chips", () => {
+    expect(runCounts(runs)).toEqual({ all: 4, succeeded: 2, failed: 1, cancelled: 1, scheduled: 2 });
+  });
+});
+
+describe("choosing runs", () => {
+  it("adds and takes away one at a time, without changing the set it was given", () => {
+    const none = new Set<string>();
+    const one = toggled(none, "a");
+    expect([...one]).toEqual(["a"]);
+    expect(none.size).toBe(0);
+    expect([...toggled(one, "b")]).toEqual(["a", "b"]);
+    expect([...toggled(one, "a")]).toEqual([]);
+  });
+});
+
+describe("a run that is still going", () => {
+  const now = 1_000_100_000;
+  it("cannot be deleted", () => {
+    expect(isLocked(run({ status: "running", started: now / 1000 - 60 }), now)).toBe(true);
+    expect(isLocked(run({ status: "succeeded" }), now)).toBe(false);
+  });
+  it("can, once it is a day old and never said it ended", () => {
+    expect(isLocked(run({ status: "running", started: now / 1000 - 2 * 86400 }), now)).toBe(false);
+  });
+});

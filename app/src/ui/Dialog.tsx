@@ -1,0 +1,50 @@
+import { useEffect, useRef, type ReactNode } from "react";
+
+interface Props {
+  title: string;
+  /** Called on Escape. Leave out for a question that needs an answer. */
+  onClose?: () => void;
+  actions: ReactNode;
+  children: ReactNode;
+  /** Room to read in, for a long text. */
+  wide?: boolean;
+}
+
+export function Dialog({ title, onClose, actions, children, wide }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = ref.current!;
+    // Whoever had the keys goes back to them. The browser would do it, but React has
+    // taken the dialog off the page by the time this runs, and then it does not.
+    const before = document.activeElement as HTMLElement | null;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (before?.isConnected) before.focus();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      data-wide={wide || undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose?.();
+      }}
+      // The browser closes a dialog on a second Escape whatever `cancel` said.
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose?.();
+      }}
+    >
+      <h2 className="dialog-title">{title}</h2>
+      <div className="dialog-body">{children}</div>
+      <div className="dialog-actions">{actions}</div>
+    </dialog>
+  );
+}
