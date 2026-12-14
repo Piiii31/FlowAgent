@@ -1134,6 +1134,7 @@ async fn start_press(
 /// Shows one of the apps in its own window.
 #[tauri::command]
 pub async fn app_open(app: AppHandle, state: State<'_, App>, id: String) -> Answer<()> {
+    crate::apps::supported()?;
     if !Apps::new(&state.data).list().iter().any(|app| app.id == id) {
         return Err("That is not one of your apps.".into());
     }
@@ -1186,6 +1187,8 @@ pub async fn app_build(
     state: State<'_, App>,
     request: AppRequest,
 ) -> Answer<Built> {
+    // Before anything is paid for: the trial at the end needs the box.
+    crate::apps::supported()?;
     let claude = claude(&state.data)?;
     let program = std::env::current_exe().map_err(say)?;
     let request = BuildRequest {

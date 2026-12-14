@@ -217,8 +217,9 @@ try it yourself.
   hosts only, and do not go through a proxy.
 
 Your own rules for every app go in **Settings**, under **Instructions for
-apps**. The command line cannot run a flow that uses an app. Apps have only been
-tried on Windows.
+apps**. The command line cannot run a flow that uses an app. **Apps work only on
+Windows for now:** what keeps an app off the network is not built for macOS or
+Linux yet, so FlowAgent does not open or build one there.
 
 ## Token saver
 

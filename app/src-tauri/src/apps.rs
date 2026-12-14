@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flow_app::apps::{
     answer_db, answer_fetch, answer_tools, app_dir, ask_line, failed_change, may_navigate,
-    page_ask, read_reply, safe_file_name, serve, AppDb, Limits, BROWSER_ARGS, HEADERS, PAGE_GUARD,
-    REFRESH, SCHEME, TRIAL_HARNESS,
+    page_ask, read_reply, safe_file_name, serve, AppDb, Limits, HEADERS, PAGE_GUARD, REFRESH,
+    SCHEME, TRIAL_HARNESS,
 };
 use flow_app::{data_dir, Settings, Theme};
 use serde_json::json;
@@ -24,7 +24,6 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Method, Request, Response};
 use wry::{
     NewWindowResponse, PermissionResponse, RequestAsyncResponder, WebContext, WebViewBuilder,
-    WebViewBuilderExtWindows,
 };
 
 /// A trial that has not reported by now has frozen or never started.
@@ -451,7 +450,18 @@ pub fn run_box() -> Option<ExitCode> {
     }
 }
 
+/// The box has only been made safe with Windows' web view. Elsewhere no app is
+/// opened or built until its network can be shut there too.
+pub(crate) fn supported() -> Result<(), &'static str> {
+    if cfg!(windows) {
+        Ok(())
+    } else {
+        Err("Apps work only on Windows for now.")
+    }
+}
+
 fn open() -> Result<(), String> {
+    supported()?;
     let args = arguments().ok_or("expected: app <id> [--data <folder>]")?;
     let dir = app_dir(&args.data, &args.id).ok_or("that is not an app id")?;
     let files = dir.join("files");
@@ -537,12 +547,6 @@ fn open() -> Result<(), String> {
             PermissionResponse::Deny
         })
         .with_devtools(false)
-        .with_browser_accelerator_keys(false)
-        .with_theme(match theme {
-            Theme::Light => wry::Theme::Light,
-            Theme::Dark => wry::Theme::Dark,
-            Theme::System => wry::Theme::Auto,
-        })
         .with_url(format!("{SCHEME}://localhost/"));
     if !switched_off("guard") {
         builder = builder.with_initialization_script_for_main_only(PAGE_GUARD, false);
@@ -553,8 +557,21 @@ fn open() -> Result<(), String> {
     if !hidden {
         builder = builder.with_initialization_script_for_main_only(REFRESH, true);
     }
-    if !switched_off("proxy") {
-        builder = builder.with_additional_browser_args(BROWSER_ARGS);
+    // What shuts the network is set on Windows' web view; `supported` keeps the
+    // box closed where there is nothing like it yet.
+    #[cfg(windows)]
+    {
+        use wry::WebViewBuilderExtWindows;
+        builder = builder
+            .with_browser_accelerator_keys(false)
+            .with_theme(match theme {
+                Theme::Light => wry::Theme::Light,
+                Theme::Dark => wry::Theme::Dark,
+                Theme::System => wry::Theme::Auto,
+            });
+        if !switched_off("proxy") {
+            builder = builder.with_additional_browser_args(flow_app::apps::BROWSER_ARGS);
+        }
     }
     let webview = builder.build(&window).map_err(|e| e.to_string())?;
 
