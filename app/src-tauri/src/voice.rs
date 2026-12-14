@@ -3,6 +3,8 @@
 
 /// One key going down or coming up.
 #[derive(Clone, Copy)]
+// Only Windows reads a key; elsewhere there is nothing to press it with.
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Key {
     code: u16,
     up: bool,
