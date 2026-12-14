@@ -18,9 +18,9 @@ small apps of your own.
 
 ![A flow open in FlowAgent: ready-made steps on the left, the flow from Start to Notify in the middle with a suggested skill on one step, and Claude on the right proposing a change to the flow](docs/images/app.png)
 
-**Status: early.** Built from source; there are no installers to download yet.
-Tried on Windows only. FlowAgent never asks for an API key: it uses your Claude
-Code login.
+**Status: beta.** [Download it from Releases](https://github.com/Piiii31/FlowAgent/releases),
+or build it yourself (see [Quick start](#quick-start)). Tried on Windows only.
+FlowAgent never asks for an API key: it uses your Claude Code login.
 
 ## Core features
 
