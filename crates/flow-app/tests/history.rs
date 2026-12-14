@@ -13,6 +13,7 @@ fn new_run(flow: &str) -> NewRun {
         inputs: BTreeMap::from([("topic".to_string(), "tea".to_string())]),
         trigger: Trigger::Manual,
         source: None,
+        text: None,
         user_settings: false,
     }
 }
@@ -225,6 +226,21 @@ fn a_run_remembers_which_file_it_came_from() {
         Some("flows/ideas.md")
     );
     assert_eq!(history.list()[0].source.as_deref(), Some("flows/ideas.md"));
+}
+
+#[test]
+fn a_run_keeps_the_flow_it_ran() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let run = NewRun {
+        text: Some("the flow".into()),
+        ..new_run("Ideas")
+    };
+    let id = history.start(run).unwrap().finish(None).id;
+
+    assert_eq!(history.load(&id).unwrap().text.as_deref(), Some("the flow"));
+    // The list is for finding a run, so it does not carry every flow.
+    assert_eq!(history.list()[0].text, None);
 }
 
 #[test]

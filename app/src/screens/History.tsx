@@ -51,12 +51,18 @@ const CHIPS: [Which, string][] = [
   ["scheduled", "Scheduled"],
 ];
 
+/** Where the flow of a run can be had: the file it came from, and the copy kept with the run. */
+export interface RanFlow {
+  source: string | null;
+  text?: string;
+}
+
 interface Props {
-  /** Opens the file a run came from, after the usual look at what it does. */
-  onOpen: (source: string) => void;
+  /** Opens a run's flow, after the usual look at what it does: its file, or else the copy. */
+  onOpen: (from: RanFlow) => void;
   /** The same, and then asks the run's questions again with the same answers. With
    *  `resume`, what had finished is kept. */
-  onRunAgain: (source: string, inputs: Record<string, string>, resume?: Resume) => void;
+  onRunAgain: (from: RanFlow, inputs: Record<string, string>, resume?: Resume) => void;
 }
 
 const say = (error: unknown) => showToast({ kind: "error", text: String(error) });
@@ -278,7 +284,7 @@ export function History(props: Props) {
         >
           <p>
             What {asking.length === 1 ? "it" : "they"} answered and cost will be gone. This cannot be undone.
-            Your flows stay.
+            Your saved flow files stay.
           </p>
         </Dialog>
       )}
@@ -391,17 +397,27 @@ export function Details({
         . Worked in <span className="mono">{run.workdir}</span>
       </p>
       <p className="mt-2 flex flex-wrap gap-2">
-        {run.source ? (
+        {run.source || run.text ? (
           <>
-            <button type="button" className="btn btn-small" onClick={() => onOpen(run.source!)}>
+            <button type="button" className="btn btn-small" onClick={() => onOpen(run)}>
               Open this flow
             </button>
+            {run.source && run.text && (
+              <button
+                type="button"
+                className="btn btn-small"
+                title="The flow as it was for this run, whatever has been changed in the file since"
+                onClick={() => onOpen({ source: null, text: run.text })}
+              >
+                Open as it ran
+              </button>
+            )}
             {from && (
               <button
                 type="button"
                 className="btn btn-small btn-primary"
                 onClick={() =>
-                  onRunAgain(run.source!, run.inputs, {
+                  onRunAgain(run, run.inputs, {
                     run: run.id,
                     from,
                     folder: run.workdir,
@@ -415,14 +431,14 @@ export function Details({
             <button
               type="button"
               className="btn btn-small"
-              onClick={() => onRunAgain(run.source!, run.inputs)}
+              onClick={() => onRunAgain(run, run.inputs)}
             >
               Run again
             </button>
           </>
         ) : (
           <span className="hint">
-            This flow was not run from a saved file, so it cannot be opened from here.
+            This run is from before flows were kept with runs, so it cannot be opened from here.
           </span>
         )}
         {run.status !== "running" && <UndoChanges run={run.id} />}

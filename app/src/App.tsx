@@ -76,6 +76,7 @@ import type { MenuEntry } from "./ui/kit/Menu";
 import { showToast } from "./ui/kit/toasts";
 import { Palette } from "./ui/Palette";
 import { Rail, type View } from "./ui/Rail";
+import type { RanFlow } from "./screens/History";
 import type { Resume, RunChoices } from "./ui/RunDialog";
 import type { SkillChoice } from "./ui/Extras";
 import { Waves } from "./ui/Waves";
@@ -492,6 +493,27 @@ export function App() {
     try {
       const opened = await api.openFlow(path);
       setAsk({ kind: "import", flow: opened, source: path, path, answers, adding, asStep, resume });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  /** Returns to the flow of a past run: its file, or else the copy kept with the run. */
+  const openRan = async (from: RanFlow, answers?: Record<string, string>, resume?: Resume) => {
+    if (!free()) return;
+    try {
+      if (from.source) {
+        try {
+          const flow = await api.openFlow(from.source);
+          setAsk({ kind: "import", flow, source: from.source, path: from.source, answers, resume });
+          return;
+        } catch (e) {
+          if (!from.text) throw e;
+          showToast({ kind: "info", text: "The file could not be opened, so this is the copy kept with the run." });
+        }
+      }
+      const flow = await api.parseFlow(from.text ?? "");
+      setAsk({ kind: "import", flow, source: "this run", path: null, kept: true, answers, resume });
     } catch (e) {
       say(e);
     }
@@ -1098,10 +1120,8 @@ export function App() {
       onResume={askToResume}
       onShare={copy}
       onFix={fixRun}
-      onOpenPast={(source) => void openPath(source)}
-      onRunPast={(source, inputs, resume) =>
-        void openPath(source, inputs, false, undefined, resume)
-      }
+      onOpenPast={(from) => void openRan(from)}
+      onRunPast={(from, inputs, resume) => void openRan(from, inputs, resume)}
     />
   );
   const canRun = !empty && !running;
@@ -1633,10 +1653,8 @@ export function App() {
           />
         ) : view === "history" ? (
           <History
-            onOpen={(source) => void openPath(source)}
-            onRunAgain={(source, inputs, resume) =>
-              void openPath(source, inputs, false, undefined, resume)
-            }
+            onOpen={(from) => void openRan(from)}
+            onRunAgain={(from, inputs, resume) => void openRan(from, inputs, resume)}
           />
         ) : view === "schedules" ? (
           <Schedules />

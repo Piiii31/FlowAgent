@@ -233,6 +233,7 @@ async fn a_scheduled_run_is_recorded() {
     assert_eq!(record.status, RunStatus::Succeeded);
     assert_eq!(record.trigger, Trigger::Scheduled);
     assert_eq!(record.nodes[0].output, "out:news about tea");
+    assert_eq!(record.text.as_deref(), Some(plain().as_str()));
     assert_eq!(History::new(data.path()).list().len(), 1);
 }
 

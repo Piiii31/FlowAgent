@@ -5,7 +5,7 @@ import { ago, fileName, money, readable, shortTokens } from "../flow/form";
 import { explain, finalSteps, progress, resumeFrom, type Fix } from "../flow/result";
 import type { LogLine, NodeRun, RunState } from "../flow/runState";
 import type { Graph } from "../flow/types";
-import { Details, STATUS } from "../screens/History";
+import { Details, STATUS, type RanFlow } from "../screens/History";
 import { Developer } from "./developer";
 import { Dialog } from "./Dialog";
 import {
@@ -80,8 +80,8 @@ interface Props {
   onResume: (from: string) => void;
   onShare: () => void;
   onFix: (fix: Fix) => void;
-  onOpenPast: (source: string) => void;
-  onRunPast: (source: string, inputs: Record<string, string>, resume?: Resume) => void;
+  onOpenPast: (from: RanFlow) => void;
+  onRunPast: (from: RanFlow, inputs: Record<string, string>, resume?: Resume) => void;
 }
 
 /** Below the canvas: what a run is doing, what it answered, and earlier runs. */

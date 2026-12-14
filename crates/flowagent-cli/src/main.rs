@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand};
 use flow_app::{
     data_dir, global_skills, run_recorded, web_hub, History, NewRun, Recorder, Trigger,
 };
-use flow_core::{parse, Flow};
+use flow_core::{parse, to_markdown, Flow};
 use flow_runner::{
     describe, preflight, Approver, ClaudeCli, Description, PreflightError, RunOptions,
 };
@@ -268,6 +268,7 @@ fn record(
             source: std::path::absolute(file)
                 .ok()
                 .map(|path| path.display().to_string()),
+            text: to_markdown(flow).ok(),
             user_settings: options.user_settings,
         })
         .map_err(|e| eprintln!("warning: this run will not be in the history: {e}"))

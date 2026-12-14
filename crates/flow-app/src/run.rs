@@ -97,16 +97,18 @@ pub async fn run_scheduled_with<E: Engine>(
 ) -> Result<RunRecord, ScheduleError> {
     let schedules = Schedules::new(data);
     let schedule = schedules.load(id)?;
+    let text = std::fs::read_to_string(schedules.flow_file(id));
     let recorder = History::new(data).start(NewRun {
         flow: schedule.flow.clone(),
         workdir: schedule.workdir.clone(),
         inputs: schedule.inputs.clone(),
         trigger: Trigger::Scheduled,
         source: None,
+        text: text.as_ref().ok().cloned(),
         user_settings: schedule.user_settings,
     })?;
 
-    let flow = std::fs::read_to_string(schedules.flow_file(id))
+    let flow = text
         .map_err(|e| format!("cannot read the saved flow: {e}"))
         .and_then(|text| parse(&text).map_err(|e| e.to_string()));
     let flow = match flow {

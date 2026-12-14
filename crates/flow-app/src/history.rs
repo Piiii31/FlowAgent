@@ -74,6 +74,9 @@ pub struct RunRecord {
     /// The flow file it ran from, when it had one.
     #[serde(default)]
     pub source: Option<String>,
+    /// The flow as it ran, so it can be opened again. Left out of the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// A name the person gave this run, to find it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -148,6 +151,7 @@ pub struct NewRun {
     pub inputs: BTreeMap<String, String>,
     pub trigger: Trigger,
     pub source: Option<String>,
+    pub text: Option<String>,
     pub user_settings: bool,
 }
 
@@ -182,6 +186,7 @@ impl History {
             error: None,
             nodes: Vec::new(),
             source: run.source,
+            text: run.text,
             title: None,
             note: None,
             user_settings: run.user_settings,
@@ -202,6 +207,7 @@ impl History {
             .filter_map(|id| self.load(id).ok())
             .map(|record| RunRecord {
                 nodes: Vec::new(),
+                text: None,
                 ..record
             })
             .collect()

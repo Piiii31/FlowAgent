@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use flow_core::Flow;
+use flow_core::{to_markdown, Flow};
 use flow_runner::{preflight, Approver, Checkpoint, Engine, Hooked, RunEvent, RunOptions};
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -115,6 +115,7 @@ impl Runs {
                 inputs,
                 trigger: Trigger::Manual,
                 source: run.source,
+                text: to_markdown(&run.flow).ok(),
                 user_settings: options.user_settings,
             })
             .ok();

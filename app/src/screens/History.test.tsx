@@ -1,0 +1,53 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { RunRecord } from "../api";
+import { Details } from "./History";
+
+const run = (more: Partial<RunRecord>): RunRecord => ({
+  id: "0000000000001-abcdef12",
+  flow: "Ideas",
+  started: 1_700_000_000,
+  finished: 1_700_000_010,
+  status: "succeeded",
+  trigger: "manual",
+  workdir: "C:/work",
+  inputs: {},
+  cost_usd: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+  error: null,
+  nodes: [],
+  source: null,
+  ...more,
+});
+
+const page = (more: Partial<RunRecord>) =>
+  renderToStaticMarkup(<Details run={run(more)} onOpen={() => {}} onRunAgain={() => {}} />);
+
+describe("a run can be returned to", () => {
+  it("opens the flow of a run that was never saved to a file", () => {
+    for (const status of ["succeeded", "failed"] as const) {
+      const html = page({ status, text: "the flow" });
+      expect(html).toContain("Open this flow");
+      expect(html).toContain("Run again");
+    }
+  });
+
+  it("offers the file and, beside it, the flow as it ran", () => {
+    const html = page({ source: "C:/flows/ideas.md", text: "the flow" });
+    expect(html).toContain("Open this flow");
+    expect(html).toContain("Open as it ran");
+  });
+
+  it("offers only the file for a run from before copies were kept", () => {
+    const html = page({ source: "C:/flows/ideas.md" });
+    expect(html).toContain("Open this flow");
+    expect(html).not.toContain("Open as it ran");
+  });
+
+  it("says why an old run with neither cannot be opened", () => {
+    const html = page({});
+    expect(html).not.toContain("Open this flow");
+    expect(html).toContain("from before flows were kept with runs");
+  });
+});

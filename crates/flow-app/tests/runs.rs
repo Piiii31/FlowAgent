@@ -112,10 +112,11 @@ async fn a_run_reports_what_happens_and_ends_up_in_history() {
         Update::Event { run, event: RunEvent::Finished { output, .. } } if *run == id && output == "out:hi"
     )));
     assert_eq!(status(&all), RunStatus::Succeeded);
-    assert_eq!(
-        History::new(data.path()).load(&id).unwrap().status,
-        RunStatus::Succeeded
-    );
+    let record = History::new(data.path()).load(&id).unwrap();
+    assert_eq!(record.status, RunStatus::Succeeded);
+    // It can be opened again, though it was never saved to a file.
+    let kept = flow_core::parse(&record.text.expect("the flow is kept")).unwrap();
+    assert_eq!(kept.graph.nodes.len(), 1);
     assert!(!runs.stop(&id), "a finished run cannot be stopped");
 }
 

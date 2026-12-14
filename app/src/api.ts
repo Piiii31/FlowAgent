@@ -147,6 +147,8 @@ export interface RunRecord {
     fingerprint?: string;
   }[];
   source: string | null;
+  /** The flow as it ran. Missing in the list, and in runs kept before it was. */
+  text?: string;
   user_settings?: boolean;
   /** A name and a note the person gave the run. */
   title?: string | null;
