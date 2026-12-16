@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answered, apply, started, type Update } from "./runState";
+import { answered, apply, resolved, started, type Update } from "./runState";
 
 const event = (kind: string, data: unknown, run = "r1") =>
   ({ type: "event", run, event: { kind, data } }) as Update;
@@ -225,5 +225,144 @@ describe("a step kept from an earlier run", () => {
 
   it("is not called kept once it runs for itself", () => {
     expect(apply(kept, event("started", "a")).nodes.a.kept).toBeFalsy();
+  });
+});
+
+describe("a limit", () => {
+  const paused = (node = "a") =>
+    ({
+      type: "paused",
+      run: "r1",
+      node,
+      resets_at: 1_900_000_000,
+      reason: "You've hit your limit",
+      model: "opus",
+    }) as Update;
+
+  it("pauses a step, asks for a choice, and goes on when told", () => {
+    const state = play(
+      event("started", "a"),
+      event("paused", { node: "a", resets_at: 1_900_000_000, reason: "You've hit your limit" }),
+      paused(),
+    );
+    expect(state.status).toBe("running");
+    expect(state.nodes.a.paused).toBe(true);
+    expect(state.limits).toEqual([
+      {
+        node: "a",
+        resetsAt: 1_900_000_000,
+        reason: "You've hit your limit",
+        model: "opus",
+        until: null,
+        spend: null,
+      },
+    ]);
+    expect(state.log.at(-1)).toMatchObject({ kind: "waiting", node: "a" });
+
+    const waiting = apply(state, { type: "waiting", run: "r1", node: "a", until: 1_900_000_100 });
+    expect(waiting.limits[0].until).toBe(1_900_000_100);
+
+    const going = apply(waiting, event("resumed", { node: "a" }));
+    expect(going.limits).toEqual([]);
+    expect(going.nodes.a.paused).toBe(false);
+    expect(going.nodes.a.status).toBe("running");
+  });
+
+  it("is not shown twice when the report and the question both arrive", () => {
+    const state = play(paused(), paused());
+    expect(state.limits).toHaveLength(1);
+  });
+
+  it("leaves the list as soon as a choice is made", () => {
+    const state = play(event("started", "a"), paused());
+    expect(resolved(state, "a").limits).toEqual([]);
+    expect(resolved(state, "b").limits).toHaveLength(1);
+  });
+
+  it("is over when the step fails or the run ends", () => {
+    const failed = play(
+      event("started", "a"),
+      event("paused", { node: "a", resets_at: null, reason: "x" }),
+      paused(),
+      event("failed", { node: "a", error: "stopped by a limit: x" }),
+    );
+    expect(failed.limits).toEqual([]);
+    expect(failed.nodes.a.paused).toBe(false);
+    // It remembers that a limit cut it off, so that the run can be continued there.
+    expect(failed.nodes.a.limited).toBe(true);
+    const ended = play(event("started", "a"), paused(), {
+      type: "done",
+      run: "r1",
+      status: "cancelled",
+      cost_usd: null,
+      error: null,
+    });
+    expect(ended.limits).toEqual([]);
+  });
+
+  it("keeps the conversation of a step out of the way", () => {
+    const state = play(event("started", "a"), event("session", { node: "a", id: "s-1" }));
+    expect(state.nodes.a.status).toBe("running");
+    expect(state.log.filter((line) => line.text.includes("s-1"))).toEqual([]);
+  });
+});
+
+describe("what a run spends", () => {
+  const spent = (spent: number, cap: number | null = 1) => event("spent", { spent, cap });
+
+  it("starts at nothing, with no cap", () => {
+    expect(started()).toMatchObject({ spent: 0, cap: null });
+  });
+
+  it("follows the running total and the cap, as each call ends", () => {
+    const state = play(spent(0.1), spent(0.25));
+    expect(state).toMatchObject({ spent: 0.25, cap: 1 });
+    expect(play(spent(0.1, null))).toMatchObject({ spent: 0.1, cap: null });
+  });
+
+  it("says so once, when the run has used four fifths of its cap", () => {
+    const quiet = play(spent(0.5), spent(0.79));
+    expect(quiet.log.filter((l) => l.kind === "warning")).toEqual([]);
+
+    const warned = play(spent(0.5), spent(0.8), spent(0.9));
+    const lines = warned.log.filter((l) => l.kind === "warning");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe("The run has used 80% of what it may spend ($0.80 of $1.00)");
+  });
+
+  it("says nothing when there is no cap to reach", () => {
+    expect(play(spent(50, null)).log.filter((l) => l.kind === "warning")).toEqual([]);
+  });
+});
+
+describe("a spending limit", () => {
+  const stop = (extra: object = {}) =>
+    ({
+      type: "paused",
+      run: "r1",
+      node: "a",
+      resets_at: null,
+      reason: "went over its budget",
+      spend: { spent: 0.5, cap: 0.5 },
+      model: "opus",
+      ...extra,
+    }) as Update;
+
+  it("keeps what was spent of what was allowed, so that the person can see it", () => {
+    const state = play(event("started", "a"), stop());
+    expect(state.limits[0]).toMatchObject({ node: "a", spend: { spent: 0.5, cap: 0.5 } });
+  });
+
+  it("is told in the log as a spending limit, not an account's", () => {
+    const state = play(
+      event("started", "a"),
+      event("paused", {
+        node: "a",
+        resets_at: null,
+        reason: "went over its budget",
+        spend: { spent: 0.5, cap: 0.5 },
+      }),
+    );
+    expect(state.log.at(-1)).toMatchObject({ kind: "waiting", text: "a reached its spending limit" });
   });
 });

@@ -69,3 +69,10 @@ describe("the folder being worked in", () => {
     expect(closed.recentFolders).toEqual(["C:/one"]);
   });
 });
+
+describe("the limits for a day and a month", () => {
+  it("start out as none, as in Rust", () => {
+    expect(DEFAULTS.dailyLimitUsd).toBeNull();
+    expect(DEFAULTS.monthlyLimitUsd).toBeNull();
+  });
+});

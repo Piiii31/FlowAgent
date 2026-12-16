@@ -1,12 +1,11 @@
 import { claudeNotice, type ClaudeStatus } from "../flow/claude";
-import { appLetter } from "../flow/apps";
 import {
-  AppsDuo as AppsIcon,
   CalendarClockDuo as CalendarClock,
   CircleHelpDuo as CircleHelp,
-  FolderOpenDuo as FolderOpen,
   HistoryDuo as History,
   HouseDuo as House,
+  PanelLeftClose,
+  PanelLeftOpen,
   PuzzleDuo as Puzzle,
   SettingsDuo as Settings,
   WorkflowDuo as Workflow,
@@ -16,9 +15,7 @@ import { Waves } from "./Waves";
 
 export type View =
   | "home"
-  | "work"
   | "canvas"
-  | "apps"
   | "skills"
   | "history"
   | "schedules"
@@ -27,9 +24,7 @@ export type View =
 
 const PLACES = [
   { view: "home", name: "Home", icon: House },
-  { view: "work", name: "Workspace", icon: FolderOpen },
   { view: "canvas", name: "Flow", icon: Workflow },
-  { view: "apps", name: "Apps", icon: AppsIcon },
   { view: "skills", name: "Skills", icon: Puzzle },
   { view: "history", name: "Runs", icon: History },
   { view: "schedules", name: "Schedules", icon: CalendarClock },
@@ -41,17 +36,14 @@ export function Rail(props: {
   view: View;
   /** Claude is waiting for an answer in the conversation. */
   waiting: boolean;
-  /** An app was built that the person has not seen yet. */
-  newApp: boolean;
   claude: ClaudeStatus | null;
   /** The claude file picked in Settings, when there is one. */
   claudeChosen: string | null;
   /** Only the pictures show; the words stay for screen readers and tooltips. */
   compact: boolean;
+  /** Opens the menu if only the pictures show, and shortens it if not. */
+  onToggle: () => void;
   onView: (view: View) => void;
-  /** The apps pinned here, in order. */
-  pinned: { id: string; name: string }[];
-  onApp: (id: string) => void;
 }) {
   const notice = props.claude && claudeNotice(props.claude, props.claudeChosen);
   const status = !notice
@@ -80,14 +72,9 @@ export function Rail(props: {
         >
           <Icon size={19} aria-hidden="true" />
           <span className="side-label">{name}</span>
-          {view === "work" && props.waiting && (
+          {view === "canvas" && props.waiting && (
             <span className="side-dot">
               <span className="sr-only">: Claude is waiting for you</span>
-            </span>
-          )}
-          {view === "apps" && props.newApp && (
-            <span className="side-dot">
-              <span className="sr-only">: a new app is ready</span>
             </span>
           )}
         </button>
@@ -103,26 +90,21 @@ export function Rail(props: {
         <span className="side-label">Help</span>
       </button>
 
-      {props.pinned.length > 0 && (
-        <div className="side-apps" role="group" aria-label="Pinned apps">
-          {props.pinned.map((app) => (
-            <button
-              key={app.id}
-              type="button"
-              className="side-item"
-              title={`Open ${app.name}`}
-              onClick={() => props.onApp(app.id)}
-            >
-              <span className="side-tile" aria-hidden="true">
-                {appLetter(app.name)}
-              </span>
-              <span className="side-label side-app-name">{app.name}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       <span className="mt-auto" />
+      <button
+        type="button"
+        className="side-item side-fold"
+        title={props.compact ? "Open the menu" : "Fold the menu"}
+        aria-expanded={!props.compact}
+        onClick={props.onToggle}
+      >
+        {props.compact ? (
+          <PanelLeftOpen size={19} aria-hidden="true" />
+        ) : (
+          <PanelLeftClose size={19} aria-hidden="true" />
+        )}
+        <span className="side-label">{props.compact ? "Open the menu" : "Fold the menu"}</span>
+      </button>
       <button
         type="button"
         className="side-status"

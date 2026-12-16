@@ -17,16 +17,21 @@ import {
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ends, NOTIFY, START } from "../flow/ends";
 import { canConnect, isInView, layout, parseEdge } from "../flow/graph";
+import { modelCard, toolCards, type Use } from "../flow/cards";
+import { programCards } from "../flow/tools";
+import type { ProviderUse } from "../flow/providerState";
 import { usedBy, type ConnectorState } from "../flow/connectorStatus";
 import type { RunState } from "../flow/runState";
 import { suggestionsFor, type Finding, type Suggestion } from "../flow/skills";
-import type { Graph, McpServer } from "../flow/types";
+import type { Graph, McpServer, ToolRef } from "../flow/types";
+import type { ToolState } from "../api";
 import { onlyAnswers } from "../flow/wire";
 import { HelpersDialog, type ShownHelper } from "../ui/HelpersDialog";
 import { Merge, Trash2 } from "../ui/icons";
 import { End, type EndNode } from "./End";
 import { Link, type LinkData } from "./Link";
 import { Station, type StationNode } from "./Station";
+import { UsesStrip } from "./UsesStrip";
 import { FIT, type Point } from "./view";
 
 const nodeTypes = { station: Station, end: End };
@@ -147,6 +152,20 @@ interface Props {
     /** Left out, like the next, while the flow cannot change. */
     onToggle?: (step: string, name: string, on: boolean) => void;
     onNew?: (step: string) => void;
+    /** Whether steps show their model and connectors as cards. */
+    showCards: boolean;
+    /** The programs from GitHub the flow carries, and whether each is ready. */
+    programs?: ToolRef[];
+    programStates?: ToolState[];
+    onProgram?: (name: string) => void;
+    /** The model a step asks when it names none. */
+    fallbackModel: string;
+    /** Every connector the flow uses, for the line over the canvas. */
+    uses: Use[];
+    /** Whether each provider of models can be used. Not told yet: none. */
+    providers?: Record<string, ProviderUse>;
+    /** Opens Settings, where a provider is set up. */
+    onProvider?: () => void;
   };
   /** Skills looked for and found for the steps of this flow. */
   finding?: Finding;
@@ -166,18 +185,22 @@ interface Props {
 const stepsIn = (node: Graph["nodes"][number]): string[] =>
   node.type === "loop" || node.type === "flow" ? node.body.nodes.flatMap(stepsIn) : [node.id];
 
-/** What a step's card shows of its connectors. Only agents and debates have any. */
-function plugsOf(node: Graph["nodes"][number], connectors: Props["connectors"]) {
-  if (!connectors || (node.type !== "agent" && node.type !== "debate")) return undefined;
-  const { servers, states, onCheck, onKeys, onToggle, onNew } = connectors;
+/** The cards under a step: the model it asks and its connectors. Only agents and
+ *  debates have any, and none are drawn while they are hidden. */
+function cardsOf(node: Graph["nodes"][number], connectors: Props["connectors"], select: (id: string) => void) {
+  if (!connectors?.showCards || (node.type !== "agent" && node.type !== "debate")) return undefined;
+  const { servers, states, onCheck, onKeys, onToggle, onNew, fallbackModel, providers, onProvider } = connectors;
+  const programs = programCards(node, connectors.programs ?? [], connectors.programStates);
   const used = usedBy(node);
+  const card = modelCard(node, fallbackModel, providers);
   return {
-    items: used.map((name) => ({
-      name,
-      config: servers.find((server) => server.name === name)?.config,
-      state: states[name],
-    })),
+    model: card,
+    tools: toolCards(node, servers, states),
+    programs,
+    onProgram: connectors.onProgram ?? (() => {}),
     more: servers.map((server) => server.name).filter((name) => !used.includes(name)),
+    // A model that cannot be used is put right in Settings; otherwise its step opens.
+    onModel: card?.tone === "bad" && onProvider ? onProvider : () => select(node.id),
     onAdd: onToggle && ((name: string) => onToggle(node.id, name, true)),
     onNew: onNew && (() => onNew(node.id)),
     onRemove: onToggle && ((name: string) => onToggle(node.id, name, false)),
@@ -258,7 +281,7 @@ export function Canvas(props: Props) {
             offered: props.finding && suggestionsFor(props.finding, node),
             onSkill: props.skillActions?.choose,
             onFindSkill: props.skillActions && (() => props.skillActions!.find(node.id)),
-            plugs: plugsOf(node, props.connectors),
+            cards: cardsOf(node, props.connectors, props.onSelect),
             helpers: {
               items: helpersOf(node, run),
               onRead: (id?: string) => setReading({ step: node.id, id }),
@@ -539,6 +562,11 @@ export function Canvas(props: Props) {
           <button type="button" className="btn btn-small" onClick={() => setGroup([])}>
             Cancel
           </button>
+        </Panel>
+      )}
+      {props.connectors && (
+        <Panel position="bottom-left" className="uses-panel">
+          <UsesStrip uses={props.connectors.uses} onConnect={props.connectors.onKeys} />
         </Panel>
       )}
       {props.grid && <Background gap={24} size={1.5} />}

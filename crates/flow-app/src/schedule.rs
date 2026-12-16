@@ -12,7 +12,6 @@ use flow_core::parse;
 use flow_runner::{preflight, Approver, PreflightError, RunOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::apps::connect_apps;
 use crate::system::{Job, Scheduler};
 
 const DAYS: [&str; 7] = [
@@ -169,7 +168,10 @@ impl Schedule {
             approve: self.auto_approve.then(Approver::auto),
             timeout: None,
             connectors: Default::default(),
-            writers: Default::default(),
+            on_limit: None,
+            keep_sessions: true,
+            resume: Default::default(),
+            tools: None,
         }
     }
 }
@@ -182,8 +184,6 @@ pub struct NewSchedule {
     pub auto_approve: bool,
     pub user_settings: bool,
     pub claude: Option<PathBuf>,
-    /// The program that answers for your apps, if the one scheduled can.
-    pub app_program: Option<PathBuf>,
 }
 
 pub struct Schedules {
@@ -227,11 +227,7 @@ impl Schedules {
             user_settings: new.user_settings,
             claude: new.claude,
         };
-        let mut options = schedule.options();
-        let serves = new.app_program.as_deref();
-        connect_apps(&self.data, &flow, serves, None, &mut options)
-            .map_err(ScheduleError::BadFlow)?;
-        preflight(&flow, &options)?;
+        preflight(&flow, &schedule.options())?;
 
         let folder = self.folder(&schedule.id);
         fs::create_dir_all(&folder)?;

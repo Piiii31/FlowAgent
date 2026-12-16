@@ -1,0 +1,169 @@
+// "Check my setup": everything FlowAgent needs, each as a line that says whether it works,
+// and a button to fix it when it does not. Nothing here costs anything or starts a run.
+
+import type { ProviderStatus, ToolState } from "../api";
+import { claudeNotice, type ClaudeStatus } from "./claude";
+import { SAYS, type ConnectorState } from "./connectorStatus";
+import { providerInfo, PROVIDERS, type ProviderId } from "./providers";
+import { readiness } from "./providerState";
+
+export type CheckTone = "ok" | "problem" | "quiet";
+
+/** What the button on a line does: the screen that fixes it. */
+export interface CheckFix {
+  kind: "settings" | "folder" | "github" | "connector" | "program";
+  label: string;
+  /** The connector or program, when the fix is about one. */
+  name?: string;
+}
+
+export interface Check {
+  id: string;
+  tone: CheckTone;
+  title: string;
+  about: string;
+  fix?: CheckFix;
+}
+
+export interface CheckInput {
+  claude: ClaudeStatus | null;
+  folder: string;
+  folderChosen: boolean;
+  /** `null` until it is known. */
+  github: boolean | null;
+  providers: ProviderStatus[];
+  /** What the open flow uses, with how each connector answered. */
+  connectors: { name: string; state: ConnectorState | undefined }[];
+  programs: ToolState[];
+}
+
+/** Claude Code has a line of its own, so it is not one of the other providers. */
+const known = new Set<string>(PROVIDERS.filter((info) => info.id !== "claude").map((info) => info.id));
+
+/** A provider the person has begun to set up, rather than one they never touched. */
+const begun = (status: ProviderStatus) =>
+  status.reach === "program" ? status.installed === true : status.hasKey || status.customAddress;
+
+/** Whether a provider other than Claude has been set up and works: it can do the steps. */
+export function otherModelReady(statuses: ProviderStatus[]): boolean {
+  return statuses.some(
+    (status) =>
+      known.has(status.id) &&
+      begun(status) &&
+      readiness(providerInfo(status.id as ProviderId), status).tone === "good",
+  );
+}
+
+function claudeCheck(claude: ClaudeStatus | null): Check {
+  if (!claude) {
+    return { id: "claude", tone: "quiet", title: "Checking Claude Code…", about: "It does the work in every step." };
+  }
+  const notice = claudeNotice(claude, null);
+  return notice.ok
+    ? { id: "claude", tone: "ok", title: notice.title, about: notice.help }
+    : {
+        id: "claude",
+        tone: "problem",
+        title: notice.title,
+        about: notice.help,
+        fix: { kind: "settings", label: "Open Settings" },
+      };
+}
+
+function providerCheck(status: ProviderStatus): Check {
+  const info = providerInfo(status.id as ProviderId);
+  const { tone, word } = readiness(info, status);
+  if (tone === "good") {
+    // A program that is there and signed in is ready. A saved key or address says nothing
+    // about whether the server answers: that is only known when a step asks it.
+    return info.reach === "program"
+      ? { id: `provider:${status.id}`, tone: "ok", title: `${info.label} is ready`, about: info.about }
+      : {
+          id: `provider:${status.id}`,
+          tone: "ok",
+          title: `${info.label} is set up`,
+          about: `${info.local ? "Its address is saved" : "Its key is saved"}. Whether it answers is only known when a step uses it.`,
+        };
+  }
+  return {
+        id: `provider:${status.id}`,
+        tone: "problem",
+        title: `${info.label} is not ready`,
+        about: `${word}.`,
+        fix: { kind: "settings", label: "Open Settings" },
+      };
+}
+
+function connectorCheck({ name, state }: CheckInput["connectors"][number]): Check {
+  const id = `connector:${name}`;
+  const status = state?.status ?? "unchecked";
+  const fix: CheckFix = { kind: "connector", label: "Fix it", name };
+  switch (status) {
+    case "connected":
+      return { id, tone: "ok", title: `${name} is connected`, about: "The flow can use it." };
+    case "missing-key":
+      return {
+        id,
+        tone: "problem",
+        title: `${name} needs a key`,
+        about: `Missing key: ${state!.missing.join(", ")}.`,
+        fix,
+      };
+    case "needs-auth":
+      return { id, tone: "problem", title: `${name} needs you to sign in`, about: "Needs sign-in.", fix };
+    case "failed":
+      return { id, tone: "problem", title: `${name} does not start`, about: "It did not answer.", fix };
+    case "app-removed":
+      return { id, tone: "problem", title: `${name} was removed`, about: "Apps were taken out of FlowAgent.", fix };
+    default:
+      return { id, tone: "quiet", title: `${name}: ${SAYS[status].word.toLowerCase()}`, about: "Not known yet." };
+  }
+}
+
+function programCheck(program: ToolState): Check {
+  const id = `program:${program.name}`;
+  const fix: CheckFix = { kind: "program", label: "Set it up", name: program.name };
+  if (!program.installed) {
+    return { id, tone: "problem", title: `${program.name} is not installed`, about: "Not installed yet.", fix };
+  }
+  const lacking = program.env.filter((one) => !one.set).map((one) => one.name);
+  if (lacking.length > 0) {
+    return { id, tone: "problem", title: `${program.name} needs a value`, about: `Needs ${lacking.join(", ")}.`, fix };
+  }
+  return { id, tone: "ok", title: `${program.name} is installed`, about: "The flow can run it." };
+}
+
+export function checkSetup(input: CheckInput): Check[] {
+  const name = input.folder.split(/[\\/]/).filter(Boolean).pop() ?? input.folder;
+  return [
+    claudeCheck(input.claude),
+    input.folderChosen
+      ? { id: "folder", tone: "ok", title: `Steps work in ${name}`, about: input.folder }
+      : {
+          id: "folder",
+          tone: "quiet",
+          title: `Steps work in ${name}`,
+          about: "FlowAgent made this folder for you. You can choose your own.",
+          fix: { kind: "folder", label: "Choose a folder" },
+        },
+    ...input.providers.filter((one) => known.has(one.id) && begun(one)).map(providerCheck),
+    input.github
+      ? { id: "github", tone: "ok", title: "GitHub is connected", about: "You can publish flows and find skills." }
+      : {
+          id: "github",
+          tone: "quiet",
+          title: "GitHub is not connected",
+          about: "Optional. It lets you publish flows as a link and find skills without waiting.",
+          fix: { kind: "github", label: "Connect" },
+        },
+    ...input.connectors.map(connectorCheck),
+    ...input.programs.map(programCheck),
+  ];
+}
+
+/** How many lines need the person, in a sentence. */
+export function summarize(checks: Check[]): { problems: number; words: string } {
+  const problems = checks.filter((check) => check.tone === "problem").length;
+  if (problems === 0) return { problems, words: "Everything that is needed is ready." };
+  return { problems, words: problems === 1 ? "1 thing needs you." : `${problems} things need you.` };
+}

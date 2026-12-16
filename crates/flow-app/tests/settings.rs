@@ -13,10 +13,17 @@ fn a_new_install_has_sensible_settings() {
     assert!(!settings.welcome_done);
     assert!(!settings.reduce_motion);
     assert!(settings.canvas_grid);
+    assert!(
+        settings.tool_cards,
+        "the cards are on until someone turns them off"
+    );
     assert!(settings.notify_when_done);
     assert_eq!(settings.default_model.as_deref(), Some("sonnet"));
     // No limit unless the person sets one: a hard flow may cost more.
     assert_eq!(settings.new_flow_budget_usd, None);
+    // Nor for a day or a month, until the person says what they are comfortable with.
+    assert_eq!(settings.daily_limit_usd, None);
+    assert_eq!(settings.monthly_limit_usd, None);
     assert_eq!(settings.default_folder, None);
     assert_eq!(settings.claude_path, None);
     // The app picks the cheapest one.
@@ -24,7 +31,6 @@ fn a_new_install_has_sensible_settings() {
     // It runs third-party code, so a person turns it on.
     assert!(!settings.token_saver);
     assert!(settings.recent_folders.is_empty());
-    assert_eq!(settings.app_instructions, "");
 }
 
 #[test]
@@ -36,9 +42,10 @@ fn saved_settings_come_back() {
         developer_mode: true,
         default_folder: Some("work".into()),
         new_flow_budget_usd: Some(2.5),
+        daily_limit_usd: Some(5.0),
+        monthly_limit_usd: Some(40.0),
         reading_model: Some("claude-haiku-4-5".into()),
         recent_folders: vec!["work".into(), "play".into()],
-        app_instructions: "Write in French.".into(),
         ..Settings::default()
     };
 
@@ -55,8 +62,11 @@ fn the_window_and_the_file_use_the_same_names() {
     assert!(text.contains(r#""textSize":"normal""#), "{text}");
     assert!(text.contains(r#""developerMode":false"#), "{text}");
     assert!(text.contains(r#""newFlowBudgetUsd":null"#), "{text}");
+    assert!(text.contains(r#""dailyLimitUsd":null"#), "{text}");
+    assert!(text.contains(r#""monthlyLimitUsd":null"#), "{text}");
     assert!(text.contains(r#""recentFolders":[]"#), "{text}");
-    assert!(text.contains(r#""appInstructions":"""#), "{text}");
+    assert!(!text.contains("appInstructions"), "{text}");
+    assert!(!text.contains("pinnedApps"), "{text}");
 }
 
 #[test]

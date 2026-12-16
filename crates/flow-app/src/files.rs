@@ -1,13 +1,10 @@
-//! The files of the working folder, for the screen that shows them. Nothing
-//! here reaches outside that folder.
+//! The files of the working folder, for the `@` list and the new-folder
+//! dialog. Nothing here reaches outside that folder.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
-
-/// How much of a file is shown.
-const PREVIEW_BYTES: usize = 200 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
@@ -25,14 +22,6 @@ pub enum FileError {
 pub struct Entry {
     pub name: String,
     pub dir: bool,
-    pub size: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Preview {
-    /// `None` when the file is not text.
-    pub text: Option<String>,
-    pub truncated: bool,
     pub size: u64,
 }
 
@@ -70,36 +59,6 @@ pub fn list_folder(root: &Path, relative: &str) -> Result<Vec<Entry>, FileError>
         .collect();
     entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
     Ok(entries)
-}
-
-/// The start of a text file.
-pub fn read_file(root: &Path, relative: &str) -> Result<Preview, FileError> {
-    use std::io::Read;
-
-    let path = inside(root, relative)?;
-    let size = fs::metadata(&path)?.len();
-    let mut bytes = Vec::new();
-    fs::File::open(&path)?
-        .take(PREVIEW_BYTES as u64)
-        .read_to_end(&mut bytes)?;
-    let truncated = size > bytes.len() as u64;
-
-    let text = match bytes.contains(&0) {
-        true => None,
-        false => Some(match std::str::from_utf8(&bytes) {
-            Ok(text) => text.to_string(),
-            // The cut fell inside a letter.
-            Err(e) if truncated && e.error_len().is_none() => {
-                String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
-            }
-            Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
-        }),
-    };
-    Ok(Preview {
-        text,
-        truncated,
-        size,
-    })
 }
 
 /// Makes the folder `name` in `parent`, and says where it is.

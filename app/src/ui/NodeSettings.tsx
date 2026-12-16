@@ -1,5 +1,4 @@
-import { useState, type ReactNode } from "react";
-import { appOf } from "../flow/appUse";
+import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
 import { groupState, groupTools } from "../flow/permissions";
 import { modelName, STEP_ABOUT, STEP_NAMES } from "../flow/labels";
@@ -8,6 +7,7 @@ import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
 import type { AgentNode, DebateNode, Flow, FlowNode, McpServer, Participant, StepMode } from "../flow/types";
 import { ConnectorDialog } from "./ConnectorDialog";
+import { Developer } from "./developer";
 import { Extras, type SkillChoice } from "./Extras";
 import { CommitText, Field, NumberField, PromptField } from "./fields";
 import { ChevronRight, ChevronUp, MessageSquare, Repeat, Trash2, X, Workflow } from "./icons";
@@ -16,6 +16,7 @@ import { IconButton } from "./kit/IconButton";
 import { Picker } from "./kit/Picker";
 import { MODE_HINTS } from "./modes";
 import { EffortPicker, ModelPicker } from "./pickers";
+import { StepGuards } from "./StepGuards";
 import { STEP_ICONS, STEP_TONES } from "./stepIcons";
 
 interface Props {
@@ -39,8 +40,6 @@ interface Props {
   onEnter: () => void;
   /** "Use the web" belongs to the flow, so it is set for every step at once. */
   onWeb: (on: boolean) => void;
-  /** You switched on that this step may change the data of one of your apps. */
-  onMayChange: (app: string) => void;
 }
 
 export function NodeSettings(props: Props) {
@@ -97,7 +96,6 @@ export function NodeSettings(props: Props) {
           onPatch={onPatch}
           onNewConnector={() => setConnectorFor("step")}
           onFindSkill={props.onFindSkill}
-          onMayChange={props.onMayChange}
         />
       )}
 
@@ -290,22 +288,13 @@ function AgentSettings(props: {
   onPatch: (patch: Record<string, unknown>) => void;
   onNewConnector: () => void;
   onFindSkill?: () => void;
-  onMayChange: (app: string) => void;
 }) {
   const { node, onPatch } = props;
-  /** The apps of yours this step uses. */
-  const apps = props.servers.flatMap((server) => {
-    const app = node.mcp?.includes(server.name) ? appOf(server.config) : null;
-    return app ? [{ name: server.name, app }] : [];
-  });
-  const mayChange = (name: string, app: string, on: boolean) => {
-    const others = (node.may_change ?? []).filter((other) => other !== name);
-    const next = on ? [...others, name] : others;
-    onPatch({ may_change: next.length > 0 ? next : undefined });
-    if (on) props.onMayChange(app);
-  };
   const mode: StepMode = node.mode ?? "safe";
   const web = groupState(props.tools, "web");
+  const developer = useContext(Developer);
+  const guarded =
+    node.max_turns !== undefined || node.timeout_minutes !== undefined || node.max_tool_calls !== undefined;
 
   return (
     <>
@@ -368,15 +357,6 @@ function AgentSettings(props: {
           disabled={mode === "auto"}
           onChange={(helpers) => onPatch({ helpers: helpers || undefined })}
         />
-        {apps.map(({ name, app }) => (
-          <Switch
-            key={name}
-            label={`May change data in ${name}`}
-            hint="Without this the step only reads. You can undo what a run changed."
-            checked={node.may_change?.includes(name) ?? false}
-            onChange={(on) => mayChange(name, app, on)}
-          />
-        ))}
       </div>
       {mode === "auto" && (
         <p className="bad mt-2">
@@ -421,6 +401,8 @@ function AgentSettings(props: {
             onChange={(budget_usd) => onPatch({ budget_usd })}
           />
         </Field>
+        {/* In developer mode, or when the flow file already sets one. */}
+        {(developer || guarded) && <StepGuards node={node} onPatch={onPatch} />}
       </More>
     </>
   );

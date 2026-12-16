@@ -34,6 +34,9 @@ interface Props {
   /** Whether the dot grid is drawn. */
   grid: boolean;
   onGrid: (grid: boolean) => void;
+  /** Whether steps show their model and connectors as cards under them. */
+  cards: boolean;
+  onCards: (cards: boolean) => void;
   /** Puts dragged steps back in their places. */
   onArrange: () => void;
   /** Whether dragging on empty space draws a box round steps. */
@@ -140,6 +143,11 @@ export function Toolbar(props: Props) {
                 label: props.grid ? "Hide the dots" : "Show dots",
                 icon: props.grid ? <Check size={16} /> : null,
                 run: () => props.onGrid(!props.grid),
+              },
+              {
+                label: props.cards ? "Hide the model and connector cards" : "Show the model and connector cards",
+                icon: props.cards ? <Check size={16} /> : null,
+                run: () => props.onCards(!props.cards),
               },
               {
                 label: "Arrange the steps",

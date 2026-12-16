@@ -3,14 +3,19 @@ import { api, type Description, type When } from "../api";
 import { filled, initialValues, missingInputs, money, whenFrom, type ScheduleForm } from "../flow/form";
 import { permissionSentence } from "../flow/permissions";
 import { risks } from "../flow/risks";
+import { smallWords, trySmall } from "../flow/small";
 import type { Flow } from "../flow/types";
+import type { Allowances } from "../flow/spending";
 import { Dialog } from "./Dialog";
 import { Check, Field } from "./fields";
+import { useForecast } from "./Forecast";
 
 export interface RunChoices {
   inputs: Record<string, string>;
   autoApprove: boolean;
   userSettings: boolean;
+  /** Run a cheaper copy first: the cheapest model, a small spending limit, short loops. */
+  small?: boolean;
 }
 
 /** Picking up an earlier run: what finished in it is kept where it has not changed. */
@@ -79,8 +84,6 @@ function useRunChoices(
         Works in <span className="mono">{folder}</span>.{" "}
         {permissionSentence(found.permissions, warnings.length > 0)}{" "}
         {found.mcp.length > 0 && `They talk to ${found.mcp.map((s) => s.name).join(", ")}. `}
-        {found.apps.length > 0 &&
-          `They use your apps: ${found.apps.map((used) => used.connector).join(", ")}. `}
         {found.budget_usd === null
           ? "There is no spending limit."
           : `Spending stops at ${money(found.budget_usd)}.`}
@@ -121,13 +124,21 @@ export function RunDialog(props: {
   /** Connectors that did not answer. The run can still be started. */
   notes?: string[];
   resume?: Resume;
+  /** The most the person is comfortable spending in a day and in a month. */
+  limits?: Allowances;
   onRecheck?: () => void;
   onCancel: () => void;
   onStart: (choices: RunChoices) => void;
 }) {
   const { resume } = props;
   const run = useRunChoices(props.flow, props.folder, props.answers, false, resume?.userSettings);
-  const ready = run.found !== null && run.missing.length === 0 && !run.unagreed;
+  const [small, setSmall] = useState(false);
+  // A small try is a copy with its own name, so its past runs are what the estimate rests on.
+  const forecast = useForecast(
+    small ? trySmall(props.flow).meta.name : props.flow.meta.name,
+    props.limits ?? NO_LIMITS,
+  );
+  const ready = run.found !== null && run.missing.length === 0 && !run.unagreed && !forecast.blocked;
   const body = useRef<HTMLFormElement>(null);
   const start = useRef<HTMLButtonElement>(null);
 
@@ -146,7 +157,7 @@ export function RunDialog(props: {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (ready) props.onStart(run.choices);
+    if (ready) props.onStart(small ? { ...run.choices, small } : run.choices);
   };
 
   return (
@@ -189,10 +200,21 @@ export function RunDialog(props: {
       )}
       <form id="run-questions" ref={body} onSubmit={submit} noValidate>
         {run.form}
+        {!resume && (
+          <Check
+            checked={small}
+            onChange={setSmall}
+            label="Try it small first"
+            hint={smallWords(props.flow)}
+          />
+        )}
       </form>
+      {forecast.node}
     </Dialog>
   );
 }
+
+const NO_LIMITS: Allowances = { dailyLimitUsd: null, monthlyLimitUsd: null };
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 

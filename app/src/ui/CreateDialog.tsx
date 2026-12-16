@@ -5,6 +5,7 @@ import { validEffort } from "../flow/models";
 import { defaultTicks, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
+import { defaultToolTicks, tickedTools, toolKey, unusualTicked } from "../flow/tools";
 import type { Flow, McpServer } from "../flow/types";
 import { NameArt } from "./art";
 import { ConnectorChips } from "./ConnectorChips";
@@ -14,6 +15,7 @@ import { Brain, Cpu, Globe, Users } from "./icons";
 import { Switch } from "./kit/controls";
 import { MODE_ICONS, MODE_NAMES } from "./modes";
 import { STEP_ICONS } from "./stepIcons";
+import { ToolOffer } from "./ToolOffer";
 
 const REMEMBERED = "flowagent.create";
 const FIRST: CreateOptions = {
@@ -53,6 +55,10 @@ export function CreateDialog(props: {
   const [view, setView] = useState<PlanView | null>(null);
   const [ticks, setTicks] = useState<Set<string>>(new Set());
   const [agreed, setAgreed] = useState(false);
+  const [toolTicks, setToolTicks] = useState<Set<string>>(new Set());
+  const [unusualAgreed, setUnusualAgreed] = useState(false);
+  /** What adding a program is doing, while it is added. */
+  const [adding, setAdding] = useState("");
   const [busy, setBusy] = useState<"planning" | "installing" | null>(null);
   const [doing, setDoing] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -65,10 +71,12 @@ export function CreateDialog(props: {
     const listening = api.onCreateProgress((line) =>
       setDoing((lines) => (lines.at(-1) === line ? lines : [...lines, line])),
     );
+    const adds = api.onToolProgress(({ tool, line }) => setAdding(`${tool}: ${line}`));
     return () => {
       open.current = false;
       if (planning.current) void api.createCancel();
       void listening.then((stop) => stop());
+      void adds.then((stop) => stop());
     };
   }, []);
 
@@ -88,7 +96,9 @@ export function CreateDialog(props: {
       if (!open.current) return;
       setView(planned);
       setTicks(defaultTicks(planned));
+      setToolTicks(defaultToolTicks(planned));
       setAgreed(false);
+      setUnusualAgreed(false);
       setChange("");
     } catch (e) {
       if (open.current && String(e) !== "stopped") setError(String(e));
@@ -112,8 +122,14 @@ export function CreateDialog(props: {
     if (!view) return;
     setBusy("installing");
     setError(null);
+    setAdding("");
     try {
-      const approved = await api.createApprove(ticked(view, ticks), agreed);
+      const approved = await api.createApprove(
+        ticked(view, ticks),
+        tickedTools(view, toolTicks),
+        agreed,
+        unusualAgreed,
+      );
       if (open.current) props.onFlow(approved.flow, approved.notes);
     } catch (e) {
       if (!open.current) return;
@@ -123,6 +139,7 @@ export function CreateDialog(props: {
   };
 
   const risky = view ? riskyTicked(view, ticks) : false;
+  const unusual = view ? unusualTicked(view, toolTicks) : false;
 
   const settings = (
     <>
@@ -219,8 +236,8 @@ export function CreateDialog(props: {
         />
         <ConnectorChips folder={props.folder} chosen={connectors} onChange={setConnectors} disabled={busy !== null} />
         <p className="hint mt-2">
-          Claude plans the steps, picks a model and thinking for each, and reads skills on GitHub for those
-          that need one. You read the plan before anything is installed or run.
+          Claude plans the steps, picks a model and thinking for each, and reads skills and ready-made
+          programs on GitHub for those that need one. You read the plan before anything is installed or run.
         </p>
         {busy === null ? settings : working}
       </Dialog>
@@ -241,7 +258,7 @@ export function CreateDialog(props: {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy !== null || (risky && !agreed)}
+            disabled={busy !== null || (risky && !agreed) || (unusual && !unusualAgreed)}
             onClick={() => void approve()}
           >
             {busy === "installing" ? "Installing" : props.discards ? "Discard changes and open" : "Approve and open"}
@@ -249,6 +266,11 @@ export function CreateDialog(props: {
         </>
       }
     >
+      {busy === "installing" && adding && (
+        <p className="hint selectable" role="status">
+          {adding}
+        </p>
+      )}
       <p className="selectable">{view.summary}</p>
       {view.problems.length > 0 && (
         <ul className="warn selectable mt-2">
@@ -261,7 +283,15 @@ export function CreateDialog(props: {
       <h3 className="mt-3 font-extrabold">Steps</h3>
       <ul>
         {rows.map((row) => (
-          <Step key={row.id} row={row} view={view} ticks={ticks} onTicks={setTicks} />
+          <Step
+            key={row.id}
+            row={row}
+            view={view}
+            ticks={ticks}
+            onTicks={setTicks}
+            toolTicks={toolTicks}
+            onToolTicks={setToolTicks}
+          />
         ))}
       </ul>
 
@@ -304,6 +334,13 @@ export function CreateDialog(props: {
           checked={agreed}
           onChange={setAgreed}
           label="I have read what the risky skills do and I want them installed"
+        />
+      )}
+      {unusual && (
+        <Check
+          checked={unusualAgreed}
+          onChange={setUnusualAgreed}
+          label="I have read the unusual setup lines and I want them run"
         />
       )}
 
@@ -350,8 +387,11 @@ function Step(props: {
   view: PlanView;
   ticks: Set<string>;
   onTicks: (ticks: Set<string>) => void;
+  toolTicks: Set<string>;
+  onToolTicks: (ticks: Set<string>) => void;
 }) {
-  const { row, view, ticks } = props;
+  const { row, view, ticks, toolTicks } = props;
+  const tools = view.tools.filter((tool) => tool.step === row.id);
   const Icon = STEP_ICONS[row.type];
   const Mode = MODE_ICONS[row.mode];
   const picks = view.picks.filter((pick) => pick.step === row.id);
@@ -361,6 +401,12 @@ function Step(props: {
     if (on) next.add(key);
     else next.delete(key);
     props.onTicks(next);
+  };
+  const tickTool = (key: string, on: boolean) => {
+    const next = new Set(toolTicks);
+    if (on) next.add(key);
+    else next.delete(key);
+    props.onToolTicks(next);
   };
 
   return (
@@ -444,6 +490,14 @@ function Step(props: {
           </div>
         );
       })}
+      {tools.map((tool) => (
+        <ToolOffer
+          key={toolKey(tool)}
+          tool={tool}
+          checked={toolTicks.has(toolKey(tool))}
+          onChange={(on) => tickTool(toolKey(tool), on)}
+        />
+      ))}
     </li>
   );
 }

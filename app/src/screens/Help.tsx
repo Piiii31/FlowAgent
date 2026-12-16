@@ -5,7 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleHelp,
-  LayoutGrid,
+  Cpu,
   Play,
   Puzzle,
   Search,
@@ -25,8 +25,8 @@ type Tone = "lime" | "rose" | "amber";
 const TOPIC_ART: Record<string, [IconType, Tone]> = {
   flow: [Workflow, "lime"],
   claude: [Sparkles, "rose"],
+  models: [Cpu, "lime"],
   run: [Play, "lime"],
-  apps: [LayoutGrid, "rose"],
   skills: [Puzzle, "lime"],
   share: [Share2, "rose"],
   money: [Zap, "amber"],
@@ -38,7 +38,6 @@ function wordArt(word: string): [IconType, Tone] {
   const step = (Object.keys(STEP_NAMES) as NodeType[]).find((type) => STEP_NAMES[type] === word);
   if (step) return [STEP_ICONS[step], STEP_TONES[step]];
   if (word === "Skill") return TOPIC_ART.skills;
-  if (word === "App") return TOPIC_ART.apps;
   if (word === "Spending limit") return TOPIC_ART.money;
   if (word === "Step") return [Sparkles, "rose"];
   return [CircleHelp, "lime"];

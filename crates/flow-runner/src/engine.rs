@@ -27,6 +27,9 @@ pub enum EngineError {
     Timeout(std::time::Duration),
     #[error("claude ended without a result ({}): {stderr}", exit_text(*code))]
     NoResult { code: Option<i32>, stderr: String },
+    /// A guard on the step stopped it: too many tool calls, or going round in circles.
+    #[error("stopped: {0}")]
+    Guard(String),
 }
 
 fn exit_text(code: Option<i32>) -> String {
@@ -198,6 +201,9 @@ impl Engine for ClaudeCli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(dir) = &req.config_dir {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
         if req.effort.as_deref() == Some("off") {
             command.env("MAX_THINKING_TOKENS", "0");
         }

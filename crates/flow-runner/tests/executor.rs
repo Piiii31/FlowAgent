@@ -1124,6 +1124,31 @@ async fn a_pause_asks_again_and_a_repeat_is_kept_whole() {
 }
 
 #[tokio::test]
+async fn a_step_that_names_a_removed_app_is_refused_before_anything_is_paid() {
+    let front = "requires: {mcp: [{name: crm, config: {app: crm}}]}";
+    let ran = run(
+        flow(
+            front,
+            "nodes: [{id: a, type: agent, prompt: look, mcp: [crm]}]",
+        ),
+        &[],
+    )
+    .await;
+    assert!(
+        matches!(&ran.report, Err(PreflightError::AppRemoved { node, server }) if node == "a" && server == "crm")
+    );
+    assert!(ran.engine.requests().is_empty());
+
+    // One that no step uses is no reason to refuse.
+    let ran = run(
+        flow(front, "nodes: [{id: a, type: agent, prompt: look}]"),
+        &[],
+    )
+    .await;
+    ran.report();
+}
+
+#[tokio::test]
 async fn a_kept_split_hands_each_branch_the_same_part_as_before() {
     let graph = "nodes: [{id: s, type: split, mode: divide, prompt: build},{id: a, type: agent, prompt: 'do {{s.output}}'},{id: b, type: agent, prompt: 'make {{s.output}}'},{id: c, type: agent, prompt: 'join {{a.output}}'}]\nedges: [s -> a, s -> b, a -> c, b -> c]";
     let first = run(flow("", graph), &[]).await;
@@ -1135,48 +1160,106 @@ async fn a_kept_split_hands_each_branch_the_same_part_as_before() {
     assert_eq!(prompts(&ran).len(), 2);
 }
 
-const APP: &str = "requires: {mcp: [{name: crm, config: {app: crm}}]}";
-const READS_AND_CHANGES: &str = "nodes: [{id: a, type: agent, prompt: look, mcp: [crm]},{id: b, type: agent, prompt: write, mcp: [crm], may_change: [crm]}]";
+const TOOL_FRONT: &str = "requires: {tools: [{name: leads, repo: someone/lead-finder, ref: 0123456789abcdef0123456789abcdef01234567, run: python main.py, env: [LEADS_KEY]}]}";
+const TOOL_STEPS: &str = "nodes: [{id: a, type: agent, prompt: find, tools: [leads]},{id: b, type: agent, prompt: plain}]";
+
+fn tool_host(dir: &std::path::Path) -> ToolHost {
+    ToolHost {
+        program: "C:/flow/flowagent.exe".into(),
+        dir: dir.into(),
+        env: BTreeMap::from([(
+            "leads".to_string(),
+            BTreeMap::from([("LEADS_KEY".to_string(), "k".to_string())]),
+        )]),
+    }
+}
+
+fn installed_tool(dir: &std::path::Path) -> PathBuf {
+    let folder = dir.join("leads-0123456");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(flow_core::TOOL_READY), "").unwrap();
+    folder
+}
 
 #[tokio::test]
-async fn an_app_is_only_used_as_far_as_this_run_allows() {
-    let read = || json!({"command": "flow", "args": ["app-tools", "crm"]});
-    let write = || json!({"command": "flow", "args": ["app-tools", "crm", "--write"]});
-
-    // Nothing was allowed: nothing is started and nothing is paid.
-    let ran = run(flow(APP, READS_AND_CHANGES), &[]).await;
-    assert!(matches!(&ran.report, Err(PreflightError::App { app, .. }) if app == "crm"));
-    assert!(ran.engine.requests().is_empty());
-
-    // Reading was allowed, changing was not.
+async fn a_step_reaches_its_tool_through_a_connector_flowagent_serves() {
+    let tools = tempfile::tempdir().unwrap();
+    let folder = installed_tool(tools.path());
     let ran = run_with(
         FakeEngine::default(),
-        flow(APP, READS_AND_CHANGES),
+        flow(TOOL_FRONT, TOOL_STEPS),
         &[],
-        |o| {
-            o.connectors.insert("crm".into(), read());
-        },
-    )
-    .await;
-    assert!(matches!(&ran.report, Err(PreflightError::AppChange { node, .. }) if node == "b"));
-    assert!(ran.engine.requests().is_empty());
-
-    // Both: the step that may change gets the other settings, and only it.
-    let ran = run_with(
-        FakeEngine::default(),
-        flow(APP, READS_AND_CHANGES),
-        &[],
-        |o| {
-            o.connectors.insert("crm".into(), read());
-            o.writers.insert("crm".into(), write());
-        },
+        |o| o.tools = Some(tool_host(tools.path())),
     )
     .await;
     ran.report();
-    let given = |prompt: &str| -> Value {
-        let config = ran.engine.request(prompt).mcp_config.unwrap();
-        serde_json::from_str::<Value>(&config).unwrap()["mcpServers"]["crm"].clone()
+    let request = ran.engine.request("find");
+    let config: Value = serde_json::from_str(&request.mcp_config.unwrap()).unwrap();
+    let server = &config["mcpServers"]["tool-leads"];
+    assert_eq!(server["command"], "C:/flow/flowagent.exe");
+    assert_eq!(
+        server["args"],
+        json!([
+            "tool-mcp",
+            "--dir",
+            folder.to_string_lossy(),
+            "--run",
+            "python main.py",
+            "--name",
+            "leads",
+            "--keep",
+            "LEADS_KEY"
+        ])
+    );
+    assert_eq!(server["env"]["LEADS_KEY"], "k");
+    assert_eq!(request.mcp_allow, ["tool-leads"]);
+    assert_eq!(ran.engine.request("plain").mcp_config, None);
+}
+
+#[tokio::test]
+async fn a_tool_that_is_not_installed_stops_the_run_before_it_starts() {
+    let tools = tempfile::tempdir().unwrap();
+    let ran = run_with(
+        FakeEngine::default(),
+        flow(TOOL_FRONT, TOOL_STEPS),
+        &[],
+        |o| o.tools = Some(tool_host(tools.path())),
+    )
+    .await;
+    assert!(
+        matches!(&ran.report, Err(PreflightError::ToolMissing { tool, .. }) if tool == "leads"),
+        "{:?}",
+        ran.report.as_ref().err()
+    );
+    assert!(ran.engine.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_serve_tools_refuses_a_flow_that_uses_them() {
+    let ran = run(flow(TOOL_FRONT, TOOL_STEPS), &[]).await;
+    assert!(
+        matches!(&ran.report, Err(PreflightError::NoToolHost(node)) if node == "a"),
+        "{:?}",
+        ran.report.as_ref().err()
+    );
+}
+
+#[tokio::test]
+async fn a_changed_run_line_is_a_changed_step() {
+    let tools = tempfile::tempdir().unwrap();
+    installed_tool(tools.path());
+    let print = |front: String| {
+        let f = flow(&front, TOOL_STEPS);
+        let tools = tools.path().to_path_buf();
+        async move {
+            let ran = run_with(FakeEngine::default(), f, &[], |o| {
+                o.tools = Some(tool_host(&tools))
+            })
+            .await;
+            ready(&ran)["a"].fingerprint.clone()
+        }
     };
-    assert_eq!(given("look"), read());
-    assert_eq!(given("write"), write());
+    let before = print(TOOL_FRONT.to_string()).await;
+    let other = TOOL_FRONT.replace("run: python main.py", "run: python other.py");
+    assert_ne!(before, print(other).await);
 }

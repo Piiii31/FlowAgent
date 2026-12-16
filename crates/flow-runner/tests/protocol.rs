@@ -65,6 +65,16 @@ fn skills_and_permissions() {
 }
 
 #[test]
+fn a_turn_limit_is_passed_and_no_limit_adds_no_flag() {
+    let a = build_args(&ClaudeRequest {
+        max_turns: Some(12),
+        ..req()
+    });
+    assert_eq!(val(&a, "--max-turns"), "12");
+    assert!(!build_args(&req()).contains(&"--max-turns".to_string()));
+}
+
+#[test]
 fn user_settings_opt_in() {
     let a = build_args(&ClaudeRequest {
         user_settings: true,

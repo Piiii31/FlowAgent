@@ -1,9 +1,12 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type ReadingChoices } from "../api";
+import { WAIT_CHOICES } from "../flow/limits";
 import { DEFAULTS, type Settings as Chosen } from "../flow/settings";
+import { Accounts } from "../ui/Accounts";
 import { Dialog } from "../ui/Dialog";
-import { CommitText, ModelSelect, NumberField } from "../ui/fields";
+import { Providers } from "../ui/Providers";
+import { ModelSelect, NumberField } from "../ui/fields";
 import { GithubConnect } from "../ui/GithubConnect";
 import { GithubMark } from "../ui/GithubMark";
 import {
@@ -11,16 +14,20 @@ import {
   BellDuo,
   Code,
   CodeDuo,
+  Cpu,
   Database,
   DatabaseDuo,
   Info,
   InfoDuo,
   Palette,
   PaletteDuo,
+  ShieldCheck,
+  ShieldCheckDuo,
   SlidersHorizontal,
   SlidersHorizontalDuo,
   Sparkle,
   SparkleDuo,
+  Users,
   type IconType,
 } from "../ui/icons";
 import { Switch } from "../ui/kit/controls";
@@ -28,6 +35,7 @@ import { Segmented } from "../ui/kit/Segmented";
 import { SectionCard, SettingRow } from "../ui/kit/SectionCard";
 import { showToast } from "../ui/kit/toasts";
 import { activeSection, SECTIONS } from "../ui/settingsNav";
+import { SpentSoFar } from "../ui/SpentSoFar";
 import { ThemePicker } from "../ui/ThemePicker";
 import { TokenSaver } from "../ui/TokenSaver";
 
@@ -40,6 +48,10 @@ interface Props {
   /** What the app says about Claude Code. */
   claude: ReactNode;
   onChooseClaude: () => void;
+  /** A section to scroll to when the page opens, such as one a button elsewhere pointed at. */
+  at?: string;
+  /** Said once the page has gone there, so the next visit starts at the top. */
+  onArrived?: () => void;
 }
 
 const say = (error: unknown) => showToast({ kind: "error", text: String(error) });
@@ -76,6 +88,9 @@ const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
   defaults: <SlidersHorizontal size={16} aria-hidden="true" />,
   notifications: <Bell size={16} aria-hidden="true" />,
   claude: <Sparkle size={16} aria-hidden="true" />,
+  providers: <Cpu size={16} aria-hidden="true" />,
+  accounts: <Users size={16} aria-hidden="true" />,
+  spending: <ShieldCheck size={16} aria-hidden="true" />,
   github: <GithubMark size={15} />,
   developer: <Code size={16} aria-hidden="true" />,
   data: <Database size={16} aria-hidden="true" />,
@@ -84,7 +99,7 @@ const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
 
 const icon = (Icon: IconType) => <Icon size={19} aria-hidden="true" />;
 
-export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude }: Props) {
+export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude, at, onArrived }: Props) {
   const [version, setVersion] = useState("");
   const [asking, setAsking] = useState<"history" | "reset" | null>(null);
   const [active, setActive] = useState<string>(SECTIONS[0].id);
@@ -129,6 +144,13 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     setActive(id);
   };
+
+  // Opened from a button that points at one section, such as "Add other models".
+  useEffect(() => {
+    if (!at) return;
+    jump(at);
+    onArrived?.();
+  }, [at]);
 
   const confirm = () => {
     if (asking === "history") {
@@ -242,36 +264,11 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             </SettingRow>
             <SettingRow
               label="Model for reading skills"
-              hint="Used to read and judge skills found on GitHub. Automatic picks the cheapest one Claude Code offers."
+              hint="Reads and judges skills found on GitHub. Automatic is the cheapest."
             >
               <ReadingModel
                 value={settings.readingModel}
                 onChange={(readingModel) => onChange({ readingModel })}
-              />
-            </SettingRow>
-            <SettingRow
-              label="Spending limit for new flows"
-              hint="In dollars. A run stops when it reaches the limit. Leave empty for no limit."
-            >
-              <NumberField
-                label="Spending limit for new flows, in dollars"
-                value={settings.newFlowBudgetUsd ?? undefined}
-                min={0.01}
-                step={0.25}
-                optional
-                onChange={(limit) => onChange({ newFlowBudgetUsd: limit ?? null })}
-              />
-            </SettingRow>
-            <SettingRow
-              label="Instructions for apps"
-              hint="Claude follows these every time it builds or changes an app, for example: write in French, use big buttons."
-              stacked
-            >
-              <CommitText
-                label="Instructions for apps"
-                rows={4}
-                value={settings.appInstructions}
-                onCommit={(appInstructions) => onChange({ appInstructions })}
               />
             </SettingRow>
           </SectionCard>
@@ -285,7 +282,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           >
             <Switch
               label="Tell me when a run ends"
-              hint="A message slides in from the top of the window. If FlowAgent is not in front, the system shows one too."
+              hint="A message in the window, and a system one when FlowAgent is in the background."
               checked={settings.notifyWhenDone}
               onChange={(notifyWhenDone) => onChange({ notifyWhenDone })}
             />
@@ -316,6 +313,92 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           </SectionCard>
 
           <SectionCard
+            id="providers"
+            title="Other models"
+            about="Gemini, Codex, models on this computer, or your own key. Pick one to set it up."
+            icon={icon(Cpu)}
+            tone="rose"
+          >
+            <Providers settings={settings} onChange={onChange} />
+          </SectionCard>
+
+          <SectionCard
+            id="accounts"
+            title="Accounts"
+            about="Carry on with another account at a limit."
+            icon={icon(Users)}
+            tone="amber"
+          >
+            <Accounts />
+            <SettingRow
+              label="Waiting for a limit"
+              hint="A run nobody watches, like a schedule, waits this long, then stops and keeps its work."
+            >
+              <select
+                className="field"
+                aria-label="How long an unattended run waits for a limit"
+                value={settings.unattendedWaitMinutes}
+                onChange={(e) => onChange({ unattendedWaitMinutes: Number(e.target.value) })}
+              >
+                {WAIT_CHOICES.map((choice) => (
+                  <option key={choice.minutes} value={choice.minutes}>
+                    {choice.label}
+                  </option>
+                ))}
+              </select>
+            </SettingRow>
+          </SectionCard>
+
+          <SectionCard
+            id="spending"
+            title="Spending"
+            about="Stop a flow before it costs more than you meant."
+            icon={icon(ShieldCheckDuo)}
+            tone="rose"
+          >
+            <SpentSoFar />
+            <SettingRow
+              label="Spending limit for new flows"
+              hint="Dollars. A run stops and asks you at this amount. Empty means no limit."
+            >
+              <NumberField
+                label="Spending limit for new flows, in dollars"
+                value={settings.newFlowBudgetUsd ?? undefined}
+                min={0.01}
+                step={0.25}
+                optional
+                onChange={(limit) => onChange({ newFlowBudgetUsd: limit ?? null })}
+              />
+            </SettingRow>
+            <SettingRow
+              label="Most to spend in a day"
+              hint="Dollars. Once reached, a new run asks first. Empty means no limit."
+            >
+              <NumberField
+                label="Most to spend in a day, in dollars"
+                value={settings.dailyLimitUsd ?? undefined}
+                min={0.01}
+                step={0.25}
+                optional
+                onChange={(limit) => onChange({ dailyLimitUsd: limit ?? null })}
+              />
+            </SettingRow>
+            <SettingRow
+              label="Most to spend in a month"
+              hint="Dollars, counted from the 1st. Empty means no limit."
+            >
+              <NumberField
+                label="Most to spend in a month, in dollars"
+                value={settings.monthlyLimitUsd ?? undefined}
+                min={0.01}
+                step={0.25}
+                optional
+                onChange={(limit) => onChange({ monthlyLimitUsd: limit ?? null })}
+              />
+            </SettingRow>
+          </SectionCard>
+
+          <SectionCard
             id="github"
             title="GitHub"
             about="Publish flows as a link, and find skills without waiting."
@@ -334,7 +417,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           >
             <Switch
               label="Developer mode"
-              hint="Adds the technical settings of a flow. Safety information is always shown."
+              hint="Shows the technical settings of a flow. Safety facts always show."
               checked={settings.developerMode}
               onChange={(developerMode) => onChange({ developerMode })}
             />
@@ -343,7 +426,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           <SectionCard
             id="data"
             title="Data"
-            about="Settings, runs, favorites and schedules are kept on this computer only."
+            about="Kept on this computer only."
             icon={icon(DatabaseDuo)}
             tone="amber"
           >

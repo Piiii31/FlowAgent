@@ -3,6 +3,10 @@ name = "flow-runner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Runs a flow step by step on Claude Code, Gemini CLI, Codex CLI or a model on your own computer."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 flow-core = { path = "../flow-core" }

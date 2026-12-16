@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flow_app::tools::ToolPick;
 use flow_app::{CreateError, CreateOptions, Pick, PlanTurn, Planner};
 use flow_core::NodeKind;
 use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session};
@@ -11,7 +12,7 @@ use skill_hub::Hub;
 use tokio::sync::mpsc::UnboundedSender;
 
 mod common;
-use common::{hub, web};
+use common::{hub, web, SHA};
 
 /// Answers in order. A planning answer costs 0.1 more than the last in its
 /// conversation, as the real CLI reports it; choosing skills costs 0.05.
@@ -293,4 +294,123 @@ async fn a_github_limit_still_gives_the_plan() {
 async fn there_is_nothing_to_approve_before_a_plan() {
     let planner = Planner::default();
     assert!(planner.approve(&hub(), &[], false).await.is_err());
+}
+
+const SCRAPER_README: &str =
+    "# Scraper\n\nInstall: `pip install -r requirements.txt`\n\nRun: `python scrape.py`\n";
+
+/// A GitHub with one repository that is a program, not a skill.
+fn web_with_scraper() -> common::FakeWeb {
+    let mut web = web().repo("someone/scraper", &[]);
+    web.hits = vec![("someone/scraper", 500)];
+    let files: Vec<String> = [
+        ("README.md", SCRAPER_README.len()),
+        ("requirements.txt", 5),
+        ("scrape.py", 5),
+    ]
+    .iter()
+    .map(|(path, size)| {
+        format!(r#"{{"path":"{path}","mode":"100644","type":"blob","size":{size}}}"#)
+    })
+    .collect();
+    web.pages.insert(
+        format!("https://api.github.com/repos/someone/scraper/git/trees/{SHA}?recursive=1"),
+        format!(r#"{{"tree":[{}],"truncated":false}}"#, files.join(",")).into_bytes(),
+    );
+    web.pages.insert(
+        format!("https://raw.githubusercontent.com/someone/scraper/{SHA}/README.md"),
+        SCRAPER_README.as_bytes().to_vec(),
+    );
+    web
+}
+
+fn plan_with_tool() -> String {
+    json!({
+        "summary": "Scrapes the news.",
+        "flow": FLOW,
+        "needs": [],
+        "tools": [{ "step": "a", "search": "news scraper", "repos": [] }],
+    })
+    .to_string()
+}
+
+fn tool_verdict() -> String {
+    json!({ "verdicts": [{
+        "id": "someone/scraper", "fits": true, "quality": "good", "why": "it scrapes",
+        "name": "news-scraper", "about": "Scrapes news sites",
+        "setup": ["pip install -r requirements.txt"], "run": "python scrape.py",
+        "env": [], "needs": [], "warnings": [],
+    }] })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_plan_shows_a_tool_to_read_and_adds_it_only_when_picked() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan_with_tool(), tool_verdict()]);
+    let hub = Hub::new(web_with_scraper());
+    let planner = Planner::default();
+
+    let view = planner
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &hub,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.tools.len(), 1, "{:?}", view.problems);
+    assert_eq!(view.tools[0].tool.name, "news-scraper");
+    assert_eq!(view.tools[0].tool.git_ref, SHA);
+    // Reading it is not the same as having it: the flow carries nothing yet.
+    assert!(view.flow.meta.requires.tools.is_empty());
+    assert!(!folder.path().join("tools").exists());
+
+    let approved = planner.approve(&hub, &[], false).await.unwrap();
+    let pick = ToolPick {
+        step: "a".into(),
+        id: "someone/scraper".into(),
+    };
+
+    // Only what was found can be added, and only to a step that can use it.
+    let unknown = ToolPick {
+        id: "evil/thing".into(),
+        ..pick.clone()
+    };
+    assert!(planner
+        .with_tools(approved.flow.clone(), &[unknown])
+        .is_err());
+    let ghost = ToolPick {
+        step: "ghost".into(),
+        ..pick.clone()
+    };
+    assert!(planner.with_tools(approved.flow.clone(), &[ghost]).is_err());
+
+    let (flow, added) = planner.with_tools(approved.flow, &[pick]).unwrap();
+    assert_eq!(flow.meta.requires.tools.len(), 1);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].name, "news-scraper");
+    match &flow.graph.nodes[0].kind {
+        NodeKind::Agent(agent) => assert_eq!(agent.tools, ["news-scraper"]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plan_that_asks_for_no_tools_never_asks_the_reader_about_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("Writes the news."), picks(&[])]);
+    let view = Planner::default()
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &hub(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert!(view.tools.is_empty());
+    // The plan, and the skills: nothing more.
+    assert_eq!(engine.asked().len(), 2);
 }

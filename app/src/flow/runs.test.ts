@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord } from "../api";
-import { filterRuns, isLocked, runCounts, runLabel, toggled } from "./runs";
+import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled } from "./runs";
 
 const run = (over: Partial<RunRecord>): RunRecord => ({
   id: "1",
@@ -86,5 +86,53 @@ describe("a run that is still going", () => {
   });
   it("can, once it is a day old and never said it ended", () => {
     expect(isLocked(run({ status: "running", started: now / 1000 - 2 * 86400 }), now)).toBe(false);
+  });
+});
+
+describe("where a run can be continued", () => {
+  const node = (id: string, status: string, over: object = {}) => ({
+    id,
+    status,
+    runs: 1,
+    output: "",
+    error: null,
+    warnings: [],
+    cost_usd: 0,
+    ...over,
+  });
+  const cut = { resets_at: null, reason: "hit your limit" };
+
+  it("is the step a limit cut off, even when nothing before it finished", () => {
+    const stopped = run({
+      status: "paused",
+      nodes: [node("read", "running", { limit: cut })] as RunRecord["nodes"],
+    });
+    expect(continueAt(stopped)).toEqual({ step: "read", limit: true });
+  });
+
+  it("is the first step cut off when a loop or a split left several", () => {
+    const stopped = run({
+      status: "failed",
+      nodes: [
+        node("a", "done", { fingerprint: "x" }),
+        node("b", "failed", { limit: cut }),
+        node("c", "failed", { limit: cut }),
+      ] as RunRecord["nodes"],
+    });
+    expect(continueAt(stopped)).toEqual({ step: "b", limit: true });
+  });
+
+  it("is the failed step after a finished one, for a plain failure", () => {
+    const failed = run({
+      status: "failed",
+      nodes: [node("a", "done", { fingerprint: "x" }), node("b", "failed")] as RunRecord["nodes"],
+    });
+    expect(continueAt(failed)).toEqual({ step: "b", limit: false });
+  });
+
+  it("is nothing for a run that finished, or one with nothing to go on from", () => {
+    expect(continueAt(run({ status: "succeeded" }))).toBeNull();
+    expect(continueAt(run({ status: "failed", nodes: [node("a", "failed")] as RunRecord["nodes"] }))).toBeNull();
+    expect(continueAt(run({ status: "running" }))).toBeNull();
   });
 });

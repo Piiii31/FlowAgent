@@ -21,6 +21,12 @@ const MAX_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u64 = 200 * 1024;
 /// Anthropic's own skills, which GitHub's search often misses.
 pub const OFFICIAL: &str = "anthropics/skills";
+/// What is shown of a repository's top folder and README.
+const MOST_ROOT: usize = 60;
+const MOST_README: usize = 60_000;
+/// The most a whole repository may be, unpacked.
+const MOST_TOOL_FILES: usize = 5_000;
+const MOST_TOOL_BYTES: u64 = 100 * 1024 * 1024;
 /// A repository pushed to within this many days counts as looked after.
 const FRESH_DAYS: i64 = 180;
 
@@ -33,6 +39,20 @@ pub struct RepoHit {
     /// The date of the last push, as `2026-01-31`.
     pub pushed: String,
     pub archived: bool,
+}
+
+/// A repository seen from outside: enough to judge it before fetching it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RepoLook {
+    pub repo: String,
+    /// The commit everything here was read from.
+    pub sha: String,
+    /// Names at the top of the repository.
+    pub root: Vec<String>,
+    pub files: usize,
+    pub bytes: u64,
+    /// Empty when it has none.
+    pub readme: String,
 }
 
 /// A repository, and optionally a version and a folder inside it.
@@ -203,24 +223,8 @@ impl<F: Fetch> Hub<F> {
         // GitHub cannot search for SKILL.md files without a login, so ask for
         // the two ways people label skill repositories.
         for suffix in ["topic:claude-skills", "claude skill"] {
-            let q = encode(&format!("{query} {suffix}"), "");
-            let url = format!("{API}/search/repositories?q={q}&sort=stars&order=desc&per_page=30");
-            let page: SearchPage = self.json(url, SEARCH_AGE).await?;
-            for item in page.items {
-                let hit = RepoHit {
-                    full_name: item.full_name.clone(),
-                    description: item.description.unwrap_or_default(),
-                    stars: item.stargazers_count,
-                    forks: item.forks_count,
-                    pushed: item
-                        .pushed_at
-                        .unwrap_or_default()
-                        .chars()
-                        .take(10)
-                        .collect(),
-                    archived: item.archived,
-                };
-                found.insert(item.full_name, hit);
+            for hit in self.repos(&format!("{query} {suffix}")).await? {
+                found.insert(hit.full_name.clone(), hit);
             }
         }
         let today = today();
@@ -228,6 +232,30 @@ impl<F: Fetch> Hub<F> {
         hits.sort_by(|a, b| score(b, today).total_cmp(&score(a, today)));
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    /// One search of GitHub's repositories.
+    async fn repos(&self, query: &str) -> Result<Vec<RepoHit>, HubError> {
+        let q = encode(query, "");
+        let url = format!("{API}/search/repositories?q={q}&sort=stars&order=desc&per_page=30");
+        let page: SearchPage = self.json(url, SEARCH_AGE).await?;
+        Ok(page
+            .items
+            .into_iter()
+            .map(|item| RepoHit {
+                full_name: item.full_name,
+                description: item.description.unwrap_or_default(),
+                stars: item.stargazers_count,
+                forks: item.forks_count,
+                pushed: item
+                    .pushed_at
+                    .unwrap_or_default()
+                    .chars()
+                    .take(10)
+                    .collect(),
+                archived: item.archived,
+            })
+            .collect())
     }
 
     /// Names of Anthropic's skills that share a word with `query`.
@@ -248,15 +276,13 @@ impl<F: Fetch> Hub<F> {
             .collect())
     }
 
-    /// The skills in a repository, all read from one commit.
-    pub async fn snapshot(&self, source: &Source) -> Result<Snapshot, HubError> {
-        let repo = &source.repo;
-        let is_sha = |r: &str| r.len() == 40 && r.chars().all(|c| c.is_ascii_hexdigit());
-        let sha = match &source.git_ref {
-            Some(r) if is_sha(r) => r.clone(),
+    /// The commit a name stands for: the default branch when none is given.
+    async fn resolve(&self, repo: &str, git_ref: Option<&str>) -> Result<String, HubError> {
+        match git_ref {
+            Some(r) if is_commit(r) => Ok(r.to_string()),
             git_ref => {
                 let git_ref = match git_ref {
-                    Some(r) => r.clone(),
+                    Some(r) => r.to_string(),
                     None => {
                         let info: RepoInfo =
                             self.json(format!("{API}/repos/{repo}"), BRANCH_AGE).await?;
@@ -265,12 +291,18 @@ impl<F: Fetch> Hub<F> {
                 };
                 let url = format!("{API}/repos/{repo}/commits/{}", encode(&git_ref, "/"));
                 let commit: Commit = self.json(url, BRANCH_AGE).await?;
-                if !is_sha(&commit.sha) {
-                    return Err(HubError::BadResponse("not a commit".into()));
+                match is_commit(&commit.sha) {
+                    true => Ok(commit.sha),
+                    false => Err(HubError::BadResponse("not a commit".into())),
                 }
-                commit.sha
             }
-        };
+        }
+    }
+
+    /// The skills in a repository, all read from one commit.
+    pub async fn snapshot(&self, source: &Source) -> Result<Snapshot, HubError> {
+        let repo = &source.repo;
+        let sha = self.resolve(repo, source.git_ref.as_deref()).await?;
         let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
         let tree: Tree = self.json(url, COMMIT_AGE).await?;
         if tree.truncated {
@@ -283,6 +315,76 @@ impl<F: Fetch> Hub<F> {
             skills: skills_in(repo, &tree.tree),
             sha,
         })
+    }
+
+    /// What a repository holds, read before any of it is fetched: its README
+    /// and the names at the top.
+    pub async fn look(&self, repo: &str, git_ref: Option<&str>) -> Result<RepoLook, HubError> {
+        let sha = self.resolve(repo, git_ref).await?;
+        let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
+        let tree: Tree = self.json(url, COMMIT_AGE).await?;
+        if tree.truncated {
+            return Err(HubError::TooLarge(format!(
+                "{repo} has too many files to list"
+            )));
+        }
+        let blobs: Vec<&Entry> = tree.tree.iter().filter(|e| e.kind == "blob").collect();
+        let mut root: Vec<String> = tree
+            .tree
+            .iter()
+            .filter(|e| !e.path.contains('/'))
+            .map(|e| e.path.clone())
+            .collect();
+        root.sort();
+        root.truncate(MOST_ROOT);
+        let readme = blobs
+            .iter()
+            .filter(|e| !e.path.contains('/') && e.path.to_ascii_lowercase().starts_with("readme"))
+            .min_by_key(|e| !e.path.to_ascii_lowercase().ends_with(".md"));
+        let readme = match readme {
+            Some(entry) if entry.size <= MAX_INSTRUCTIONS * 5 => {
+                let url = format!("{RAW}/{repo}/{sha}/{}", encode(&entry.path, "/"));
+                let bytes = self.fetch.get(&url, COMMIT_AGE).await?;
+                String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(MOST_README)
+                    .collect()
+            }
+            _ => String::new(),
+        };
+        Ok(RepoLook {
+            repo: repo.to_string(),
+            sha,
+            root,
+            files: blobs.len(),
+            bytes: blobs.iter().map(|e| e.size).sum(),
+            readme,
+        })
+    }
+
+    /// Repositories about `query`, whatever they are, the most trusted first.
+    pub async fn search_repos(&self, query: &str, limit: usize) -> Result<Vec<RepoHit>, HubError> {
+        let mut hits = self.repos(&format!("{query} archived:false")).await?;
+        let today = today();
+        hits.sort_by(|a, b| score(b, today).total_cmp(&score(a, today)));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// Every file of a repository at one commit, in one request: the archive
+    /// GitHub makes of it. Links are not kept, and a path that climbs out of
+    /// the folder refuses the whole archive.
+    pub async fn archive(&self, repo: &str, sha: &str) -> Result<SkillFiles, HubError> {
+        if !is_commit(sha) {
+            return Err(HubError::BadResponse("not a commit".into()));
+        }
+        let url = format!("{API}/repos/{repo}/tarball/{sha}");
+        let bytes = self.fetch.get(&url, Duration::ZERO).await?;
+        let repo = repo.to_string();
+        // Unpacking is work for a thread of its own, not for the one that waits.
+        tokio::task::spawn_blocking(move || unpack(&bytes, &repo))
+            .await
+            .map_err(|e| HubError::Http(e.to_string()))?
     }
 
     /// The files `keep` picks from a repository at one commit, for something the
@@ -396,6 +498,76 @@ impl<F: Fetch> Hub<F> {
     }
 }
 
+fn is_commit(text: &str) -> bool {
+    text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A path that could write outside the folder it is unpacked into.
+fn climbs(path: &str) -> bool {
+    path.starts_with('/')
+        || path.contains('\0')
+        || path.split(['/', '\\']).any(|part| part == "..")
+        || path.chars().nth(1) == Some(':')
+}
+
+/// Reads the archive GitHub makes of a repository: gzip, then tar, with one
+/// folder at the top that holds everything.
+fn unpack(bytes: &[u8], repo: &str) -> Result<SkillFiles, HubError> {
+    use std::io::Read;
+    let bad = |e: std::io::Error| HubError::BadResponse(format!("the archive of {repo}: {e}"));
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut found = SkillFiles::default();
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for entry in archive.entries().map_err(bad)? {
+        let mut entry = entry.map_err(bad)?;
+        let kind = entry.header().entry_type();
+        let name = entry.path_bytes().into_owned();
+        let name = String::from_utf8_lossy(&name).into_owned();
+        // Checked whatever the entry is, before anything is done with it.
+        if climbs(&name) {
+            return Err(HubError::UnsafePath(name));
+        }
+        let Some((_, path)) = name.split_once('/') else {
+            continue;
+        };
+        if path.is_empty() || kind.is_dir() || kind.is_pax_global_extensions() {
+            continue;
+        }
+        let path = path.replace('\\', "/");
+        if climbs(&path) {
+            return Err(HubError::UnsafePath(name));
+        }
+        if !(kind.is_file() || kind.is_contiguous()) || !is_safe_path(&path) {
+            found.skipped.push(path);
+            continue;
+        }
+        if !seen.insert(path.to_lowercase()) {
+            return Err(HubError::UnsafePath(path));
+        }
+        total += entry.size();
+        if found.files.len() >= MOST_TOOL_FILES || total > MOST_TOOL_BYTES {
+            return Err(HubError::TooLarge(format!("{repo} is too big to take")));
+        }
+        let executable = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
+        let mut data = Vec::new();
+        entry
+            .by_ref()
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(bad)?;
+        if data.len() as u64 > MAX_BYTES {
+            return Err(HubError::TooLarge(path));
+        }
+        found.files.push(SkillFile {
+            path,
+            bytes: data,
+            executable,
+        });
+    }
+    Ok(found)
+}
+
 /// Where a file of a skill is, at the commit it was listed at.
 fn raw_url(snapshot: &Snapshot, skill: &RemoteSkill, file: &str) -> String {
     let path = match skill.path.as_str() {
@@ -471,6 +643,7 @@ fn is_safe_path(path: &str) -> bool {
             && part != ".."
             && !part.eq_ignore_ascii_case(".git")
             && !part.eq_ignore_ascii_case(".flowagent.json")
+            && !part.eq_ignore_ascii_case(".flowagent-ready")
             && !part.ends_with('.')
             && !part.ends_with(' ')
             && !flow_core::is_device_name(part)

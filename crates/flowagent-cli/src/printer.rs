@@ -81,11 +81,29 @@ impl<W: Write> Printer<W> {
             RunEvent::Failed { node, error } => {
                 self.end(node, format!("failed: {}", clean(&error)))
             }
+            RunEvent::Paused {
+                node,
+                resets_at,
+                reason,
+                ..
+            } => {
+                let until = match resets_at {
+                    Some(at) => format!(" (it lifts at unix time {at})"),
+                    None => String::new(),
+                };
+                self.text(
+                    &node,
+                    &format!("\n! at a limit: {}{until}\n", clean(&reason)),
+                );
+            }
+            RunEvent::Resumed { node } => self.text(&node, "\n(going on)\n"),
             // Passing words for a screen that can replace them, and what only
             // picking a run up again needs.
             RunEvent::Doing { .. }
             | RunEvent::Given { .. }
             | RunEvent::Kept(_)
+            | RunEvent::Session { .. }
+            | RunEvent::Spent { .. }
             | RunEvent::Fingerprint { .. } => {}
             RunEvent::Skipped(node) => self.end(node, "skipped: something before it failed".into()),
             // A loop never writes text of its own, so each round is a block that

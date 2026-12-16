@@ -10,6 +10,8 @@ export interface Settings {
   spacing: Spacing;
   reduceMotion: boolean;
   canvasGrid: boolean;
+  /** Draws the model and the connectors of a step as cards under it. */
+  toolCards: boolean;
   developerMode: boolean;
   welcomeDone: boolean;
   notifyWhenDone: boolean;
@@ -19,15 +21,24 @@ export interface Settings {
   recentFolders: string[];
   defaultModel: string | null;
   newFlowBudgetUsd: number | null;
+  /** The most to spend in a day or a month, counted from the runs kept. Null is no limit. */
+  dailyLimitUsd: number | null;
+  monthlyLimitUsd: number | null;
   claudePath: string | null;
   /** Which model reads skills; null is the cheapest Claude Code offers. */
   readingModel: string | null;
   /** Runs Microsoft's TokenEconomizer with chats and runs. */
   tokenSaver: boolean;
-  /** The apps shown in the side bar, by id. */
-  pinnedApps: string[];
-  /** The person's own rules for the apps Claude builds. */
-  appInstructions: string;
+  /** How long a run nobody watches waits for a limit to lift, in all. 0 never. */
+  unattendedWaitMinutes: number;
+  /** Where a provider is, by its name, when it is not where it usually is. */
+  providerAddresses: Record<string, string>;
+  /** How much a model run by FlowAgent can read at once, in tokens. */
+  agentContextTokens: number;
+  /** Prices set by hand, by `provider:model`, in dollars for a million tokens. */
+  modelPrices: Record<string, { input: number; output: number }>;
+  /** The models looked up on each provider, by its name. */
+  providerModels: Record<string, string[]>;
 }
 
 /** The same as Rust's, for the moment before the file has been read. */
@@ -37,6 +48,7 @@ export const DEFAULTS: Settings = {
   spacing: "comfortable",
   reduceMotion: false,
   canvasGrid: true,
+  toolCards: true,
   developerMode: false,
   welcomeDone: false,
   notifyWhenDone: true,
@@ -44,11 +56,16 @@ export const DEFAULTS: Settings = {
   recentFolders: [],
   defaultModel: "sonnet",
   newFlowBudgetUsd: null,
+  dailyLimitUsd: null,
+  monthlyLimitUsd: null,
   claudePath: null,
   readingModel: null,
   tokenSaver: false,
-  pinnedApps: [],
-  appInstructions: "",
+  unattendedWaitMinutes: 180,
+  providerAddresses: {},
+  agentContextTokens: 32000,
+  modelPrices: {},
+  providerModels: {},
 };
 
 /** Works in `folder` from now on, or in none, and remembers the ones used. */

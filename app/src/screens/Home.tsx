@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Example, type Favorite, type RunRecord } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { ago, money } from "../flow/form";
@@ -18,6 +18,7 @@ import {
   Folder,
   FolderOpenDuo as FolderOpen,
   LayoutTemplateDuo as LayoutTemplate,
+  ShieldCheck,
   SparklesDuo as Sparkles,
   Star,
   StarDuo,
@@ -31,6 +32,8 @@ interface Props {
   /** Claude Code's state, and what the app says when it is not ready. */
   claude: ClaudeStatus | null;
   claudeProblem: ReactNode;
+  /** Whether a model other than Claude's is set up and works. */
+  otherModel?: boolean;
   /** The working folder, and whether it was chosen rather than made for them. */
   folder: string;
   folderChosen: boolean;
@@ -43,7 +46,9 @@ interface Props {
   onRemoveFavorite: (favorite: Favorite) => void;
   onOpenFile: () => void;
   onExample: (flow: Flow) => void;
-  onCreate: () => void;
+  /** With the words typed in the box on Home, planning starts at once. */
+  onCreate: (description?: string) => void;
+  onCheck: () => void;
   onStartEmpty: () => void;
   onRuns: () => void;
   onSettings: () => void;
@@ -86,6 +91,7 @@ export function Home(props: Props) {
   const [hidden, setHidden] = useStoredFlag("flowagent.setupHidden", false);
   // Coming back to Home animates in; the first time, the launch screen is still there.
   const [coming] = useState(() => !document.getElementById("splash"));
+  const [wish, setWish] = useState("");
 
   useEffect(() => {
     api.examples().then(setExamples, () => setExamples([]));
@@ -94,6 +100,7 @@ export function Home(props: Props) {
 
   const steps = setupSteps({
     claude: props.claude,
+    otherModel: props.otherModel,
     folderChosen: props.folderChosen,
     github: props.githubReady,
     ran: runs.length > 0,
@@ -114,6 +121,11 @@ export function Home(props: Props) {
     else if (id === "create") props.onCreate();
     else if (id === "open") props.onOpenFile();
     else document.getElementById("home-templates")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const ask = (event: FormEvent) => {
+    event.preventDefault();
+    if (wish.trim()) props.onCreate(wish.trim());
   };
 
   const claudeOk = props.claude?.state === "ready";
@@ -144,6 +156,14 @@ export function Home(props: Props) {
             {props.folder.split(/[\\/]/).filter(Boolean).pop() ?? "Folder"}
           </Chip>
           <Chip
+            state="off"
+            icon={<ShieldCheck size={15} />}
+            onPress={props.onCheck}
+            title="See what works and what needs you. It costs nothing."
+          >
+            Check my setup
+          </Chip>
+          <Chip
             state={props.githubReady ? "ok" : "off"}
             icon={<GithubMark size={14} />}
             onPress={props.githubReady ? undefined : props.onConnectGithub}
@@ -153,6 +173,23 @@ export function Home(props: Props) {
           </Chip>
         </div>
       </header>
+
+      <form className="home-ask" onSubmit={ask} aria-label="Describe a flow">
+        <label className="sr-only" htmlFor="home-wish">
+          What should it do?
+        </label>
+        <input
+          id="home-wish"
+          className="field"
+          value={wish}
+          onChange={(e) => setWish(e.target.value)}
+          placeholder="What should it do? For example: every morning, read my new emails and write me a short summary"
+          autoComplete="off"
+        />
+        <button type="submit" className="btn btn-primary" disabled={!wish.trim()}>
+          <Sparkles size={16} aria-hidden="true" /> Create
+        </button>
+      </form>
 
       {!claudeOk && props.claude && !showSetup && props.claudeProblem}
 

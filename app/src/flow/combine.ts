@@ -32,11 +32,7 @@ function askedAs(node: FlowNode, from: string, to: string): FlowNode {
 function usingServer(node: FlowNode, from: string, to: string): FlowNode {
   const swap = (names?: string[]) => names?.map((name) => (name === from ? to : name));
   if (node.type === "agent" && node.mcp)
-    return {
-      ...node,
-      mcp: swap(node.mcp),
-      ...(node.may_change && { may_change: swap(node.may_change) }),
-    };
+    return { ...node, mcp: swap(node.mcp) };
   if (node.type !== "debate") return node;
   return {
     ...node,

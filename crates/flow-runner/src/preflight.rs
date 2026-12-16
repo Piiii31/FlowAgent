@@ -11,6 +11,7 @@ use std::time::Duration;
 use flow_core::{validate, Flow, Graph, NodeKind, StepMode, ValidationError, EFFORTS};
 
 use crate::hooked::Hooked;
+use crate::limit::LimitGate;
 
 use crate::skills::{build_plugin, find_skill, skill_search_dirs, SkillError};
 
@@ -56,6 +57,55 @@ impl std::fmt::Debug for Approver {
     }
 }
 
+/// Where the tools a flow uses are installed, and the program that serves one to
+/// a step. A step never starts a tool itself: FlowAgent runs it, in the tool's
+/// own folder, when the step asks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolHost {
+    /// The program that answers for a tool: it is started with `tool-mcp`.
+    pub program: PathBuf,
+    /// The folder every tool's own folder is in.
+    pub dir: PathBuf,
+    /// Values for the variables each tool reads, by tool name.
+    pub env: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl ToolHost {
+    /// The folder a tool is installed in.
+    pub fn folder(&self, tool: &flow_core::ToolRef) -> PathBuf {
+        self.dir.join(tool.folder_name())
+    }
+
+    /// Whether the tool is installed and its setup is done.
+    pub fn has(&self, tool: &flow_core::ToolRef) -> bool {
+        self.folder(tool).join(flow_core::TOOL_READY).is_file()
+    }
+
+    /// The connector settings that serve this tool to a step.
+    pub fn server(&self, tool: &flow_core::ToolRef) -> serde_json::Value {
+        // The values are not in the line: they reach the server as its own
+        // environment, and these names say which of them the tool may read.
+        let mut args = vec![
+            serde_json::json!("tool-mcp"),
+            serde_json::json!("--dir"),
+            serde_json::json!(self.folder(tool)),
+            serde_json::json!("--run"),
+            serde_json::json!(tool.run),
+            serde_json::json!("--name"),
+            serde_json::json!(tool.name),
+        ];
+        for name in &tool.env {
+            args.push(serde_json::json!("--keep"));
+            args.push(serde_json::json!(name));
+        }
+        let mut server = serde_json::json!({ "command": self.program, "args": args });
+        if let Some(env) = self.env.get(&tool.name).filter(|env| !env.is_empty()) {
+            server["env"] = serde_json::json!(env);
+        }
+        server
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RunOptions {
     pub inputs: BTreeMap<String, String>,
@@ -66,16 +116,23 @@ pub struct RunOptions {
     /// Without one, a flow that has a checkpoint is refused.
     pub approve: Option<Approver>,
     /// Settings to use for an MCP server in place of the flow's own, by name:
-    /// the same settings with the person's saved keys filled in. An app of
-    /// FlowAgent's is only used when it has settings here.
+    /// the same settings with the person's saved keys filled in.
     pub connectors: BTreeMap<String, serde_json::Value>,
-    /// The settings for a step that may change an app's data, by name.
-    pub writers: BTreeMap<String, serde_json::Value>,
     /// The one plugin whose hooks steps may run. Ignored with `user_settings`.
     pub hooked: Option<Hooked>,
     /// Steps that finished in an earlier run, by id, offered in place of
     /// running them again.
     pub ready: BTreeMap<String, Ready>,
+    /// Asked what to do when a step runs into a limit. Without it the step fails.
+    pub on_limit: Option<LimitGate>,
+    /// Gives each step a conversation of its own that Claude keeps, so that a step
+    /// that was stopped half way can go on instead of starting again.
+    pub keep_sessions: bool,
+    /// Steps to go on with in the conversation an earlier run had with them,
+    /// by id. A conversation that no longer exists starts the step again.
+    pub resume: BTreeMap<String, String>,
+    /// Where tools are installed. Without it, a flow that uses tools is refused.
+    pub tools: Option<ToolHost>,
 }
 
 /// A step's result from an earlier run.
@@ -96,10 +153,12 @@ pub enum PreflightError {
     MissingInput(String),
     #[error("this flow has no input called `{0}`")]
     UnknownInput(String),
-    #[error("node `{node}` uses your app `{app}`, and this run is not allowed to. Open the flow in FlowAgent and allow it there.")]
-    App { node: String, app: String },
-    #[error("node `{node}` may change data in your app `{app}`, and this run is not allowed to. Open the flow in FlowAgent and allow it there.")]
-    AppChange { node: String, app: String },
+    #[error("node `{node}` uses `{server}`, which was one of your apps. Apps were removed in FlowAgent 0.2, so a step can no longer use it. Take it out of the step, or use a connector instead.")]
+    AppRemoved { node: String, server: String },
+    #[error("node `{0}` uses a tool, which this program cannot run. Open the flow in the FlowAgent app or command line")]
+    NoToolHost(String),
+    #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the FlowAgent app, or with `flowagent tools install <file>`")]
+    ToolMissing { node: String, tool: String },
     #[error("node `{0}` is a checkpoint or a plan step, so a person has to approve it (--auto-approve approves everything)")]
     NeedsApproval(String),
     #[error("node `{node}`: {error}")]
@@ -110,6 +169,14 @@ pub enum PreflightError {
         field: &'static str,
         value: String,
     },
+}
+
+/// What a connector looked like when it named one of the apps FlowAgent used to
+/// have: nothing but `{"app": "<id>"}`.
+pub fn is_removed_app(config: &serde_json::Value) -> bool {
+    config
+        .as_object()
+        .is_some_and(|only| only.len() == 1 && only.get("app").is_some_and(|id| id.is_string()))
 }
 
 fn list(errors: &[ValidationError]) -> String {
@@ -132,8 +199,10 @@ struct Needs {
     /// Node id and the skills it lists.
     skills: Vec<(String, Vec<String>)>,
     checkpoint: Option<String>,
-    /// Node id, the server it names, and whether it may change its data.
-    servers: Vec<(String, String, bool)>,
+    /// Node id and each server it names.
+    servers: Vec<(String, String)>,
+    /// Node id and each tool it names.
+    tools: Vec<(String, String)>,
 }
 
 /// Everything that does not depend on the inputs, so that `check` refuses
@@ -165,20 +234,29 @@ pub(crate) fn plan(flow: &Flow, opts: &RunOptions) -> Result<Plan, PreflightErro
     if let (Some(node), None) = (needs.checkpoint, &opts.approve) {
         return Err(PreflightError::NeedsApproval(node));
     }
-    for (node, server, changes) in needs.servers {
-        let declared = flow.meta.requires.mcp.iter();
-        let Some(app) = declared
-            .filter(|found| found.name == server)
-            .find_map(|found| found.app())
-        else {
-            continue;
-        };
-        let app = app.to_string();
-        if !opts.connectors.contains_key(&server) {
-            return Err(PreflightError::App { node, app });
+    for (node, server) in needs.servers {
+        let was_an_app = flow
+            .meta
+            .requires
+            .mcp
+            .iter()
+            .any(|found| found.name == server && is_removed_app(&found.config));
+        if was_an_app {
+            return Err(PreflightError::AppRemoved { node, server });
         }
-        if changes && !opts.writers.contains_key(&server) {
-            return Err(PreflightError::AppChange { node, app });
+    }
+    for (node, name) in needs.tools {
+        let Some(host) = &opts.tools else {
+            return Err(PreflightError::NoToolHost(node));
+        };
+        let installed = flow
+            .meta
+            .requires
+            .tools
+            .iter()
+            .any(|tool| tool.name == name && host.has(tool));
+        if !installed {
+            return Err(PreflightError::ToolMissing { node, tool: name });
         }
     }
     let inputs = resolve_inputs(flow, opts)?;
@@ -232,10 +310,10 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
                     needs.checkpoint.get_or_insert_with(|| node.id.clone());
                 }
                 for server in &a.mcp {
-                    let changes = a.may_change.contains(server);
-                    needs
-                        .servers
-                        .push((node.id.clone(), server.clone(), changes));
+                    needs.servers.push((node.id.clone(), server.clone()));
+                }
+                for tool in &a.tools {
+                    needs.tools.push((node.id.clone(), tool.clone()));
                 }
             }
             NodeKind::Split(s) => {
@@ -253,7 +331,7 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
                     effort(&participant.effort)?;
                     skills(&participant.skills);
                     for server in &participant.mcp {
-                        needs.servers.push((node.id.clone(), server.clone(), false));
+                        needs.servers.push((node.id.clone(), server.clone()));
                     }
                 }
             }

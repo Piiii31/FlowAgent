@@ -16,6 +16,21 @@ export interface SkillRef {
   ref: string;
 }
 
+/** A public program from GitHub, pinned to one commit. */
+export interface ToolRef {
+  name: string;
+  repo: string;
+  /** The whole commit, never a branch name. */
+  ref: string;
+  about?: string;
+  /** Lines run once, one program each, to set it up. */
+  setup?: string[];
+  /** The line that starts it, from its own folder. */
+  run: string;
+  /** Names of the variables it reads, such as a key. */
+  env?: string[];
+}
+
 export interface McpServer {
   name: string;
   config: unknown;
@@ -26,7 +41,7 @@ export interface Meta {
   name: string;
   description: string;
   inputs?: Record<string, InputSpec>;
-  requires: { skills: SkillRef[]; mcp: McpServer[] };
+  requires: { skills: SkillRef[]; mcp: McpServer[]; tools?: ToolRef[] };
   permissions?: string[];
   budget_usd?: number;
 }
@@ -58,9 +73,15 @@ export interface AgentNode {
   helpers?: boolean;
   skills?: string[];
   mcp?: string[];
-  /** The apps in `mcp` whose data this step may change. */
-  may_change?: string[];
+  /** Programs from GitHub the flow carries, by name. */
+  tools?: string[];
   budget_usd?: number;
+  /** The most turns Claude may take. */
+  max_turns?: number;
+  /** How long the step may run, in minutes. */
+  timeout_minutes?: number;
+  /** The most tool calls the step may make. */
+  max_tool_calls?: number;
 }
 
 export interface SplitNode {

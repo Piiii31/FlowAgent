@@ -73,7 +73,6 @@ fn new_schedule(text: String, workdir: &Path) -> NewSchedule {
         auto_approve: false,
         user_settings: false,
         claude: None,
-        app_program: None,
     }
 }
 
@@ -227,7 +226,7 @@ async fn a_scheduled_run_is_recorded() {
         )
         .unwrap();
 
-    let record = run_scheduled_with(data.path(), &added.id, Arc::new(Echo), None)
+    let record = run_scheduled_with(data.path(), &added.id, Arc::new(Echo))
         .await
         .unwrap();
     assert_eq!(record.status, RunStatus::Succeeded);
@@ -255,7 +254,7 @@ async fn a_scheduled_run_that_cannot_start_says_why() {
         .unwrap();
     fs::remove_dir_all(&skill).unwrap();
 
-    let record = run_scheduled_with(data.path(), &added.id, Arc::new(Echo), None)
+    let record = run_scheduled_with(data.path(), &added.id, Arc::new(Echo))
         .await
         .unwrap();
     assert_eq!(record.status, RunStatus::Failed);

@@ -3,18 +3,19 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Tabs } from "@base-ui/react/tabs";
-import { api, type Offer, type When } from "./api";
+import { api, type AccountView, type ProviderStatus, type When } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
-import { agreed, appOf, changeAllowed, toAllow, type Consents, type FlowApp } from "./flow/appUse";
 import { addConnector } from "./flow/connectors";
+import { flowUses } from "./flow/cards";
 import { connectorProblems, withConnector } from "./flow/connectorStatus";
+import { toolProblems } from "./flow/tools";
 import { serverSummary } from "./flow/developer";
 import { ago, fileName } from "./flow/form";
 import { looksLikeFlow } from "./flow/paste";
 import { problemStep } from "./flow/labels";
 import type { Fix } from "./flow/result";
-import { appDropNotice, dropNotice, dropped, droppedApp } from "./flow/dropped";
+import { dropNotice, dropped } from "./flow/dropped";
 import { shortcut } from "./flow/shortcuts";
 import { addPreset, missing, type Preset } from "./flow/presets";
 import { setGroup } from "./flow/permissions";
@@ -63,11 +64,15 @@ import { Home } from "./screens/Home";
 import { StartBox } from "./ui/StartBox";
 import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
+import { usesOfProviders, type ProviderUse } from "./flow/providerState";
 import { Developer } from "./ui/developer";
+import { OtherModelsLink, ProviderModels } from "./ui/providerModels";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
-import { AppAllowDialog } from "./ui/AppAllowDialog";
-import { PressDialog } from "./ui/PressDialog";
-import { SitesDialog } from "./ui/SitesDialog";
+import { ToolDialog } from "./ui/ToolDialog";
+import { SetupCheck } from "./ui/SetupCheck";
+import { otherModelReady, type CheckFix } from "./flow/health";
+import { trySmall } from "./flow/small";
+import { choiceFrom, railCompact, railToggled } from "./flow/rail";
 import { Dialog } from "./ui/Dialog";
 import { CheckpointDialog, PasteDialog } from "./ui/dialogs";
 import { Header } from "./ui/Header";
@@ -80,12 +85,9 @@ import type { RanFlow } from "./screens/History";
 import type { Resume, RunChoices } from "./ui/RunDialog";
 import type { SkillChoice } from "./ui/Extras";
 import { Waves } from "./ui/Waves";
-import { useAppButtons } from "./useAppButtons";
-import { useApps } from "./useApps";
-import { useBuild } from "./useBuild";
-import { builtText, pinnedApps, togglePin } from "./flow/apps";
 import { useClaude } from "./useClaude";
 import { useConnectors } from "./useConnectors";
+import { useTools } from "./useTools";
 import { useDocument } from "./useDocument";
 import { diffFlows } from "./flow/diff";
 import { sideAfter, type Side } from "./flow/dock";
@@ -93,8 +95,7 @@ import { PanelEdge } from "./ui/PanelEdge";
 import type { CanvasHand } from "./ui/agent/AgentPanel";
 import { useSideWidth } from "./useSideWidth";
 import { useNarrow } from "./useNarrow";
-import { notifyTheSystem, useDoneNotice } from "./useDoneNotice";
-import { showNotice } from "./ui/kit/notices";
+import { useDoneNotice } from "./useDoneNotice";
 import { TitleBar } from "./ui/TitleBar";
 import { useRecovery } from "./useRecovery";
 import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
@@ -110,8 +111,6 @@ import { favoriteFor } from "./flow/favorites";
 import {
   AgentPanel,
   AllowDialog,
-  Apps,
-  BuildDialog,
   Canvas,
   CanvasProvider,
   ConnectDialog,
@@ -121,9 +120,9 @@ import {
   Help,
   History,
   ImportDialog,
+  LimitDialog,
   NodeSettings,
   PublishDialog,
-  ReceiveDialog,
   RunDialog,
   RunPanel,
   Schedules,
@@ -132,7 +131,6 @@ import {
   Skills,
   Toolbar,
   warmUp,
-  Workspace,
 } from "./lazy";
 import { useLaunchScreen } from "./splash";
 import { withFolder } from "./flow/settings";
@@ -163,12 +161,14 @@ type Ask =
   | { kind: "run"; answers?: Record<string, string>; resume?: Resume }
   /** A step card whose step needs something the flow does not allow yet. */
   | { kind: "allow"; preset: Preset; spot?: Spot }
-  | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" }
+  | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
   /** `start` is what was already typed and picked on the empty canvas. */
   | { kind: "describe"; start?: { description: string; connectors: McpServer[] } }
   /** Starting a connector nobody has approved yet; adding one to a step; its keys. */
   | { kind: "connector-check" | "connector-keys"; name: string }
   | { kind: "connector-new"; step: string }
+  /** A program from GitHub: adding it, and the values it reads. */
+  | { kind: "tool"; name: string }
   | null;
 
 export function App() {
@@ -178,9 +178,36 @@ export function App() {
   const [loops, setLoops] = useState<Path>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<View>("home");
+  /** A section of Settings to open at, when a button elsewhere points at one. */
+  const [settingsAt, setSettingsAt] = useState<string | undefined>();
+  /** Where other models are set up: the model lists end with a way here. */
+  const openOtherModels = () => {
+    setSettingsAt("providers");
+    setView("settings");
+  };
+  /** Whether each provider of models can be used, looked at again whenever the page changes. */
+  const [providers, setProviders] = useState<Record<string, ProviderUse>>({});
+  const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
+  useEffect(() => {
+    api.providerStatus().then(
+      (found) => {
+        setProviders(usesOfProviders(found));
+        setProviderStatuses(found);
+      },
+      () => {},
+    );
+  }, [view]);
   const [shown, setShown] = useState<Shown>("canvas");
   /** Beside a flow the sidebar gives up its words sooner. */
-  const compact = useNarrow(view === "canvas" ? 1500 : 1180);
+  const narrow = useNarrow(view === "canvas" ? 1500 : 1180);
+  /** The menu at the side: it follows the window until the person folds or opens it. */
+  const [railChoice, setRailChoice] = useState(() => choiceFrom(localStorage.getItem("flowagent.rail")));
+  const compact = railCompact(railChoice, narrow);
+  const toggleRail = () => {
+    const next = railToggled(railChoice, narrow);
+    localStorage.setItem("flowagent.rail", next);
+    setRailChoice(next);
+  };
   /** Which part of the right-hand panel is open. */
   const [side, setSide] = useState<Side>("agent");
   /** The panel stays out with nothing chosen, until it is closed. A narrow window starts without it. */
@@ -193,23 +220,10 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   /** Whether the panel under the canvas is unfolded. A short window starts without it. */
   const [dock, setDock] = useState(() => window.innerHeight >= 700);
-  /** What is being dragged over the window, if anything is. */
-  const [dropping, setDropping] = useState<"flow" | "app" | null>(null);
-  /** An app from a file, waiting for a yes or a no. */
-  const [received, setReceived] = useState<{ offer: Offer; combining: boolean } | null>(null);
+  /** Whether something is being dragged over the window. */
+  const [dropping, setDropping] = useState(false);
   const [fallback, setFallback] = useState("");
   const [ask, setAsk] = useState<Ask>(null);
-  /** What you said yes to for your apps, in the flow that is open. */
-  const consents = useRef<Consents>({});
-  useEffect(() => {
-    consents.current = {};
-  }, [doc.serial]);
-  /** The flow needs a yes before it touches your apps. Over whatever asked for the run. */
-  const [consenting, setConsenting] = useState<{
-    apps: FlowApp[];
-    then: "run" | "schedule";
-    answer: (yes: boolean) => void;
-  } | null>(null);
   /** Where the next step is being chosen on the canvas. */
   const [picking, setPicking] = useState<(Spot & { at: Point }) | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
@@ -225,7 +239,7 @@ export function App() {
   /** A found skill being read before it is installed. */
   const [reviewing, setReviewing] = useState<Suggestion | null>(null);
   const [installs, setInstalls] = useState(0);
-  const { run, running, start: startRun, answer, stop, close: closeRun } = useRun(say);
+  const { run, running, start: startRun, answer, chooseLimit, stop, close: closeRun } = useRun(say);
   /** The steps as they were when the run started, whatever is edited since. */
   const [ran, setRan] = useState<Graph | null>(null);
 
@@ -248,70 +262,6 @@ export function App() {
     if (loaded) warmUp();
   }, [loaded]);
   const favorites = useFavorites(say);
-  const apps = useApps(say);
-  // What a button in an app asks for: one of your flows, after a yes.
-  const press = useAppButtons(() => void apps.refresh());
-  const openApp = (id: string) => void apps.open(id);
-  /** An app was finished while the person was elsewhere. */
-  const [newApp, setNewApp] = useState(false);
-  // What was made or removed since shows when the screen is opened.
-  useEffect(() => {
-    if (view !== "apps") return;
-    void apps.refresh();
-    setNewApp(false);
-  }, [view, apps.refresh]);
-  const tellSystem = (body: string) => {
-    if (settings.notifyWhenDone) void notifyTheSystem(body).catch(console.warn);
-  };
-  const build = useBuild(
-    (built, change) => {
-      void apps.refresh();
-      setNewApp(view !== "apps");
-      const title = change ? `${built.name} is changed` : `${built.name} is ready`;
-      showNotice({
-        kind: "done",
-        title,
-        text: builtText(built),
-        action: { label: "Open", run: () => openApp(built.id) },
-      });
-      tellSystem(`${title}.`);
-    },
-    (job) => {
-      const title = job.change ? `${job.name} was not changed` : "The app was not built";
-      showNotice({
-        kind: "failed",
-        title,
-        text: "The Apps screen says why.",
-        action: { label: "See why", run: () => setView("apps") },
-      });
-      tellSystem(`${title}.`);
-    },
-  );
-  /** Looks at an app someone sent. Nothing is added before the person says so. */
-  const receive = async (path: string) => {
-    try {
-      const offer = await api.appReceive(path);
-      setView("apps");
-      setReceived({ offer, combining: false });
-    } catch (e) {
-      say(e);
-    }
-  };
-  const addAppFile = async () => {
-    const path = await api.pickAppFile().catch((e) => void say(e));
-    if (path) await receive(path);
-  };
-  const turnDown = (offer: Offer) => {
-    setReceived(null);
-    void api.appReceiveDiscard(offer.token).catch(say);
-  };
-  const take = (offer: Offer, choice: "add" | "replace") => {
-    setReceived(null);
-    void api.appReceiveAccept(offer.token, choice).then(() => {
-      showToast({ kind: "info", text: `${offer.name} is ${choice === "add" ? "added" : "updated"}.` });
-      return apps.refresh();
-    }, say);
-  };
   const claude = useClaude(loaded ? settings.claudePath : undefined);
   const talk = useChat();
   useDoneNotice(run, flow.meta.name, settings.notifyWhenDone, () => {
@@ -399,10 +349,12 @@ export function App() {
   }, [inspector]);
 
   const connectors = useConnectors(flow.meta.requires.mcp, folder);
-  const plugged = useMemo(
-    () => connectorProblems(flow, connectors.states),
-    [flow, connectors.states],
-  );
+  const tools = useTools(flow);
+  const plugged = useMemo(() => {
+    const found = connectorProblems(flow, connectors.states);
+    // A program that is not installed stops a run, like a connector without its key.
+    return { ...found, blocking: [...found.blocking, ...toolProblems(flow, tools.states)] };
+  }, [flow, connectors.states, tools.states]);
   /** What stops a run, and what is said on top of that. */
   const blocking = useMemo(() => [...problems, ...plugged.blocking], [problems, plugged]);
   const toFix = useMemo(() => [...blocking, ...plugged.notes], [blocking, plugged]);
@@ -529,14 +481,7 @@ export function App() {
   // A file dropped on the window goes to the same review as one chosen.
   const latestDrop = useRef<(paths: string[]) => void>(() => {});
   latestDrop.current = (paths) => {
-    if (ask || received) return;
-    const app = droppedApp(paths);
-    if (app) {
-      const left = appDropNotice(app, paths);
-      if (left) showToast(left);
-      void receive(app);
-      return;
-    }
+    if (ask) return;
     const drop = dropped(paths);
     if (drop.path) void openPath(drop.path);
     const notice = dropNotice(drop);
@@ -545,9 +490,7 @@ export function App() {
   useEffect(() => {
     const listening = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (payload.type === "over") return;
-      setDropping(
-        payload.type === "enter" && payload.paths.length > 0 ? (droppedApp(payload.paths) ? "app" : "flow") : null,
-      );
+      setDropping(payload.type === "enter" && payload.paths.length > 0);
       if (payload.type === "drop") latestDrop.current(payload.paths);
     });
     return () => void listening.then((stop) => stop());
@@ -633,31 +576,9 @@ export function App() {
   const lastRun = useRef<{ folder: string; inputs: Record<string, string>; userSettings: boolean }>(
     null,
   );
-  /**
-   * Whether the flow may go on to use your apps. Asks when it has to, and tells
-   * FlowAgent, which refuses a flow it was not told about.
-   */
-  const appsAllowed = async (userSettings: boolean, then: "run" | "schedule") => {
-    if (!flow.meta.requires.mcp.some((server) => appOf(server.config) !== null)) return true;
-    const { quiet, ask } = toAllow(await api.flowApps(flow, userSettings), consents.current);
-    if (ask.length > 0) {
-      const yes = await new Promise<boolean>((answer) =>
-        setConsenting({ apps: ask, then, answer }),
-      );
-      setConsenting(null);
-      if (!yes) return false;
-      consents.current = agreed(consents.current, ask);
-    }
-    const apps = [...quiet, ...ask.map((used) => used.app)];
-    if (apps.length > 0) await api.appAllow(flow, apps);
-    return true;
-  };
+  const start = (choices: RunChoices, resume?: Resume) => begin(choices, resume);
 
-  const start = (choices: RunChoices, resume?: Resume) => {
-    appsAllowed(choices.userSettings, "run").then((yes) => yes && begin(choices, resume), say);
-  };
-
-  const begin = (choices: RunChoices, resume?: Resume) => {
+  const begin = ({ small, ...choices }: RunChoices, resume?: Resume) => {
     setAsk(null);
     // Someone who has run a flow needs no more welcoming.
     if (!settings.welcomeDone) updateSettings({ welcomeDone: true });
@@ -665,7 +586,8 @@ export function App() {
     setDock(true);
     const where = resume?.folder ?? folder;
     lastRun.current = { folder: where, inputs: choices.inputs, userSettings: choices.userSettings };
-    void startRun({ flow, folder: where, ...choices, source: doc.path, resume: resume?.run });
+    // A small try runs a copy: the flow on the canvas stays as it is.
+    void startRun({ flow: small ? trySmall(flow) : flow, folder: where, ...choices, source: doc.path, resume: resume?.run });
   };
 
   /** Puts the keyboard on a field once the screen showing it has been drawn. */
@@ -681,14 +603,19 @@ export function App() {
 
   const fixRun = (fix: Fix) => {
     if (fix === "token") return addToken();
+    if (fix === "program") {
+      // The first program of the flow that is not installed yet.
+      const found = tools.states ?? [];
+      const lacking = found.find((one) => !one.installed) ?? found[0];
+      return lacking ? setAsk({ kind: "tool", name: lacking.name }) : setView("settings");
+    }
+    if (fix === "provider") return openOtherModels();
     if (fix !== "limit") return setView("settings");
     openFlowSettings();
     focusField("Spending limit per run, in dollars");
   };
 
   const schedule = async (choices: RunChoices & { when: When }) => {
-    // Said no: the dialog stays, to be cancelled or tried again.
-    if (!(await appsAllowed(choices.userSettings, "schedule"))) return false;
     await api.scheduleAdd({ flow, folder, ...choices });
     setAsk(null);
     setView("schedules");
@@ -1081,13 +1008,34 @@ export function App() {
       servers: flow.meta.requires.mcp,
       states: connectors.states,
       onCheck: (name: string) => latestPlugs.current.checkConnector(name),
-      onKeys: (name: string) => setAsk({ kind: "connector-keys", name }),
+      // A model's provider is set up in Settings; a connector asks for its keys here.
+      onKeys: (name: string) =>
+        name.startsWith("provider:") ? openOtherModels() : setAsk({ kind: "connector-keys", name }),
+      onProvider: openOtherModels,
+      providers,
       onToggle: running
         ? undefined
         : (step: string, name: string, on: boolean) => latestPlugs.current.toggle(step, name, on),
       onNew: running ? undefined : (step: string) => setAsk({ kind: "connector-new", step }),
+      showCards: settings.toolCards,
+      programs: flow.meta.requires.tools,
+      programStates: tools.states,
+      onProgram: (name: string) => setAsk({ kind: "tool", name }),
+      fallbackModel: settings.defaultModel ?? "sonnet",
+      uses: flowUses(flow, connectors.states, providers),
     }),
-    [flow.meta.requires.mcp, connectors.states, running],
+    // The flow is read for its steps, its connectors and its programs only.
+    [
+      flow.graph,
+      flow.meta.requires.mcp,
+      flow.meta.requires.tools,
+      connectors.states,
+      tools.states,
+      providers,
+      running,
+      settings.toolCards,
+      settings.defaultModel,
+    ],
   );
 
   const asks = Object.keys(flow.meta.inputs ?? {}).length;
@@ -1106,6 +1054,18 @@ export function App() {
   );
 
   const waiting = run?.checkpoints[0];
+  /** The step at a limit that is asking what to do. */
+  const atLimit = run?.limits[0];
+  const [accounts, setAccounts] = useState<AccountView[]>([]);
+  const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
+  const limitNode = atLimit?.node;
+  useEffect(() => {
+    if (!limitNode) return;
+    api.accountsList().then(setAccounts, say);
+    setClock(Math.floor(Date.now() / 1000));
+    const tick = setInterval(() => setClock(Math.floor(Date.now() / 1000)), 15_000);
+    return () => clearInterval(tick);
+  }, [limitNode]);
   const runPanel = (
     <RunPanel
       run={run}
@@ -1119,6 +1079,7 @@ export function App() {
       onRunAgain={() => askToRun()}
       onResume={askToResume}
       onShare={copy}
+      onSchedule={() => setAsk({ kind: "schedule" })}
       onFix={fixRun}
       onOpenPast={(from) => void openRan(from)}
       onRunPast={(from, inputs, resume) => void openRan(from, inputs, resume)}
@@ -1223,19 +1184,19 @@ export function App() {
 
   return (
     <Developer.Provider value={settings.developerMode}>
+      <ProviderModels.Provider value={settings.providerModels}>
+      <OtherModelsLink.Provider value={openOtherModels}>
     <div className="shell">
     <TitleBar github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
     <div className="app">
       <Rail
         view={view}
         waiting={talk.waiting}
-        newApp={newApp}
         claude={claude.status}
         claudeChosen={settings.claudePath}
         compact={compact}
+        onToggle={toggleRail}
         onView={setView}
-        pinned={pinnedApps(apps.list ?? [], settings.pinnedApps)}
-        onApp={openApp}
       />
       <div className="main">
         <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
@@ -1243,6 +1204,7 @@ export function App() {
           <Home
             claude={claude.status}
             claudeProblem={claudeBanner}
+            otherModel={otherModelReady(providerStatuses)}
             folder={folder}
             folderChosen={settings.defaultFolder != null}
             onPickFolder={pickFolder}
@@ -1261,7 +1223,15 @@ export function App() {
             }
             onOpenFile={openFile}
             onExample={openExample}
-            onCreate={() => free() && setAsk({ kind: "describe" })}
+            onCreate={(description) =>
+              free() &&
+              setAsk(
+                description
+                  ? { kind: "describe", start: { description, connectors: [] } }
+                  : { kind: "describe" },
+              )
+            }
+            onCheck={() => setAsk({ kind: "check" })}
             onStartEmpty={() => {
               // An untouched blank flow is already there.
               if (empty && !doc.dirty && !doc.path) setView("canvas");
@@ -1269,15 +1239,6 @@ export function App() {
             }}
             onRuns={() => setView("history")}
             onSettings={() => setView("settings")}
-          />
-        ) : view === "work" ? (
-          <Workspace
-            folder={folder}
-            recent={settings.recentFolders}
-            defaultModel={settings.defaultModel ?? "sonnet"}
-            talk={talk}
-            onPickFolder={pickFolder}
-            onFolder={workIn}
           />
         ) : view === "canvas" ? (
           <main className="main">
@@ -1341,6 +1302,8 @@ export function App() {
               onRedo={doc.redo}
               grid={settings.canvasGrid}
               onGrid={(canvasGrid) => updateSettings({ canvasGrid })}
+              cards={settings.toolCards}
+              onCards={(toolCards) => updateSettings({ toolCards })}
               onArrange={() => {
                 doc.moved.clear();
                 doc.keepPlaces();
@@ -1566,9 +1529,6 @@ export function App() {
                   setLoops([...loops, shown_.id]);
                   setSelected(null);
                 }}
-                onMayChange={(app) => {
-                  consents.current = changeAllowed(consents.current, app, shown_.id);
-                }}
                 onWeb={(on) => {
                   const permissions = setGroup(flow.meta.permissions ?? [], "web", on);
                   change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
@@ -1593,58 +1553,6 @@ export function App() {
           </div>
         </div>
           </main>
-        ) : view === "apps" ? (
-          <Apps
-            apps={apps.list}
-            pinned={settings.pinnedApps}
-            job={build.job}
-            folder={folder}
-            defaultModel={settings.defaultModel}
-            onBuild={(request, name) => void build.start(request, name)}
-            onStop={build.stop}
-            onDismiss={build.dismiss}
-            onBack={(app) =>
-              void api.appGoBack(app.id).then((version) => {
-                showToast({ kind: "info", text: `${app.name} is back to version ${version}.` });
-                return apps.refresh();
-              }, say)
-            }
-            onOpen={(app) => openApp(app.id)}
-            onAddFile={() => void addAppFile()}
-            onShare={(app, includeData) =>
-              void api.appShare(app.id, includeData).then((path) => {
-                if (path) showToast({ kind: "info", text: `Saved to ${path}` });
-              }, say)
-            }
-            onPin={(app) => updateSettings({ pinnedApps: togglePin(settings.pinnedApps, app.id) })}
-            onAllowSites={apps.ask}
-            onBlockSites={apps.block}
-            running={
-              press.state?.stage === "running" ? { app: press.state.app, button: press.state.button } : null
-            }
-            onChooseFlow={(app, button) =>
-              void api
-                .pickFlowFile()
-                .then(async (file) => {
-                  if (!file) return;
-                  await api.appButtonChoose(app.id, button, file);
-                  await apps.refresh();
-                })
-                .catch(say)
-            }
-            onRemoveFlow={(app, button) =>
-              void api.appButtonChoose(app.id, button, null).then(apps.refresh, say)
-            }
-            onStopRun={press.desk.stop}
-            onDelete={(app) =>
-              void api.appDelete(app.id).then(() => {
-                if (settings.pinnedApps.includes(app.id))
-                  updateSettings({ pinnedApps: togglePin(settings.pinnedApps, app.id) });
-                showToast({ kind: "info", text: `${app.name} is deleted.` });
-                return apps.refresh();
-              }, say)
-            }
-          />
         ) : view === "skills" ? (
           <Skills
             folder={folder}
@@ -1676,16 +1584,18 @@ export function App() {
             onPickFolder={pickFolder}
             claude={claudeBanner}
             onChooseClaude={chooseClaude}
+            at={settingsAt}
+            onArrived={() => setSettingsAt(undefined)}
           />
         )}
         </Suspense>
       </div>
 
       <Suspense fallback={null}>
-      {dropping && !ask && !received && (
+      {dropping && !ask && (
         <div className="drop-cover" aria-hidden="true">
-          <span>{dropping === "app" ? "Drop to look at this app" : "Drop to open this flow"}</span>
-          {dropping === "flow" && view === "canvas" && !empty && !running && (
+          <span>Drop to open this flow</span>
+          {view === "canvas" && !empty && !running && (
             <small>You can add it to the flow you have open instead, on the next screen.</small>
           )}
         </div>
@@ -1732,54 +1642,6 @@ export function App() {
         />
       )}
 
-      {press.state && !press.state.hidden && press.state.stage !== "looking" && (
-        <PressDialog
-          state={press.state}
-          folder={folder}
-          onRun={() => press.desk.run(folder)}
-          onCancel={press.desk.cancel}
-          onStop={press.desk.stop}
-          onHide={press.desk.hide}
-          onClose={press.desk.close}
-          onPick={press.desk.pick}
-        />
-      )}
-      {apps.asking && (
-        <SitesDialog
-          app={apps.asking.app}
-          opening={apps.asking.opening}
-          onAllow={() => void apps.answer(true)}
-          onOffline={() => void apps.answer(false)}
-          onCancel={apps.cancel}
-        />
-      )}
-      {received && !received.combining && (
-        <ReceiveDialog
-          offer={received.offer}
-          busy={build.job !== null && !build.job.failed}
-          changing={build.job !== null && !build.job.failed && build.job.id === received.offer.yours?.id}
-          onTake={(choice) => take(received.offer, choice)}
-          onCombine={() => setReceived({ ...received, combining: true })}
-          onClose={() => turnDown(received.offer)}
-        />
-      )}
-      {received?.combining &&
-        apps.list
-          ?.filter((mine) => mine.id === received.offer.yours?.id)
-          .map((mine) => (
-            <BuildDialog
-              key={mine.id}
-              app={mine}
-              combine={received.offer.token}
-              folder={folder}
-              defaultModel={settings.defaultModel}
-              onCancel={() => setReceived({ ...received, combining: false })}
-              onBuild={(request) => {
-                setReceived(null);
-                void build.start(request, mine.name);
-              }}
-            />
-          ))}
       {ask?.kind === "import" && (
         <ImportDialog
           flow={ask.flow}
@@ -1795,14 +1657,11 @@ export function App() {
             ask.asStep
               ? () => {
                   addAsStep(ask.flow, ask.asStep!);
-                  // Someone else's steps have come in: your apps are asked about again.
-                  consents.current = {};
                   setAsk(null);
                 }
               : view === "canvas" && !empty && !running && !ask.answers
                 ? () => {
                     addToThis(ask.flow);
-                    consents.current = {};
                     setAsk(null);
                   }
                 : undefined
@@ -1931,6 +1790,7 @@ export function App() {
           folder={ask.resume?.folder ?? folder}
           resume={ask.resume}
           answers={ask.answers}
+          limits={{ dailyLimitUsd: settings.dailyLimitUsd, monthlyLimitUsd: settings.monthlyLimitUsd }}
           notes={plugged.notes}
           onRecheck={() => flow.meta.requires.mcp.forEach((server) => {
             const status = connectors.states[server.name]?.status;
@@ -1990,22 +1850,57 @@ export function App() {
           onClose={() => setAsk(null)}
         />
       )}
+      {ask?.kind === "check" && (
+        <SetupCheck
+          claude={claude.status}
+          folder={folder}
+          folderChosen={settings.defaultFolder != null}
+          github={githubReady}
+          connectors={flow.meta.requires.mcp.map((server) => ({
+            name: server.name,
+            state: connectors.states[server.name],
+          }))}
+          programs={tools.states ?? []}
+          onRecheck={() => {
+            claude.check();
+            flow.meta.requires.mcp.forEach((server) => connectors.ask(server));
+          }}
+          onFix={(fix: CheckFix) => {
+            if (fix.kind === "settings") setView("settings");
+            else if (fix.kind === "folder") pickFolder();
+            else if (fix.kind === "github") setAsk({ kind: "connect" });
+            else if (fix.kind === "connector" && fix.name) setAsk({ kind: "connector-keys", name: fix.name });
+            else if (fix.kind === "program" && fix.name) setAsk({ kind: "tool", name: fix.name });
+          }}
+          onClose={() => setAsk((now) => (now?.kind === "check" ? null : now))}
+        />
+      )}
+      {ask?.kind === "tool" && (
+        <ToolDialog
+          flow={flow}
+          folder={folder}
+          name={ask.name}
+          onClose={() => setAsk(null)}
+          onChanged={tools.refresh}
+        />
+      )}
       {ask?.kind === "schedule" && (
         <ScheduleDialog flow={flow} folder={folder} onCancel={() => setAsk(null)} onAdd={schedule} />
-      )}
-      {consenting && (
-        <AppAllowDialog
-          apps={consenting.apps}
-          then={consenting.then}
-          onCancel={() => consenting.answer(false)}
-          onAllow={() => consenting.answer(true)}
-        />
       )}
       {waiting && (
         <CheckpointDialog
           key={waiting.node}
           waiting={waiting}
           onAnswer={(text) => answer(waiting.node, text)}
+        />
+      )}
+      {atLimit && (
+        <LimitDialog
+          key={atLimit.node}
+          pause={atLimit}
+          accounts={accounts}
+          now={clock}
+          onChoose={(choice) => chooseLimit(atLimit.node, choice)}
         />
       )}
       {ask?.kind === "connect" && (
@@ -2022,6 +1917,8 @@ export function App() {
       </Suspense>
     </div>
     </div>
+      </OtherModelsLink.Provider>
+      </ProviderModels.Provider>
     </Developer.Provider>
   );
 }

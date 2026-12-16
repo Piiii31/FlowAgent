@@ -87,6 +87,7 @@ fn scheduled(run: &RunRecord) -> &'static str {
 fn status(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Running => "unfinished",
+        RunStatus::Paused => "paused at a limit",
         RunStatus::Succeeded => "succeeded",
         RunStatus::Failed => "failed",
         RunStatus::Cancelled => "cancelled",

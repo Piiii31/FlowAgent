@@ -3,6 +3,10 @@ name = "flow-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The FlowAgent flow file: its format, its checks and its graph."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }

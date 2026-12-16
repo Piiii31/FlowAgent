@@ -26,7 +26,7 @@ import { Menu } from "../ui/kit/Menu";
 import { MARKS } from "../ui/modes";
 import { STEP_ICONS, STEP_TONES } from "../ui/stepIcons";
 import { HelperCards, type HelpersData } from "./HelperCards";
-import { Plugs, type PlugsData } from "./Plugs";
+import { ToolCards, type CardsData } from "./ToolCards";
 import type { Point } from "./view";
 
 export type StationData = {
@@ -59,8 +59,8 @@ export type StationData = {
   onFindSkill?: () => void;
   /** Off while several steps are picked, which have a button of their own. */
   tools?: boolean;
-  /** Its connectors, shown under the card. Only steps that can use any. */
-  plugs?: PlugsData;
+  /** Its model and connectors, as cards under it. Left out while they are hidden. */
+  cards?: CardsData;
   /** Helpers it started, in the run that is shown. */
   helpers?: HelpersData;
 };
@@ -245,7 +245,7 @@ export function Station({ data, selected }: NodeProps<StationNode>) {
         </NodeToolbar>
       )}
     </div>
-    {data.plugs && <Plugs step={node.id} plugs={data.plugs} />}
+    {data.cards && <ToolCards step={node.id} cards={data.cards} />}
     {data.helpers && <HelperCards step={node.id} helpers={data.helpers} />}
     </>
   );

@@ -489,3 +489,100 @@ fn a_finished_step_is_remembered_for_running_again() {
     );
     assert_eq!(ready["k"].parts["w"], "part");
 }
+
+#[test]
+fn a_run_at_a_limit_is_paused_and_remembers_the_conversation() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Ideas")).unwrap();
+    let id = recorder.id().to_string();
+    recorder.event(&RunEvent::Started("a".into()));
+    recorder.event(&RunEvent::Session {
+        node: "a".into(),
+        id: "s-1".into(),
+    });
+    recorder.event(&RunEvent::Paused {
+        node: "a".into(),
+        resets_at: Some(1_900_000_000),
+        reason: "You've hit your limit".into(),
+        spend: None,
+    });
+    let record = history.load(&id).unwrap();
+    assert_eq!(record.status, RunStatus::Paused);
+    let node = &record.nodes[0];
+    assert_eq!(node.session, "s-1");
+    let limit = node.limit.as_ref().unwrap();
+    assert_eq!(limit.resets_at, Some(1_900_000_000));
+    assert!(limit.reason.contains("hit your limit"));
+
+    // A paused run is still going: it cannot be deleted or renamed.
+    assert!(history.delete(std::slice::from_ref(&id)).is_err());
+
+    recorder.event(&RunEvent::Resumed { node: "a".into() });
+    let record = history.load(&id).unwrap();
+    assert_eq!(record.status, RunStatus::Running);
+    assert!(record.nodes[0].limit.is_none());
+    assert_eq!(record.nodes[0].session, "s-1");
+}
+
+#[test]
+fn a_step_stopped_at_a_limit_can_be_gone_on_with_later() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Ideas")).unwrap();
+    let id = recorder.id().to_string();
+    for event in [
+        RunEvent::Started("a".into()),
+        RunEvent::Session {
+            node: "a".into(),
+            id: "s-a".into(),
+        },
+        finished("a", "one", 0.1),
+        RunEvent::Started("b".into()),
+        RunEvent::Session {
+            node: "b".into(),
+            id: "s-b".into(),
+        },
+        RunEvent::Paused {
+            node: "b".into(),
+            resets_at: None,
+            reason: "limit".into(),
+            spend: None,
+        },
+        RunEvent::Failed {
+            node: "b".into(),
+            error: "stopped by a limit: limit".into(),
+        },
+    ] {
+        recorder.event(&event);
+    }
+    let report = RunReport {
+        failed: vec![("b".into(), "stopped by a limit".into())],
+        ..Default::default()
+    };
+    recorder.finish(Some(&report));
+
+    let record = history.load(&id).unwrap();
+    assert_eq!(record.status, RunStatus::Failed);
+    // Only the step that was cut off has a conversation to go back to.
+    assert_eq!(
+        record.sessions(),
+        BTreeMap::from([("b".to_string(), "s-b".to_string())])
+    );
+}
+
+#[test]
+fn a_paused_run_that_is_dropped_is_marked_cancelled() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Ideas")).unwrap();
+    recorder.event(&RunEvent::Started("a".into()));
+    recorder.event(&RunEvent::Paused {
+        node: "a".into(),
+        resets_at: None,
+        reason: "limit".into(),
+        spend: None,
+    });
+    drop(recorder);
+    assert_eq!(history.list()[0].status, RunStatus::Cancelled);
+}

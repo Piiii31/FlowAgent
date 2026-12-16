@@ -5,21 +5,10 @@ import { Help } from "./Help";
 
 const drawn = () => renderToStaticMarkup(<Help onHints={() => {}} onGo={() => {}} />);
 
-test("the help says how to make, share and use apps, by the names on the buttons", () => {
+test("the help says nothing of apps, which were removed in 0.2", () => {
   const html = drawn();
-  for (const name of [
-    "Build an app",
-    "Instructions for apps",
-    "Include my data",
-    "Add from a file",
-    "May change data",
-    "Undo changes to",
-    "Choose flow",
-    "Allow internet",
-    "Pin to side bar",
-  ]) {
-    expect(html).toContain(name);
-  }
+  for (const gone of ["Build an app", "Instructions for apps", "Add from a file", "Pin to side bar"])
+    expect(html).not.toContain(gone);
 });
 
 test("the help is a page that starts with three steps and can be searched", () => {
@@ -40,9 +29,9 @@ test("with nothing typed the search hides nothing", () => {
 });
 
 test("the search keeps only the questions that hold every word typed", () => {
-  const found = findHelp("Send APP");
+  const found = findHelp("SOMEONE Sent");
   const asked = found.topics.flatMap((topic) => topic.items.map((item) => item.ask));
-  expect(asked).toContain("How do I send an app to someone?");
+  expect(asked).toContain("How do I open a flow someone sent me?");
   expect(asked).not.toContain("How do I add the next step?");
 });
 

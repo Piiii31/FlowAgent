@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::command::tool_problem;
 use crate::model::{Flow, Graph, Node, NodeKind, SplitMode};
 use crate::order::{layers, Cycle};
 use crate::template::{is_id, parts, reference, Part, Ref};
@@ -8,6 +9,8 @@ use crate::template::{is_id, parts, reference, Part, Ref};
 pub enum ValidationError {
     #[error("{0}: a budget must be a number above zero")]
     BadBudget(String),
+    #[error("node `{node}`: `{field}` must be a whole number above zero")]
+    BadLimit { node: String, field: &'static str },
     #[error("the flow has no nodes")]
     EmptyFlow,
     #[error("node `{0}` has no instructions")]
@@ -48,8 +51,10 @@ pub enum ValidationError {
     BadMcp(String),
     #[error("node `{node}` uses the MCP server `{server}`, which the flow does not declare")]
     UnknownMcp { node: String, server: String },
-    #[error("node `{node}` may change `{server}`, which is not an app it uses")]
-    BadChange { node: String, server: String },
+    #[error("tool `{name}`: {why}")]
+    BadTool { name: String, why: String },
+    #[error("node `{node}` uses the tool `{tool}`, which the flow does not declare")]
+    UnknownTool { node: String, tool: String },
 }
 
 const MAX_PARTICIPANTS: usize = 8;
@@ -68,6 +73,7 @@ pub fn validate(flow: &Flow) -> Result<(), Vec<ValidationError>> {
     }
     check.budget("the flow", flow.meta.budget_usd);
     check.mcp_servers();
+    check.tools();
     check.collect_ids(&flow.graph);
     check.graph(&flow.graph, &Seen::default());
 
@@ -104,26 +110,39 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn uses(&mut self, node: &str, servers: &[String]) {
-        let declared = &self.flow.meta.requires.mcp;
-        for server in servers {
-            if !declared.iter().any(|s| s.name == *server) {
-                self.errors.push(ValidationError::UnknownMcp {
-                    node: node.into(),
-                    server: server.clone(),
+    fn tools(&mut self) {
+        let mut names = HashSet::new();
+        for tool in &self.flow.meta.requires.tools {
+            let why = match (names.insert(&tool.name), tool_problem(tool)) {
+                (false, _) => Some("two tools have this name".to_string()),
+                (true, why) => why,
+            };
+            if let Some(why) = why {
+                self.errors.push(ValidationError::BadTool {
+                    name: tool.name.clone(),
+                    why,
                 });
             }
         }
     }
 
-    fn changes(&mut self, node: &str, uses: &[String], changes: &[String]) {
+    fn uses_tools(&mut self, node: &str, tools: &[String]) {
+        let declared = &self.flow.meta.requires.tools;
+        for tool in tools {
+            if !declared.iter().any(|t| t.name == *tool) {
+                self.errors.push(ValidationError::UnknownTool {
+                    node: node.into(),
+                    tool: tool.clone(),
+                });
+            }
+        }
+    }
+
+    fn uses(&mut self, node: &str, servers: &[String]) {
         let declared = &self.flow.meta.requires.mcp;
-        for server in changes {
-            let app = declared
-                .iter()
-                .any(|s| s.name == *server && s.app().is_some());
-            if !app || !uses.contains(server) {
-                self.errors.push(ValidationError::BadChange {
+        for server in servers {
+            if !declared.iter().any(|s| s.name == *server) {
+                self.errors.push(ValidationError::UnknownMcp {
                     node: node.into(),
                     server: server.clone(),
                 });
@@ -215,8 +234,20 @@ impl<'a> Check<'a> {
                     self.errors.push(ValidationError::EmptyPrompt(id.into()));
                 }
                 self.budget(&format!("node `{id}`"), a.budget_usd);
+                for (field, value) in [
+                    ("max_turns", a.max_turns),
+                    ("timeout_minutes", a.timeout_minutes),
+                    ("max_tool_calls", a.max_tool_calls),
+                ] {
+                    if value == Some(0) {
+                        self.errors.push(ValidationError::BadLimit {
+                            node: id.to_string(),
+                            field,
+                        });
+                    }
+                }
                 self.uses(id, &a.mcp);
-                self.changes(id, &a.mcp, &a.may_change);
+                self.uses_tools(id, &a.tools);
                 self.template(id, &a.prompt, seen);
             }
             NodeKind::Split(s) => self.optional(id, &s.prompt, seen),

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, type AppInfo, type ConnectorDraft, type KnownConnector, type Pasted } from "../api";
+import { useState } from "react";
+import { api, type ConnectorDraft, type Found, type KnownConnector, type Pasted } from "../api";
 import { nameFor, READY, testResult } from "../flow/connectors";
 import { serverSummary } from "../flow/developer";
 import type { McpServer } from "../flow/types";
@@ -7,6 +7,7 @@ import { keysChanged } from "../useConnectors";
 import { NameArt } from "./art";
 import { Dialog } from "./Dialog";
 import { Field } from "./fields";
+import { RegistrySearch } from "./RegistrySearch";
 
 /** The connector being looked at, before it is added. */
 interface Chosen {
@@ -18,12 +19,18 @@ interface Chosen {
   copied: string[];
   fromClaude: string | null;
   keyHint?: string;
+  /** Who published it, when it came from the registry. */
+  from?: { publisher: string; own: boolean };
 }
 
 const NAME = /^[A-Za-z0-9_-]+$/;
 
+/** A registry title as a name a flow can use. */
+export const nameOf = (title: string) =>
+  title.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "connector";
+
 /**
- * Adds a connector: one of your apps, a ready-made one, pasted text, or one
+ * Adds a connector: a ready-made one, pasted text, or one
  * that Claude Code already has. Keys go to the system keychain, not into the flow.
  * With `of`, it takes the keys of a connector the flow already has: how a flow
  * from someone else gets yours, and how an old key is replaced.
@@ -45,28 +52,6 @@ export function ConnectorDialog(props: {
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<"running" | { ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  /** The apps that have something to offer a step. */
-  const [apps, setApps] = useState<AppInfo[]>([]);
-
-  useEffect(() => {
-    if (props.of) return;
-    let live = true;
-    api.appsList().then(
-      (all) => live && setApps(all.filter((app) => app.hasData)),
-      (e) => live && setError(String(e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [props.of]);
-
-  /** An app is yours already: there is nothing to start and no key to give. */
-  const addApp = (app: AppInfo) => {
-    const config = { app: app.id };
-    props.onAdd?.(nameFor(props.servers, app.id, config), config);
-    props.onClose();
-  };
-
   const choose = (one: Partial<Chosen> & { name: string; config: unknown }) => {
     setChosen({
       keys: {},
@@ -78,6 +63,14 @@ export function ConnectorDialog(props: {
     setError(null);
     setTest(null);
   };
+
+  const chooseFound = (one: Found) =>
+    choose({
+      name: nameOf(one.title),
+      config: one.config,
+      keyHint: one.keyHelp ?? undefined,
+      from: { publisher: one.publisher, own: one.own },
+    });
 
   const choosePasted = (one: Pasted) =>
     choose({
@@ -194,6 +187,13 @@ export function ConnectorDialog(props: {
             {JSON.stringify({ name: chosen.name, config: chosen.config }, null, 2)}
           </pre>
         </details>
+        {chosen.from && (
+          <p className={chosen.from.own ? "hint mt-2" : "warn hint mt-2"}>
+            {chosen.from.own
+              ? `Published by ${chosen.from.publisher}.`
+              : `Published by ${chosen.from.publisher}, which may not be the company behind the tool. It can see everything a step sends to it.`}
+          </p>
+        )}
         <p className="warn hint mt-2">
           A connector is a program that runs on this computer, or a service that receives what your
           steps send. A step that uses it can use all of its tools. Add only ones you trust.
@@ -245,28 +245,7 @@ export function ConnectorDialog(props: {
 
   return (
     <Dialog title="Add a connector" onClose={props.onClose} actions={cancel}>
-      <p className="hint">Connectors let steps use other services and programs (MCP servers).</p>
-
-      {apps.length > 0 && (
-        <>
-          <span className="label">Your apps</span>
-          <ul className="matches" aria-label="Your apps">
-            {apps.map((app) => (
-              <li key={app.id}>
-                <button type="button" className="match" onClick={() => addApp(app)}>
-                  <NameArt name={app.id} plug config={{ app: app.id }} />
-                  <span className="min-w-0 flex-1">
-                    <strong>{app.name}</strong>
-                    <span className="hint block">
-                      A step can read its data. Each step only changes it if you say so.
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <p className="hint">Connectors let steps use other services and programs, such as Gmail or GitHub.</p>
 
       <span className="label">Ready made</span>
       <ul className="matches">
@@ -290,6 +269,8 @@ export function ConnectorDialog(props: {
           </li>
         ))}
       </ul>
+
+      <RegistrySearch onPick={chooseFound} />
 
       <Field label="Or paste one">
         <textarea

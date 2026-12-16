@@ -1,7 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { api } from "../api";
 import { addConnector } from "../flow/connectors";
-import { appOf } from "../flow/appUse";
 import { serverSummary, terminalCommand } from "../flow/developer";
 import { dropMcpServer } from "../flow/graph";
 import { groupState, groupTools, otherTools, setGroup, SWITCHES } from "../flow/permissions";
@@ -149,7 +148,7 @@ function FlowText({ flow, folder }: { flow: Flow; folder: string }) {
   );
 }
 
-function TerminalCommand(props: { command: string | null; usesApp: boolean }) {
+function TerminalCommand(props: { command: string | null }) {
   return (
     <div className="mt-3">
       <span className="label">Run it from a terminal</span>
@@ -165,11 +164,7 @@ function TerminalCommand(props: { command: string | null; usesApp: boolean }) {
           </button>
         </>
       ) : (
-        <p className="hint">
-          {props.usesApp
-            ? "This flow uses one of your apps, so it runs only in FlowAgent."
-            : "Save the flow first to get its command."}
-        </p>
+        <p className="hint">Save the flow first to get its command.</p>
       )}
     </div>
   );
@@ -317,7 +312,7 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
 
       <span className="label">Connectors</span>
       {servers.length === 0 ? (
-        <p className="hint">Connectors let steps use other services and programs (MCP servers).</p>
+        <p className="hint">Connectors let steps use other services and programs, such as Gmail or GitHub.</p>
       ) : (
         <>
           <p className="warn hint mb-2">
@@ -441,10 +436,7 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
         {developer && (
           <>
             <FlowText flow={flow} folder={folder} />
-            <TerminalCommand
-              command={terminalCommand(path, folder, flow)}
-              usesApp={flow.meta.requires.mcp.some((server) => appOf(server.config) !== null)}
-            />
+            <TerminalCommand command={terminalCommand(path, folder, flow)} />
           </>
         )}
       </details>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { appOf } from "../flow/appUse";
+import { isRemovedApp } from "../flow/removedApp";
 import type { McpServer } from "../flow/types";
 import { NameArt } from "./art";
 import { Box, Plug, Plus, Search, X } from "./icons";
@@ -187,7 +187,7 @@ export function Extras(props: {
               <span className="min-w-0 flex-1">
                 <strong>{name}</strong>
                 <span className="hint block">
-                  {appOf(props.servers.find((s) => s.name === name)?.config) ? "Your app" : "Connector"}
+                  {isRemovedApp(props.servers.find((s) => s.name === name)?.config) ? "App removed" : "Connector"}
                 </span>
               </span>
               <IconButton

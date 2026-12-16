@@ -3,13 +3,17 @@ name = "flow-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "What the FlowAgent apps share: runs and history, schedules, drafting, connectors, settings and programs from GitHub."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
+flow-agent = { path = "../flow-agent" }
 flow-core = { path = "../flow-core" }
 flow-runner = { path = "../flow-runner" }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 keyring = "4"
-rusqlite = { version = "0.44.0", features = ["backup", "bundled", "hooks", "limits"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10.0"
@@ -19,10 +23,10 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "process", "rt", "sync", "time"] }
 ureq = "3.6.0"
-url = "2"
 uuid = { version = "1.29", features = ["v4"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+flate2 = "1.1.11"
 skill-hub = { path = "../skill-hub" }
+tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }

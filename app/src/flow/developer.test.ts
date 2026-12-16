@@ -23,9 +23,9 @@ describe("serverSummary", () => {
     expect(serverSummary(config).env).toEqual(["API_KEY", "GITHUB_TOKEN"]);
   });
 
-  test("one of your apps is said to be one", () => {
+  test("one of the removed apps is said to be one", () => {
     expect(serverSummary({ app: "crm" })).toEqual({
-      does: "One of your apps, answered by FlowAgent on this computer",
+      does: "One of the apps that FlowAgent used to have. Apps were removed in 0.2.",
       env: [],
     });
   });
@@ -40,7 +40,7 @@ describe("serverSummary", () => {
 describe("terminalCommand", () => {
   const flow = emptyFlow(1);
 
-  test("gives no line for a flow that uses an app, which a terminal cannot answer for", () => {
+  test("gives no line for a flow that names a removed app, which would not run", () => {
     const uses = {
       ...flow,
       meta: {

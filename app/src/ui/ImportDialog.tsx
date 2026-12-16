@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type AppInfo, type Description } from "../api";
+import { api, type Description, type ToolState } from "../api";
 import { money } from "../flow/form";
 import { allNodes } from "../flow/graph";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
@@ -7,7 +7,7 @@ import { risks } from "../flow/risks";
 import type { Flow, SkillRef } from "../flow/types";
 import { Dialog } from "./Dialog";
 import { SkillReview } from "./SkillReview";
-import { YourApps } from "./YourApps";
+import { ToolPanel } from "./ToolPanel";
 
 function Section(props: { title: string; children: ReactNode }) {
   return (
@@ -41,19 +41,18 @@ export function ImportDialog(props: {
   const [error, setError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<SkillRef | null>(null);
   const [installs, setInstalls] = useState(0);
-  const [mine, setMine] = useState<AppInfo[] | null>(null);
-
+  const [toolStates, setToolStates] = useState<ToolState[] | undefined>(undefined);
   useEffect(() => {
     let live = true;
-    api.appsList().then(
-      (all) => live && setMine(all),
-      (e) => live && setError(String(e)),
-    );
+    if ((props.flow.meta.requires.tools ?? []).length > 0)
+      api.flowTools(props.flow).then(
+        (states) => live && setToolStates(states),
+        () => {},
+      );
     return () => {
       live = false;
     };
-  }, []);
-
+  }, [props.flow, installs]);
   useEffect(() => {
     let live = true;
     api.describeFlow(props.flow, props.folder).then(
@@ -186,6 +185,25 @@ export function ImportDialog(props: {
             </Section>
           )}
 
+          {found.tools.length > 0 && (
+            <Section title="Programs from GitHub">
+              <p className="warn">
+                These are programs written by other people. Adding one downloads it and runs its setup on your
+                computer, and a step may then run it with your files and your keys. Add one only if you trust
+                where this flow came from. Nothing is downloaded until you press the button.
+              </p>
+              {found.tools.map((info) => (
+                <ToolPanel
+                  key={info.name}
+                  flow={props.flow}
+                  info={info}
+                  state={toolStates?.find((s) => s.name === info.name)}
+                  onChanged={() => setInstalls((n) => n + 1)}
+                />
+              ))}
+            </Section>
+          )}
+
           <Section title="What it is allowed to do">
             {found.permissions.length === 0 ? (
               <p className="hint">{permissionSentence([], risks(found).length > 0)}</p>
@@ -211,7 +229,7 @@ export function ImportDialog(props: {
           </Section>
 
           {found.mcp.length > 0 && (
-            <Section title="MCP servers">
+            <Section title="Connectors">
               <p className="warn">
                 These are programs that run on your computer, or services that receive what the
                 steps send. Open this only if you trust where it came from.
@@ -229,12 +247,6 @@ export function ImportDialog(props: {
                   <code className="mono">{found.env_vars.join(", ")}</code>
                 </p>
               )}
-            </Section>
-          )}
-
-          {found.apps.length > 0 && (
-            <Section title="Your apps">
-              <YourApps used={found.apps} mine={mine} />
             </Section>
           )}
 

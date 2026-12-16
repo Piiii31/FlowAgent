@@ -109,6 +109,12 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
                 approve: auto_approve.then(Approver::auto),
                 ..Default::default()
             };
+            let options = flow_app::tools::with_tools(
+                &flow_app::Keychain,
+                &flow_app::data_dir(),
+                &flow,
+                options,
+            );
             if let Err(e) = preflight(&flow, &options) {
                 return refuse(&flow, &file, e);
             }
@@ -136,8 +142,6 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
                 auto_approve,
                 user_settings,
                 claude,
-                // The command line cannot answer for an app.
-                app_program: None,
             };
             match Schedules::new(&data_dir()).add(new, &program, &SystemScheduler) {
                 Ok(added) => {
@@ -178,11 +182,13 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
         }
         ScheduleCommand::Run { id, data } => {
             let data = data.unwrap_or_else(data_dir);
-            match run_scheduled(&data, &id, false, None).await {
+            match run_scheduled(&data, &id, false).await {
                 Ok(record) => match record.status {
                     RunStatus::Succeeded => ExitCode::SUCCESS,
                     RunStatus::Cancelled => ExitCode::from(CANCELLED),
-                    RunStatus::Failed | RunStatus::Running => ExitCode::from(FAILED),
+                    RunStatus::Failed | RunStatus::Running | RunStatus::Paused => {
+                        ExitCode::from(FAILED)
+                    }
                 },
                 Err(e) => fail(USAGE, e),
             }

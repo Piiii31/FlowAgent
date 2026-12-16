@@ -92,3 +92,23 @@ describe("moreSummary of what moved under Advanced options", () => {
     expect(moreSummary({ ...step, mode: "plan" })).toEqual([]);
   });
 });
+
+describe("moreSummary of a step's guards", () => {
+  const step: FlowNode = { id: "a", type: "agent", prompt: "" };
+
+  test("says what the step may not go past", () => {
+    expect(moreSummary({ ...step, max_turns: 12, timeout_minutes: 10, max_tool_calls: 40 })).toEqual([
+      "up to 12 turns",
+      "stops after 10 minutes",
+      "up to 40 tool calls",
+    ]);
+  });
+
+  test("uses the singular for one", () => {
+    expect(moreSummary({ ...step, max_turns: 1, timeout_minutes: 1, max_tool_calls: 1 })).toEqual([
+      "up to 1 turn",
+      "stops after 1 minute",
+      "up to 1 tool call",
+    ]);
+  });
+});

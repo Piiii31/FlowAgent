@@ -195,3 +195,36 @@ async fn a_server_can_be_tried_without_asking_claude_anything() {
         assert_eq!(found, status);
     }
 }
+
+#[tokio::test]
+async fn a_limit_arrives_as_a_report_and_an_error_result() {
+    let (tx, mut rx) = unbounded_channel();
+    let r = fake().run(req("limit"), tx).await.unwrap();
+    assert!(r.is_error);
+    let Some(ClaudeEvent::RateLimit(report)) = rx.recv().await else {
+        panic!("no report")
+    };
+    assert!(report.rejected);
+    let limit = of_result(&r, Some(report)).unwrap();
+    assert_eq!(limit.resets_at, Some(1_900_000_000));
+    assert!(limit.reason.contains("hit your limit"));
+}
+
+#[tokio::test]
+async fn a_request_names_the_account_it_runs_as() {
+    let (tx, _rx) = unbounded_channel();
+    let other = std::env::temp_dir().join("second-account");
+    let asked = ClaudeRequest {
+        config_dir: Some(other.clone()),
+        ..req("account")
+    };
+    let r = fake().run(asked, tx).await.unwrap();
+    assert_eq!(r.text, other.to_string_lossy());
+    // Without one, the person's own account is used.
+    let (tx, _rx) = unbounded_channel();
+    let own = fake().run(req("account"), tx).await.unwrap().text;
+    assert_eq!(
+        own,
+        std::env::var("CLAUDE_CONFIG_DIR").unwrap_or("unset".into())
+    );
+}

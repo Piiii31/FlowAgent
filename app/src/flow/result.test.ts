@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { endNotice, explain, finalSteps, progress, resumeFrom, runNotice } from "./result";
-import { apply, started } from "./runState";
+import { continueStep, endNotice, explain, finalSteps, limitNotice, progress, resumeFrom, runNotice } from "./result";
+import { apply, started, type RunState } from "./runState";
 import type { Graph } from "./types";
 
 const graph = (ids: string[], edges: string[]): Graph => ({
@@ -29,6 +29,12 @@ describe("explain", () => {
     ["claude ended without a result (exit code 1): ", "retry"],
     ["API Error: 529 overloaded_error", "retry"],
     ["GitHub's limit for requests is used up; add a GitHub token (GITHUB_TOKEN, or Settings in the app), or wait 40s and try again", "token"],
+    ["There is no API key for openai. Add one in Settings, under Other models.", "provider"],
+    ["could not reach the server: connection refused", "provider"],
+    ["openai refused the key. Check it in Settings, under Other models.", "provider"],
+    ["Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then run gemini once to sign in.", "provider"],
+    ["Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in.", "provider"],
+    ["node `find` uses the tool `scraper`, which is not installed here yet. Add it in the FlowAgent app, or with `flowagent tools install <file>`", "program"],
   ])("%s", (message, fix) => {
     const found = explain(message);
     expect(found.fix).toBe(fix);
@@ -78,6 +84,65 @@ describe("endNotice", () => {
     expect(endNotice("succeeded", over, "Hello")).toBeNull();
     expect(endNotice(undefined, started(), "Hello")).toBeNull();
     expect(endNotice("running", null, "Hello")).toBeNull();
+  });
+});
+
+describe("continueStep", () => {
+  const steps = ["a", "b"].map((id) => ({ id, type: "agent" as const, prompt: "" }));
+  const cutOff = {
+    ...started(),
+    status: "failed" as const,
+    nodes: { b: { status: "failed" as const, limited: true } },
+  } as unknown as RunState;
+
+  test("is the step a limit cut off, even when nothing before it finished", () => {
+    expect(continueStep(cutOff, steps)).toEqual({ step: "b", limit: true });
+  });
+
+  test("is the usual step after finished ones when no limit was involved", () => {
+    const plain = {
+      ...started(),
+      status: "failed" as const,
+      nodes: { a: { status: "done" }, b: { status: "failed" } },
+    } as unknown as RunState;
+    expect(continueStep(plain, steps)).toEqual({ step: "b", limit: false });
+  });
+
+  test("is nothing while the run is going or after it finished", () => {
+    expect(continueStep({ ...cutOff, status: "running" }, steps)).toBeNull();
+    expect(continueStep({ ...cutOff, status: "succeeded" }, steps)).toBeNull();
+  });
+});
+
+describe("limitNotice", () => {
+  const stuck = {
+    ...started(),
+    limits: [
+      { node: "write", resetsAt: null, reason: "hit your limit", model: null, until: null, spend: null },
+    ],
+  };
+
+  test("says that a step is waiting for a choice, when it first is", () => {
+    const said = limitNotice(0, stuck, "Weekly update");
+    expect(said?.title).toBe("Weekly update reached a limit");
+    expect(said?.text).toContain("nothing is lost");
+  });
+
+  test("says that it is the money, when it is the money", () => {
+    const money = {
+      ...stuck,
+      limits: [{ ...stuck.limits[0], spend: { spent: 0.5, cap: 0.5 } }],
+    };
+    const said = limitNotice(0, money, "Weekly update");
+    expect(said?.title).toBe("Weekly update reached its spending limit");
+    expect(said?.text).toContain("nothing is lost");
+    expect(said?.text).toContain("allow more");
+  });
+
+  test("says nothing for a limit it already told about, or when none is waiting", () => {
+    expect(limitNotice(1, stuck, "Weekly update")).toBeNull();
+    expect(limitNotice(0, started(), "Weekly update")).toBeNull();
+    expect(limitNotice(0, null, "Weekly update")).toBeNull();
   });
 });
 

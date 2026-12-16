@@ -157,6 +157,32 @@ describe("layout", () => {
     expect(inside).toBe(helped);
   });
 
+  it("leaves room under a step for the cards of its connectors", () => {
+    const apart = (nodes: FlowNode[]) => {
+      const at = layout({ nodes, edges: [] });
+      return at[nodes[1].id].y - at[nodes[0].id].y;
+    };
+    const withTools = (...mcp: string[]) => ({ ...agent("a"), mcp }) as FlowNode;
+    const plain = apart([agent("a"), agent("b")]);
+    const one = apart([withTools("x"), agent("b")]);
+    const three = apart([withTools("x", "y", "z"), agent("b")]);
+    const debate = {
+      id: "a",
+      type: "debate",
+      max_rounds: 2,
+      stop: "rounds",
+      participants: [{ mcp: ["x", "y"] }, { mcp: ["y", "z"] }],
+    } as FlowNode;
+    // The model's own card fits in the room every step has.
+    expect(apart([agent("a"), agent("b")])).toBe(plain);
+    expect(one).toBeGreaterThan(plain);
+    expect(three).toBeGreaterThan(one);
+    // A debate holds each connector once, however many speakers have it.
+    expect(apart([debate, agent("b")])).toBe(three);
+    // Helpers need room of their own, on top.
+    expect(apart([{ ...withTools("x"), helpers: true } as FlowNode, agent("b")])).toBeGreaterThan(one);
+  });
+
   it("copes with a cycle that is still being typed", () => {
     const at = layout({ nodes: [agent("a"), agent("b")], edges: ["a -> b", "b -> a"] });
     expect(Object.keys(at)).toEqual(["a", "b"]);

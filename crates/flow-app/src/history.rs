@@ -32,6 +32,8 @@ fn clean(text: Option<String>, longest: usize) -> Option<String> {
 pub enum RunStatus {
     /// Still going, or the program was ended before it could say how it went.
     Running,
+    /// A step is at its limit and the run waits to be told what to do.
+    Paused,
     Succeeded,
     Failed,
     Cancelled,
@@ -89,6 +91,18 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
+    /// The conversations of the steps a limit cut off, by step id, so that a later
+    /// run can go on in them instead of starting those steps again.
+    pub fn sessions(&self) -> BTreeMap<String, String> {
+        self.nodes
+            .iter()
+            .filter(|node| {
+                node.status != NodeStatus::Done && node.limit.is_some() && !node.session.is_empty()
+            })
+            .map(|node| (node.id.clone(), node.session.clone()))
+            .collect()
+    }
+
     /// The finished steps a later run can keep, by id.
     pub fn ready(&self) -> BTreeMap<String, Ready> {
         self.nodes
@@ -133,6 +147,20 @@ pub struct NodeRecord {
     /// What each branch of a dividing split was told.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, String>,
+    /// The conversation Claude keeps for this step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// Set while the step is at a limit, and for good if it was given up there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitNote>,
+}
+
+/// A step stopped because an account's allowance ran out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LimitNote {
+    /// Seconds since 1970, when anything said when it lifts.
+    pub resets_at: Option<u64>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,7 +305,7 @@ impl History {
 
     /// Whether the run is under way, as far as anyone can tell.
     fn going(record: &RunRecord) -> bool {
-        record.status == RunStatus::Running
+        matches!(record.status, RunStatus::Running | RunStatus::Paused)
             && since_1970().as_secs() < record.started + STALE_AFTER_SECS
     }
 
@@ -350,6 +378,7 @@ impl Recorder {
                 node.given.clear();
                 node.kept = false;
                 node.fingerprint.clear();
+                node.limit = None;
             }
             RunEvent::Kept(id) => {
                 let node = self.node(id);
@@ -383,12 +412,14 @@ impl Recorder {
                 node.input_tokens += input_tokens;
                 node.output_tokens += output_tokens;
                 node.output = output.clone();
+                node.limit = None;
                 self.keep();
             }
             RunEvent::Failed { node, error } => {
                 let node = self.node(node);
                 node.status = NodeStatus::Failed;
                 node.error = Some(error.clone());
+                self.refresh_status();
                 self.keep();
             }
             RunEvent::Skipped(id) => {
@@ -404,8 +435,48 @@ impl Recorder {
                     given.clone_from(text);
                 }
             }
-            RunEvent::Text { .. } | RunEvent::Progress { .. } | RunEvent::Doing { .. } => {}
+            RunEvent::Session { node, id } => {
+                self.node(node).session.clone_from(id);
+                self.keep();
+            }
+            RunEvent::Paused {
+                node,
+                resets_at,
+                reason,
+                ..
+            } => {
+                self.node(node).limit = Some(LimitNote {
+                    resets_at: *resets_at,
+                    reason: reason.clone(),
+                });
+                self.refresh_status();
+                self.keep();
+            }
+            RunEvent::Resumed { node } => {
+                self.node(node).limit = None;
+                self.refresh_status();
+                self.keep();
+            }
+            RunEvent::Text { .. }
+            | RunEvent::Progress { .. }
+            | RunEvent::Doing { .. }
+            | RunEvent::Spent { .. } => {}
             RunEvent::Helper { node, id, news } => self.helper(node, id, news),
+        }
+    }
+
+    /// Paused while any step waits at a limit, running otherwise.
+    fn refresh_status(&mut self) {
+        if matches!(self.record.status, RunStatus::Running | RunStatus::Paused) {
+            let waiting = self
+                .record
+                .nodes
+                .iter()
+                .any(|node| node.limit.is_some() && matches!(node.status, NodeStatus::Running));
+            self.record.status = match waiting {
+                true => RunStatus::Paused,
+                false => RunStatus::Running,
+            };
         }
     }
 
@@ -479,6 +550,8 @@ impl Recorder {
                     kept: false,
                     fingerprint: String::new(),
                     parts: BTreeMap::new(),
+                    session: String::new(),
+                    limit: None,
                 });
                 self.record.nodes.len() - 1
             }
@@ -503,7 +576,7 @@ impl Recorder {
 /// A run that is dropped before it ends, as when someone presses stop.
 impl Drop for Recorder {
     fn drop(&mut self) {
-        if self.record.status == RunStatus::Running {
+        if matches!(self.record.status, RunStatus::Running | RunStatus::Paused) {
             self.record.finished = Some(since_1970().as_secs());
             self.record.status = RunStatus::Cancelled;
             self.keep();

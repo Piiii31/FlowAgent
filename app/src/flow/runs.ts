@@ -1,8 +1,25 @@
 // Finding, choosing and naming the past runs shown on the Runs page.
 
 import type { RunRecord } from "../api";
+import { resumeFrom } from "./result";
 
 export type Which = "all" | "succeeded" | "failed" | "cancelled" | "scheduled";
+
+/**
+ * The step a run can be continued at, or nothing. A step cut off by a limit comes first,
+ * because it kept its conversation: it carries on in it, even when no step before it
+ * finished. Otherwise a failed or stopped run goes on after the steps it can keep.
+ */
+export function continueAt(run: RunRecord): { step: string; limit: boolean } | null {
+  if (run.status === "succeeded" || run.status === "running") return null;
+  const cut = run.nodes.find((node) => node.status !== "done" && node.limit);
+  if (cut) return { step: cut.id, limit: true };
+  if (run.status !== "failed" && run.status !== "cancelled") return null;
+  const step = resumeFrom(
+    run.nodes.map(({ id, status, fingerprint }) => ({ id, status, keepable: !!fingerprint })),
+  );
+  return step ? { step, limit: false } : null;
+}
 
 /** What a run is called: the name the person gave it, else the flow's. */
 export const runLabel = (run: RunRecord) => run.title?.trim() || run.flow;

@@ -12,7 +12,7 @@ export type Status =
   | "failed"
   | "unchecked"
   | "unknown"
-  | "missing-app";
+  | "app-removed";
 
 export interface ConnectorState {
   status: Status;
@@ -29,7 +29,7 @@ export const SAYS: Record<Status, { word: string; tone: "ok" | "bad" | "quiet" }
   failed: { word: "Does not start", tone: "bad" },
   unchecked: { word: "Not checked", tone: "quiet" },
   unknown: { word: "Could not be checked", tone: "quiet" },
-  "missing-app": { word: "App not found", tone: "bad" },
+  "app-removed": { word: "App removed", tone: "bad" },
 };
 
 const HEARD: Record<string, Status> = {
@@ -40,7 +40,7 @@ const HEARD: Record<string, Status> = {
   // It was asked and had not answered by the time Claude Code started.
   pending: "failed",
   unchecked: "unchecked",
-  "missing-app": "missing-app",
+  "app-removed": "app-removed",
 };
 
 export function fromReport(report: { status: string; missing: string[] }): ConnectorState {
@@ -61,10 +61,7 @@ const toggled = (names: string[], name: string, on: boolean) =>
  *  speakers all get it, or all lose it. */
 export function withConnector(node: FlowNode, name: string, on: boolean): Record<string, unknown> {
   if (node.type === "agent") {
-    const mcp = toggled(node.mcp ?? [], name, on);
-    // A step that no longer uses an app cannot change it either.
-    const may = node.may_change?.filter((app) => mcp.includes(app));
-    return { mcp, may_change: may?.length ? may : undefined };
+    return { mcp: toggled(node.mcp ?? [], name, on) };
   }
   if (node.type !== "debate") return {};
   return {
@@ -93,8 +90,8 @@ export function connectorProblems(flow: Flow, states: Record<string, ConnectorSt
       const step = `Step '${node.id}': ${name}`;
       if (state?.status === "missing-key")
         blocking.push(`${step} is missing a key (${state.missing.join(", ")}).`);
-      if (state?.status === "missing-app")
-        blocking.push(`${step} is an app that is not on this computer, or has no data yet.`);
+      if (state?.status === "app-removed")
+        blocking.push(`${step} was one of your apps. Apps were removed in 0.2: take it out of the step, or use a connector.`);
       if (state?.status === "failed") notes.push(`${step} does not start.`);
       if (state?.status === "needs-auth") notes.push(`${step} needs sign-in.`);
     }

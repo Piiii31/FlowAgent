@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use flow_app::{editable, list_folder, make_folder, read_file, FileError};
+use flow_app::{editable, list_folder, make_folder, FileError};
 
 fn write(root: &Path, relative: &str, content: &[u8]) {
     let path = root.join(relative);
@@ -35,7 +35,7 @@ fn folders_come_first_and_git_is_left_out() {
 }
 
 #[test]
-fn nothing_outside_the_folder_can_be_listed_or_read() {
+fn nothing_outside_the_folder_can_be_listed() {
     let outer = tempfile::tempdir().unwrap();
     write(outer.path(), "secret.txt", b"secret");
     let root = outer.path().join("work");
@@ -52,46 +52,7 @@ fn nothing_outside_the_folder_can_be_listed_or_read() {
             matches!(list_folder(&root, asked), Err(FileError::Outside)),
             "{asked}"
         );
-        assert!(
-            matches!(read_file(&root, asked), Err(FileError::Outside)),
-            "{asked}"
-        );
     }
-}
-
-#[test]
-fn a_text_file_is_shown_and_a_long_one_is_cut() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "short.md", "héllo".as_bytes());
-    // Two bytes a letter, so the cut falls inside one.
-    let long = "é".repeat(200_000);
-    write(dir.path(), "long.md", long.as_bytes());
-
-    let short = read_file(dir.path(), "short.md").unwrap();
-    assert_eq!(short.text.as_deref(), Some("héllo"));
-    assert!(!short.truncated);
-    assert_eq!(short.size, 6);
-
-    let long = read_file(dir.path(), "long.md").unwrap();
-    let text = long.text.unwrap();
-    assert!(long.truncated);
-    assert_eq!(long.size, 400_000);
-    assert!(text.len() <= 200 * 1024);
-    assert!(
-        text.chars().all(|c| c == 'é'),
-        "no broken letter at the end"
-    );
-}
-
-#[test]
-fn a_file_that_is_not_text_is_not_shown() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "picture.bin", &[0x89, 0, 1, 2, 3]);
-
-    let preview = read_file(dir.path(), "picture.bin").unwrap();
-
-    assert_eq!(preview.text, None);
-    assert_eq!(preview.size, 5);
 }
 
 #[test]

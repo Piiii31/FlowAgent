@@ -36,6 +36,8 @@ export function stepMarks(node: FlowNode): Mark[] {
   return ORDER.filter((mark) => on[mark]);
 }
 
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 /** In words, what is set under "Advanced options", so it shows while that is closed. */
 export function moreSummary(node: FlowNode): string[] {
   switch (node.type) {
@@ -45,6 +47,9 @@ export function moreSummary(node: FlowNode): string[] {
         node.mode === "auto" ? "Auto" : "",
         node.browser ? "your browser" : "",
         node.budget_usd !== undefined ? `limit ${money(node.budget_usd)}` : "",
+        node.max_turns !== undefined ? `up to ${count(node.max_turns, "turn")}` : "",
+        node.timeout_minutes !== undefined ? `stops after ${count(node.timeout_minutes, "minute")}` : "",
+        node.max_tool_calls !== undefined ? `up to ${count(node.max_tool_calls, "tool call")}` : "",
       ].filter(Boolean);
     case "debate":
     case "loop":

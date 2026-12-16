@@ -13,12 +13,10 @@ function named<M extends Record<string, unknown>, K extends keyof M>(
   ) as unknown as M[K];
 }
 
-export const Workspace = named(() => import("./screens/Workspace"), "Workspace");
 export const Skills = named(() => import("./screens/Skills"), "Skills");
 export const History = named(() => import("./screens/History"), "History");
 export const Schedules = named(() => import("./screens/Schedules"), "Schedules");
 export const Settings = named(() => import("./screens/Settings"), "Settings");
-export const Apps = named(() => import("./screens/Apps"), "Apps");
 
 export const CanvasProvider = named(() => import("./canvas/Provider"), "CanvasProvider");
 export const Toolbar = named(() => import("./canvas/Toolbar"), "Toolbar");
@@ -35,10 +33,9 @@ export const ImportDialog = named(() => import("./ui/ImportDialog"), "ImportDial
 export const RunDialog = named(() => import("./ui/RunDialog"), "RunDialog");
 export const ScheduleDialog = named(() => import("./ui/RunDialog"), "ScheduleDialog");
 export const AllowDialog = named(() => import("./ui/AllowDialog"), "AllowDialog");
+export const LimitDialog = named(() => import("./ui/LimitDialog"), "LimitDialog");
 export const ConnectDialog = named(() => import("./ui/ConnectDialog"), "ConnectDialog");
 export const PublishDialog = named(() => import("./ui/PublishDialog"), "PublishDialog");
-export const BuildDialog = named(() => import("./ui/BuildDialog"), "BuildDialog");
-export const ReceiveDialog = named(() => import("./ui/ReceiveDialog"), "ReceiveDialog");
 
 /** Fetches the parts of the app that come next, while nobody is waiting for them. */
 export function warmUp() {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type RunRequest } from "./api";
-import { answered, apply, started, type RunState } from "./flow/runState";
+import { api, type LimitAnswer, type RunRequest } from "./api";
+import { answered, apply, resolved, started, type RunState } from "./flow/runState";
 
 /** The run shown under the canvas. */
 export function useRun(onError: (error: unknown) => void) {
@@ -44,9 +44,19 @@ export function useRun(onError: (error: unknown) => void) {
     setRun((state) => state && answered(state, node));
   };
 
+  /**
+   * The person chose what to do at a limit. Waiting keeps the question open, so the
+   * dialog can show the time left; every other choice closes it.
+   */
+  const chooseLimit = (node: string, answer: LimitAnswer) => {
+    if (!run?.id) return;
+    api.chooseLimit(run.id, node, answer).catch(onError);
+    if (answer.kind !== "wait") setRun((state) => state && resolved(state, node));
+  };
+
   const stop = () => {
     if (run?.id) api.stopRun(run.id).catch(onError);
   };
 
-  return { run, running: run?.status === "running", start, answer, stop, close };
+  return { run, running: run?.status === "running", start, answer, chooseLimit, stop, close };
 }

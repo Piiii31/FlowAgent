@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod apps;
 mod commands;
 mod voice;
 
@@ -26,8 +25,7 @@ fn scheduled_run() -> Option<ExitCode> {
     let Ok(runtime) = tokio::runtime::Runtime::new() else {
         return Some(ExitCode::FAILURE);
     };
-    let program = std::env::current_exe().ok();
-    let record = runtime.block_on(run_scheduled(&data, id, true, program.as_deref()));
+    let record = runtime.block_on(run_scheduled(&data, id, true));
     Some(
         match record.is_ok_and(|record| record.status == RunStatus::Succeeded) {
             true => ExitCode::SUCCESS,
@@ -36,14 +34,28 @@ fn scheduled_run() -> Option<ExitCode> {
     )
 }
 
+/// `tool-mcp --dir <folder> --run <line> --name <name>`: how a step is given a
+/// tool, when Claude Code starts this program as one of its connectors.
+fn tool_mcp() -> Option<ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (first, rest) = args.split_first()?;
+    if first != "tool-mcp" {
+        return None;
+    }
+    Some(match flow_app::tools::run_tool_mcp(rest) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tool-mcp: {e}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
 fn main() -> ExitCode {
+    if let Some(code) = tool_mcp() {
+        return code;
+    }
     if let Some(code) = scheduled_run() {
-        return code;
-    }
-    if let Some(code) = apps::run_tools() {
-        return code;
-    }
-    if let Some(code) = apps::run_box() {
         return code;
     }
     let built = tauri::Builder::default()
@@ -60,9 +72,6 @@ fn main() -> ExitCode {
             runs: Runs::default(),
             planner: Planner::default(),
             chat: Chat::default(),
-            apps: Default::default(),
-            builder: Default::default(),
-            presses: Default::default(),
             data: data_dir(),
         })
         .invoke_handler(tauri::generate_handler![
@@ -76,14 +85,16 @@ fn main() -> ExitCode {
             commands::flow_from_answer,
             commands::open_claude_link,
             commands::folder_list,
-            commands::folder_read,
             commands::folder_new,
-            commands::folder_reveal,
             commands::settings_get,
             commands::settings_save,
             commands::claude_check,
             commands::reading_models,
             commands::find_step_skills,
+            commands::find_step_tools,
+            commands::flow_tools,
+            commands::tool_install,
+            commands::tool_env_save,
             commands::saver_ready,
             commands::saver_prepare,
             commands::saver_remove,
@@ -99,30 +110,17 @@ fn main() -> ExitCode {
             commands::favorite_add,
             commands::favorite_open,
             commands::favorite_remove,
-            commands::apps_list,
-            commands::app_sites,
-            commands::flow_apps,
-            commands::app_allow,
-            commands::app_changes,
-            commands::app_undo,
-            commands::app_open,
-            commands::app_button_choose,
-            commands::app_button_plan,
-            commands::app_button_run,
-            commands::app_button_decline,
-            commands::app_delete,
-            commands::app_build,
-            commands::app_build_stop,
-            commands::app_go_back,
-            commands::app_share,
-            commands::app_receive,
-            commands::app_receive_accept,
-            commands::app_receive_discard,
             commands::check_flow,
             commands::describe_flow,
             commands::start_run,
             commands::answer_checkpoint,
             commands::stop_run,
+            commands::choose_limit,
+            commands::accounts_list,
+            commands::account_add,
+            commands::account_remove,
+            commands::account_check,
+            commands::account_sign_in,
             commands::history_list,
             commands::history_load,
             commands::history_clear,
@@ -150,6 +148,13 @@ fn main() -> ExitCode {
             commands::create_cancel,
             commands::create_approve,
             commands::connector_read,
+            commands::connector_find,
+            commands::provider_status,
+            commands::provider_key_save,
+            commands::provider_key_clear,
+            commands::provider_address_check,
+            commands::provider_models,
+            commands::provider_test,
             commands::connectors_of_claude,
             commands::connector_keep,
             commands::connector_test,
@@ -170,10 +175,9 @@ fn main() -> ExitCode {
         }
         let state = handle.state::<App>();
         let runs = state.runs.stop_all();
-        let building = state.builder.stop();
         // And one kept for Remote Control could still be reached.
         state.chat.close();
-        if runs > 0 || building {
+        if runs > 0 {
             std::thread::sleep(Duration::from_millis(500));
         }
         for _ in 0..40 {

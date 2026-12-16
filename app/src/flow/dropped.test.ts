@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appDropNotice, dropNotice, dropped, droppedApp } from "./dropped";
+import { dropNotice, dropped } from "./dropped";
 
 describe("files dropped on the window", () => {
   it("takes the flow file and leaves the rest", () => {
@@ -33,7 +33,7 @@ describe("what to tell the person", () => {
   it("explains a drop that held no flow file", () => {
     expect(dropNotice(dropped(["/x/a.png"]))).toEqual({
       kind: "error",
-      text: "FlowAgent opens flow files, which end in .md, and apps, which end in .flowapp.",
+      text: "FlowAgent opens flow files, which end in .md.",
     });
   });
 
@@ -45,20 +45,5 @@ describe("what to tell the person", () => {
     expect(dropNotice(dropped(["/x/a.md", "/x/b.md"]))?.text).toBe(
       "Showing a.md. 1 other file was left out: drop it on its own.",
     );
-  });
-});
-
-describe("an app dropped on the window", () => {
-  it("is found by .flowapp, in any case", () => {
-    expect(droppedApp(["/x/a.md", "/x/Shop.FLOWAPP"])).toBe("/x/Shop.FLOWAPP");
-    expect(droppedApp(["/x/a.md", "/x/a.flowapp.zip"])).toBeNull();
-  });
-
-  it("is looked at alone, and the rest is said to be left", () => {
-    expect(appDropNotice("/x/Shop.flowapp", ["/x/Shop.flowapp"])).toBeNull();
-    expect(appDropNotice("/x/Shop.flowapp", ["/x/Shop.flowapp", "/x/a.md"])).toEqual({
-      kind: "info",
-      text: "Looking at Shop.flowapp. Drop the other files on their own.",
-    });
   });
 });

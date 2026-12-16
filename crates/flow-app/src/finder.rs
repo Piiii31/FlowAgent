@@ -351,17 +351,18 @@ fn shape() -> Value {
 
 /// The reading model judges one batch, with no tools at all, so that text in a
 /// skill cannot make it do anything. Gives the verdicts and what they cost.
-async fn judge<E: Engine>(
+pub(crate) async fn judge<E: Engine, V: serde::de::DeserializeOwned>(
     reader: &Reader<'_, E>,
     prompt: String,
-) -> (Result<Vec<Verdict>, String>, f64) {
+    shape: Value,
+) -> (Result<Vec<V>, String>, f64) {
     let call = ClaudeRequest {
         prompt,
         model: Some(reader.model.clone()),
         effort: Some("low".into()),
         user_settings: reader.user_settings,
         cwd: reader.workdir.to_path_buf(),
-        json_schema: Some(shape().to_string()),
+        json_schema: Some(shape.to_string()),
         ..Default::default()
     };
     let (events, _unread) = unbounded_channel();
@@ -379,15 +380,15 @@ async fn judge<E: Engine>(
     }
 
     #[derive(Deserialize)]
-    struct Answer {
-        verdicts: Vec<Verdict>,
+    struct Answer<V> {
+        verdicts: Vec<V>,
     }
     let verdicts = result
         .structured
         .clone()
         .or_else(|| serde_json::from_str(&result.text).ok())
         .ok_or_else(|| "the answer was not in the asked format".to_string())
-        .and_then(|value| serde_json::from_value::<Answer>(value).map_err(|e| e.to_string()))
+        .and_then(|value| serde_json::from_value::<Answer<V>>(value).map_err(|e| e.to_string()))
         .map(|answer| answer.verdicts);
     (verdicts, cost)
 }
@@ -461,7 +462,7 @@ pub async fn find_skills<F: Fetch, E: Engine>(
         progress(format!("Reading {} skills", queued.len()));
     }
     for batch in queued.chunks(PER_CALL) {
-        let (answer, cost) = judge(reader, asked_of(steps, batch)).await;
+        let (answer, cost) = judge::<E, Verdict>(reader, asked_of(steps, batch), shape()).await;
         found.cost_usd += cost;
         match answer {
             Ok(answer) => {

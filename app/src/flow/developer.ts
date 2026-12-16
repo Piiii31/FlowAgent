@@ -1,6 +1,6 @@
 // Words and text for what a flow holds underneath: its servers and its command.
 
-import { appOf } from "./appUse";
+import { isRemovedApp } from "./removedApp";
 import type { Flow } from "./types";
 
 /** What an MCP server is, from its settings: what it runs or calls, and what it
@@ -11,8 +11,8 @@ export function serverSummary(config: unknown): { does: string; env: string[] } 
     args?: unknown;
     url?: unknown;
   };
-  if (appOf(config))
-    return { does: "One of your apps, answered by FlowAgent on this computer", env: [] };
+  if (isRemovedApp(config))
+    return { does: "One of the apps that FlowAgent used to have. Apps were removed in 0.2.", env: [] };
   const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
   const does =
     typeof entry.command === "string" && entry.command
@@ -30,8 +30,7 @@ const quoted = (text: string) => `"${text.replaceAll('"', '\\"')}"`;
 
 /** The line that runs a saved flow from a terminal. */
 export function terminalCommand(path: string | null, folder: string, flow: Flow): string | null {
-  // Only FlowAgent itself can answer for an app.
-  if (!path || flow.meta.requires.mcp.some((server) => appOf(server.config))) return null;
+  if (!path || flow.meta.requires.mcp.some((server) => isRemovedApp(server.config))) return null;
   const asked = Object.entries(flow.meta.inputs ?? {})
     .filter(([, spec]) => spec.required && spec.default === undefined)
     .map(([name]) => `--input ${name}="..."`);

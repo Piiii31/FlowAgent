@@ -1,0 +1,536 @@
+//! The tools of the agent: look at files, change them, search, run a command,
+//! fetch a page. Each takes the model's own JSON and answers with text, which
+//! the model reads next. A failure is text too, so the model can try again.
+
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use globset::GlobBuilder;
+use regex::RegexBuilder;
+use serde_json::{json, Value};
+use tokio::io::AsyncReadExt as _;
+use tokio::process::Command;
+use walkdir::WalkDir;
+
+use crate::permit::Rules;
+
+/// How much of a result the model is shown.
+pub const MOST_OUTPUT: usize = 30_000;
+const MOST_FILE: u64 = 2_000_000;
+const MOST_LINES: usize = 2000;
+const MOST_LINE: usize = 2000;
+const MOST_MATCHES: usize = 200;
+const MOST_NAMES: usize = 500;
+const DEFAULT_COMMAND_TIME: Duration = Duration::from_secs(120);
+const LONGEST_COMMAND_TIME: Duration = Duration::from_secs(600);
+/// Folders nobody wants searched.
+const SKIP: [&str; 3] = [".git", "node_modules", "target"];
+
+/// The built-in tools there are, in the order they are offered.
+pub const BUILT_IN: [&str; 7] = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "WebFetch"];
+
+fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": about,
+            "parameters": { "type": "object", "properties": properties, "required": required },
+        }
+    })
+}
+
+/// The tools the model may be offered, as the server wants them described.
+pub fn definitions(rules: &Rules) -> Vec<Value> {
+    BUILT_IN
+        .iter()
+        .filter(|name| rules.offers(name))
+        .map(|name| definition(name))
+        .collect()
+}
+
+fn definition(name: &str) -> Value {
+    match name {
+        "Read" => tool(
+            "Read",
+            "Reads a text file. Lines come back numbered.",
+            json!({
+                "file_path": { "type": "string", "description": "The file, from the working folder or absolute" },
+                "offset": { "type": "integer", "description": "The first line to read, counting from 1" },
+                "limit": { "type": "integer", "description": "How many lines to read" },
+            }),
+            &["file_path"],
+        ),
+        "Write" => tool(
+            "Write",
+            "Writes a whole file, replacing it if it exists.",
+            json!({
+                "file_path": { "type": "string" },
+                "content": { "type": "string" },
+            }),
+            &["file_path", "content"],
+        ),
+        "Edit" => tool(
+            "Edit",
+            "Replaces text in a file. old_string must appear exactly once, unless replace_all is true.",
+            json!({
+                "file_path": { "type": "string" },
+                "old_string": { "type": "string" },
+                "new_string": { "type": "string" },
+                "replace_all": { "type": "boolean" },
+            }),
+            &["file_path", "old_string", "new_string"],
+        ),
+        "Glob" => tool(
+            "Glob",
+            "Finds files by name, such as **/*.md.",
+            json!({
+                "pattern": { "type": "string" },
+                "path": { "type": "string", "description": "The folder to look in" },
+            }),
+            &["pattern"],
+        ),
+        "Grep" => tool(
+            "Grep",
+            "Searches the text of files for a regular expression. Answers with path:line:text.",
+            json!({
+                "pattern": { "type": "string" },
+                "path": { "type": "string", "description": "A folder or a file" },
+                "glob": { "type": "string", "description": "Only files whose names match, such as *.rs" },
+                "ignore_case": { "type": "boolean" },
+            }),
+            &["pattern"],
+        ),
+        "Bash" => tool(
+            "Bash",
+            "Runs a command in the shell, in the working folder, and answers with what it printed.",
+            json!({
+                "command": { "type": "string" },
+                "timeout_ms": { "type": "integer", "description": "Stops it after this long" },
+            }),
+            &["command"],
+        ),
+        _ => tool(
+            "WebFetch",
+            "Fetches a web page and answers with its text.",
+            json!({ "url": { "type": "string" } }),
+            &["url"],
+        ),
+    }
+}
+
+/// Keeps the start of a long text, and says so.
+pub fn clip(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(most).collect();
+    format!("{kept}\n[cut: the rest was left out]")
+}
+
+/// Runs a call the rules have already allowed.
+pub async fn run(rules: &Rules, name: &str, input: &Value) -> String {
+    let rules = rules.clone();
+    let input = input.clone();
+    let name = name.to_string();
+    match name.as_str() {
+        "Bash" => bash(&rules, &input).await,
+        "WebFetch" => {
+            let url = input["url"].as_str().unwrap_or_default().to_string();
+            tokio::task::spawn_blocking(move || web_fetch(&url))
+                .await
+                .unwrap_or_else(|e| format!("Error: {e}"))
+        }
+        _ => tokio::task::spawn_blocking(move || file_tool(&rules, &name, &input))
+            .await
+            .unwrap_or_else(|e| format!("Error: {e}")),
+    }
+}
+
+fn file_tool(rules: &Rules, name: &str, input: &Value) -> String {
+    let result = match name {
+        "Read" => read(rules, input),
+        "Write" => write(rules, input),
+        "Edit" => edit(rules, input),
+        "Glob" => glob(rules, input),
+        "Grep" => grep(rules, input),
+        _ => Err(format!("{name} is not a tool of this agent")),
+    };
+    match result {
+        Ok(text) => clip(&text, MOST_OUTPUT),
+        Err(e) => format!("Error: {e}"),
+    }
+}
+
+fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    input[key]
+        .as_str()
+        .ok_or_else(|| format!("`{key}` is needed, as text"))
+}
+
+fn read(rules: &Rules, input: &Value) -> Result<String, String> {
+    let path = rules.resolve(text(input, "file_path")?);
+    let size = fs::metadata(&path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+        .len();
+    if size > MOST_FILE {
+        return Err(format!(
+            "{} is {size} bytes, too big to read whole. Read part of it with offset and limit, or search it with Grep.",
+            path.display()
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8000).any(|byte| *byte == 0) {
+        return Err(format!("{} is not a text file", path.display()));
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    let first = input["offset"].as_u64().unwrap_or(1).max(1) as usize;
+    let count = input["limit"].as_u64().map_or(MOST_LINES, |n| n as usize);
+    let lines: Vec<String> = content
+        .lines()
+        .enumerate()
+        .skip(first - 1)
+        .take(count)
+        .map(|(at, line)| format!("{}\t{}", at + 1, clip(line, MOST_LINE)))
+        .collect();
+    if lines.is_empty() {
+        return Ok("(nothing there: the file is empty or ends before that line)".into());
+    }
+    Ok(lines.join("\n"))
+}
+
+fn write(rules: &Rules, input: &Value) -> Result<String, String> {
+    let path = rules.resolve(text(input, "file_path")?);
+    let content = text(input, "content")?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(format!(
+        "Wrote {} bytes to {}",
+        content.len(),
+        path.display()
+    ))
+}
+
+fn edit(rules: &Rules, input: &Value) -> Result<String, String> {
+    let path = rules.resolve(text(input, "file_path")?);
+    let old = text(input, "old_string")?;
+    let new = text(input, "new_string")?;
+    if old.is_empty() {
+        return Err("old_string is empty".into());
+    }
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let found = content.matches(old).count();
+    let all = input["replace_all"].as_bool().unwrap_or(false);
+    match (found, all) {
+        (0, _) => Err("old_string is not in the file. Read the file again and copy the text exactly.".into()),
+        (many, false) if many > 1 => Err(format!(
+            "old_string is in the file {many} times. Add words around it to make it unique, or set replace_all."
+        )),
+        _ => {
+            let changed = if all {
+                content.replace(old, new)
+            } else {
+                content.replacen(old, new, 1)
+            };
+            fs::write(&path, changed).map_err(|e| e.to_string())?;
+            Ok(format!("Changed {} ({found} place{})", path.display(), if found == 1 { "" } else { "s" }))
+        }
+    }
+}
+
+/// Files and folders under `base`, without the folders nobody wants searched.
+fn walk(base: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    WalkDir::new(base)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !SKIP.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .filter_map(Result::ok)
+}
+
+fn glob(rules: &Rules, input: &Value) -> Result<String, String> {
+    let pattern = text(input, "pattern")?;
+    let base = rules.resolve(input["path"].as_str().unwrap_or("."));
+    let matcher = GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map_err(|e| format!("not a pattern: {e}"))?
+        .compile_matcher();
+    let mut names: Vec<String> = walk(&base)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| {
+            let relative = entry.path().strip_prefix(&base).ok()?;
+            let name = relative.to_string_lossy().replace('\\', "/");
+            matcher.is_match(&name).then_some(name)
+        })
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Ok("No files match.".into());
+    }
+    let total = names.len();
+    names.truncate(MOST_NAMES);
+    let mut answer = names.join("\n");
+    if total > MOST_NAMES {
+        answer.push_str(&format!(
+            "\n[{total} files match; the first {MOST_NAMES} are listed]"
+        ));
+    }
+    Ok(answer)
+}
+
+fn grep(rules: &Rules, input: &Value) -> Result<String, String> {
+    let pattern = text(input, "pattern")?;
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(input["ignore_case"].as_bool().unwrap_or(false))
+        .build()
+        .map_err(|e| format!("not a regular expression: {e}"))?;
+    let base = rules.resolve(input["path"].as_str().unwrap_or("."));
+    let only = match input["glob"].as_str() {
+        Some(glob) => Some(
+            GlobBuilder::new(glob)
+                .literal_separator(false)
+                .build()
+                .map_err(|e| format!("not a pattern: {e}"))?
+                .compile_matcher(),
+        ),
+        None => None,
+    };
+    let mut found = Vec::new();
+    let mut total = 0;
+    for entry in walk(&base).filter(|entry| entry.file_type().is_file()) {
+        let name = entry.file_name().to_string_lossy();
+        if only
+            .as_ref()
+            .is_some_and(|only| !only.is_match(name.as_ref()))
+        {
+            continue;
+        }
+        if entry.metadata().map_or(true, |meta| meta.len() > MOST_FILE) {
+            continue;
+        }
+        let Ok(mut file) = fs::File::open(entry.path()) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() || bytes.iter().take(8000).any(|b| *b == 0) {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+        let shown = relative.to_string_lossy().replace('\\', "/");
+        for (at, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            if regex.is_match(line) {
+                total += 1;
+                if found.len() < MOST_MATCHES {
+                    found.push(format!("{shown}:{}:{}", at + 1, clip(line, 300)));
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok("No matches.".into());
+    }
+    let mut answer = found.join("\n");
+    if total > MOST_MATCHES {
+        answer.push_str(&format!(
+            "\n[{total} lines match; the first {MOST_MATCHES} are listed]"
+        ));
+    }
+    Ok(answer)
+}
+
+/// The program that runs a command line: Git's bash where there is one.
+fn shell() -> (PathBuf, &'static str) {
+    #[cfg(windows)]
+    {
+        match which::which("bash") {
+            Ok(bash) => (bash, "-c"),
+            Err(_) => (PathBuf::from("cmd"), "/C"),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        (PathBuf::from("sh"), "-c")
+    }
+}
+
+/// What the model is told about the shell, so it writes the right commands.
+pub fn shell_name() -> &'static str {
+    let (program, _) = shell();
+    if program.file_stem().is_some_and(|stem| stem == "cmd") {
+        "cmd.exe"
+    } else {
+        "bash"
+    }
+}
+
+async fn bash(rules: &Rules, input: &Value) -> String {
+    let command = input["command"].as_str().unwrap_or_default();
+    let time = input["timeout_ms"]
+        .as_u64()
+        .map_or(DEFAULT_COMMAND_TIME, Duration::from_millis)
+        .min(LONGEST_COMMAND_TIME);
+    let (program, flag) = shell();
+    let mut process = Command::new(program);
+    process
+        .arg(flag)
+        .arg(command)
+        .current_dir(rules.resolve("."))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        process.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    process.process_group(0);
+    let mut child = match process.spawn() {
+        Ok(child) => child,
+        Err(e) => return format!("Error: the command could not be started: {e}"),
+    };
+    let pid = child.id();
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        return "Error: the command started without pipes".into();
+    };
+    let work = async {
+        let (mut printed, mut complained) = (Vec::new(), Vec::new());
+        let (a, b) = tokio::join!(
+            out.read_to_end(&mut printed),
+            err.read_to_end(&mut complained)
+        );
+        let status = child.wait().await;
+        (a.and(b), status, printed, complained)
+    };
+    match tokio::time::timeout(time, work).await {
+        Ok((read, status, printed, complained)) => {
+            let mut answer = String::from_utf8_lossy(&printed).into_owned();
+            let errors = String::from_utf8_lossy(&complained);
+            if !errors.trim().is_empty() {
+                if !answer.is_empty() && !answer.ends_with('\n') {
+                    answer.push('\n');
+                }
+                answer.push_str(&errors);
+            }
+            if let Err(e) = read {
+                answer.push_str(&format!("\n[output could not be read: {e}]"));
+            }
+            let code = status.ok().and_then(|status| status.code());
+            if code != Some(0) {
+                answer.push_str(&format!(
+                    "\n[exit code {}]",
+                    code.map_or("none".into(), |c| c.to_string())
+                ));
+            }
+            clip(answer.trim_end(), MOST_OUTPUT)
+        }
+        // Dropping the work drops the child, which is killed. What it started
+        // would run on, so those are stopped too.
+        Err(_) => {
+            if let Some(pid) = pid {
+                kill_tree(pid);
+            }
+            format!(
+                "Error: the command took longer than {} seconds and was stopped",
+                time.as_secs()
+            )
+        }
+    }
+}
+
+/// Stops a command and everything it started.
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    let mut stop = {
+        let mut stop = std::process::Command::new("taskkill");
+        stop.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        std::os::windows::process::CommandExt::creation_flags(&mut stop, 0x0800_0000);
+        stop
+    };
+    #[cfg(not(windows))]
+    let mut stop = {
+        let mut stop = std::process::Command::new("kill");
+        stop.args(["-9", &format!("-{pid}")]);
+        stop
+    };
+    let _ = stop
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn web_fetch(url: &str) -> String {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent("flowagent")
+        .build()
+        .into();
+    let mut response = match agent.get(url).call() {
+        Ok(response) => response,
+        Err(e) => return format!("Error: {e}"),
+    };
+    let status = response.status().as_u16();
+    let html = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.contains("html"));
+    let body = match response
+        .body_mut()
+        .with_config()
+        .limit(1_000_000)
+        .read_to_string()
+    {
+        Ok(body) => body,
+        Err(e) => return format!("Error: the page could not be read: {e}"),
+    };
+    let body = if html { strip_html(&body) } else { body };
+    let body = clip(body.trim(), MOST_OUTPUT);
+    if (200..300).contains(&status) {
+        body
+    } else {
+        format!("[the server answered {status}]\n{body}")
+    }
+}
+
+/// The words of a page, without its scripts, styles and tags.
+pub fn strip_html(html: &str) -> String {
+    let drop = |pattern: &str, from: &str| {
+        RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .dot_matches_new_line(true)
+            .build()
+            .map(|re| re.replace_all(from, " ").into_owned())
+            .unwrap_or_else(|_| from.to_string())
+    };
+    let text = drop(r"<script.*?</script>", html);
+    let text = drop(r"<style.*?</style>", &text);
+    // A block ends its line.
+    let text = RegexBuilder::new(r"<br\s*/?>|</(p|div|h[1-6]|li|tr|section|article)>")
+        .case_insensitive(true)
+        .build()
+        .map(|re| re.replace_all(&text, "\n").into_owned())
+        .unwrap_or(text);
+    let text = drop(r"<[^>]+>", &text);
+    text.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}

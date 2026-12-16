@@ -3,6 +3,10 @@ name = "flowagent-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The flowagent command: check, run and schedule flows, and install the skills and programs they need."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "flowagent"
@@ -13,7 +17,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 flow-app = { path = "../flow-app" }
 flow-core = { path = "../flow-core" }
 flow-runner = { path = "../flow-runner" }
-skill-hub = { version = "0.1.0", path = "../skill-hub" }
+skill-hub = { path = "../skill-hub" }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 
 [dev-dependencies]

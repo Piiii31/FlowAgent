@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use flow_core::{
     ancestors, layers, refs, render, AgentNode, CheckpointNode, DebateNode, Flow, FlowStep, Graph,
@@ -17,8 +18,9 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::claude::{Browser, ClaudeRequest, Session};
 use crate::doing::doing_now;
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineError};
 use crate::events::{ClaudeEvent, NodeResult};
+use crate::limit::{self, AccountChange, Limit, LimitChoice, Paused, RateLimit, Spend};
 use crate::preflight::{plan, Checkpoint, Plan, PreflightError, RunOptions};
 use crate::skills::PLUGIN_NAME;
 
@@ -30,6 +32,14 @@ const JUDGE_MODEL: &str = "haiku";
 const WORKER_BRIEF: usize = 500;
 /// The tools a step may use while it only plans.
 const LOOKING: [&str; 5] = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
+/// How much of a stopped attempt's own words are handed on to the next account.
+const PARTIAL_MAX: usize = 20_000;
+/// The same tool call this many times in a row means a step is going round in
+/// circles, and it is stopped.
+const REPEAT_LIMIT: u32 = 8;
+/// What a step in its old conversation is told.
+const CONTINUE: &str = "You were stopped part way through this task. Continue where you stopped \
+and finish it. Do not redo what is already done. Reply with the result of the task only.";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -72,6 +82,30 @@ pub enum RunEvent {
         error: String,
     },
     Skipped(String),
+    /// A step ran into a limit and waits to be told what to do.
+    Paused {
+        node: String,
+        /// Unix seconds, when anything said when it lifts.
+        resets_at: Option<u64>,
+        reason: String,
+        /// Set when it is a spending limit that stopped the step.
+        spend: Option<Spend>,
+    },
+    /// A paused step goes on.
+    Resumed {
+        node: String,
+    },
+    /// What the whole run has cost so far, and the most it may cost, in dollars.
+    Spent {
+        spent: f64,
+        cap: Option<f64>,
+    },
+    /// The conversation Claude keeps for a step, so that a later run can go on
+    /// in it.
+    Session {
+        node: String,
+        id: String,
+    },
     /// A step whose result was taken from an earlier run. `Finished` follows.
     Kept(String),
     /// What a finished step looked like, so a later run can tell whether it
@@ -129,6 +163,9 @@ pub async fn run_flow<E: Engine>(
         engine,
         opts,
         events,
+        switched: Mutex::default(),
+        spent: Mutex::default(),
+        raised: Mutex::default(),
     };
     Ok(runner
         .graph(&flow.graph, Scope::default(), flow.meta.budget_usd)
@@ -172,6 +209,8 @@ impl Scope {
 /// What one node may still spend, and what it has used.
 struct Meter {
     limit: Option<f64>,
+    /// What had been allowed on top, from the whole run, when this node began.
+    raised0: f64,
     spent: f64,
     /// Spent by this node's own calls, not by nodes inside it.
     own_cost: f64,
@@ -204,8 +243,8 @@ struct Call<'a> {
     effort: Option<String>,
     skills: &'a [String],
     mcp: &'a [String],
-    /// Of those, the apps whose data it may change.
-    may_change: &'a [String],
+    /// Tools of the flow this step may start, by name.
+    tools: &'a [String],
     /// A call with a schema is a judge or a splitter, and gets no tools.
     schema: Option<Value>,
     session: Session,
@@ -214,9 +253,53 @@ struct Call<'a> {
     /// Whether the answer is shown as it arrives.
     stream: bool,
     budget_usd: Option<f64>,
+    /// What the step may not go past, from the flow file.
+    max_turns: Option<u32>,
+    timeout_minutes: Option<u32>,
+    max_tool_calls: Option<u32>,
     mode: StepMode,
     browser: Browser,
     helpers: bool,
+    /// Announce the conversation, so that a record of the run can keep it.
+    remember: bool,
+    /// What to ask instead if `session` is a conversation that is gone.
+    restart_with: Option<String>,
+}
+
+/// Which step a pause is for, and what it needs to carry on.
+#[derive(Clone, Copy)]
+struct Step<'a> {
+    node: &'a str,
+    task: &'a str,
+    remembered: bool,
+}
+
+/// What a step may not go past while it is being watched.
+#[derive(Clone, Copy)]
+struct Guard {
+    max_tool_calls: Option<u32>,
+    /// Tool calls made in earlier goes at the same step.
+    already: u32,
+}
+
+/// What a call to Claude left behind, whether or not it finished.
+#[derive(Default)]
+struct Attempt {
+    /// How many tools it called.
+    tools: u32,
+    rate: Option<RateLimit>,
+    /// It got as far as writing or using a tool.
+    worked: bool,
+    /// What it wrote.
+    partial: String,
+}
+
+/// The account and the model a person chose after a limit, for every call since.
+#[derive(Default)]
+struct Switched {
+    config_dir: Option<PathBuf>,
+    /// This model is used in place of that one.
+    replace: Option<(Option<String>, String)>,
 }
 
 struct Runner<'f, E> {
@@ -225,6 +308,11 @@ struct Runner<'f, E> {
     engine: Arc<E>,
     opts: RunOptions,
     events: UnboundedSender<RunEvent>,
+    switched: Mutex<Switched>,
+    /// What the whole run has cost so far.
+    spent: Mutex<f64>,
+    /// What people have allowed on top of the limits, in all, so far.
+    raised: Mutex<f64>,
 }
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -254,6 +342,64 @@ impl<E: Engine> Runner<'_, E> {
             node: node.into(),
             message: message.into(),
         });
+    }
+
+    fn raised(&self) -> f64 {
+        *self.raised.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The most the whole run may cost, as things stand.
+    fn cap(&self) -> Option<f64> {
+        self.flow
+            .meta
+            .budget_usd
+            .map(|budget| budget + self.raised())
+    }
+
+    /// What a node may still spend: its limit, less what it spent, and more for
+    /// whatever people have allowed since it began.
+    fn headroom(&self, meter: &Meter) -> Option<f64> {
+        meter
+            .left()
+            .map(|left| left + self.raised() - meter.raised0)
+    }
+
+    /// What to tell a person about a node that has no money left.
+    fn spending(&self, meter: &Meter) -> Spend {
+        let spent = *self.spent.lock().unwrap_or_else(|e| e.into_inner());
+        match self.cap() {
+            // The whole flow is used up: that is the number that matters.
+            Some(cap) if spent >= cap - NO_BUDGET => Spend { spent, cap },
+            _ => Spend {
+                spent: meter.spent,
+                cap: meter
+                    .limit
+                    .map_or(meter.spent, |limit| limit + self.raised() - meter.raised0),
+            },
+        }
+    }
+
+    /// The most Claude may spend on the next call.
+    fn cap_for(
+        &self,
+        meter: &Meter,
+        own: Option<f64>,
+        raised_here: f64,
+        before: f64,
+        session: &Session,
+    ) -> Option<f64> {
+        let own = own.map(|own| own + raised_here);
+        // Claude counts what a resumed conversation cost from its first word.
+        let carried = if matches!(session, Session::Resume(_)) {
+            before
+        } else {
+            0.0
+        };
+        let room = self.headroom(meter).map(|left| left + carried);
+        match (own, room) {
+            (Some(own), Some(room)) => Some(own.min(room)),
+            (own, room) => own.or(room),
+        }
     }
 
     /// Boxed because a loop node runs a graph from inside a graph.
@@ -327,6 +473,7 @@ impl<E: Engine> Runner<'_, E> {
         let id = node.id.as_str();
         let mut meter = Meter {
             limit: budget,
+            raised0: self.raised(),
             spent: 0.0,
             own_cost: 0.0,
             input_tokens: 0,
@@ -358,7 +505,10 @@ impl<E: Engine> Runner<'_, E> {
         }
 
         let result = match &node.kind {
-            NodeKind::Agent(agent) => self.agent(id, agent, &scope, &mut meter).await,
+            NodeKind::Agent(agent) => {
+                self.agent(id, agent, &scope, &mut meter, kept_between_runs)
+                    .await
+            }
             NodeKind::Split(split) => self.split(graph, id, split, &scope, &mut meter).await,
             NodeKind::Merge(merge) => self.merge(graph, id, merge, &scope, &mut meter).await,
             NodeKind::Debate(debate) => self.debate(graph, id, debate, &scope, &mut meter).await,
@@ -412,7 +562,7 @@ impl<E: Engine> Runner<'_, E> {
             .map(|edge| edge.from.as_str())
             .collect();
         let meta = &self.flow.meta;
-        let seen = json!({
+        let mut seen = json!({
             "step": serde_yaml_ng::to_string(node).ok(),
             "after": into,
             "answers": answers,
@@ -427,6 +577,16 @@ impl<E: Engine> Runner<'_, E> {
             "folder": self.opts.workdir,
             "user_settings": self.opts.user_settings,
         });
+        // What a step starts is part of what it was: another commit or run line
+        // is another step. Flows without tools keep the fingerprints they had.
+        if !meta.requires.tools.is_empty() {
+            seen["tools"] = json!(meta
+                .requires
+                .tools
+                .iter()
+                .map(|t| (&t.name, &t.git_ref, &t.run, &t.setup))
+                .collect::<Vec<_>>());
+        }
         fnv(&seen.to_string())
     }
 
@@ -437,15 +597,12 @@ impl<E: Engine> Runner<'_, E> {
         meter: &mut Meter,
         call: Call<'_>,
     ) -> Result<NodeResult, String> {
-        if meter.left().is_some_and(|left| left < NO_BUDGET) {
-            return Err("the budget is used up".into());
-        }
         // A judge is asked about the step, which is not what the step was asked.
         if call.schema.is_none() {
             self.given(node, &call.prompt);
         }
         let skills = call.skills.to_vec();
-        let servers: Map<String, Value> = self
+        let mut servers: Map<String, Value> = self
             .flow
             .meta
             .requires
@@ -453,22 +610,35 @@ impl<E: Engine> Runner<'_, E> {
             .iter()
             .filter(|server| call.mcp.contains(&server.name))
             .map(|server| {
-                let writer = call
-                    .may_change
-                    .contains(&server.name)
-                    .then(|| self.opts.writers.get(&server.name))
-                    .flatten();
-                let config = writer.or_else(|| self.opts.connectors.get(&server.name));
+                let config = self.opts.connectors.get(&server.name);
                 (
                     server.name.clone(),
                     config.unwrap_or(&server.config).clone(),
                 )
             })
             .collect();
+        // A tool is served by FlowAgent itself, so a step never runs it with Bash.
+        if let Some(host) = &self.opts.tools {
+            for tool in &self.flow.meta.requires.tools {
+                if call.tools.contains(&tool.name) {
+                    servers.insert(format!("tool-{}", tool.name), host.server(tool));
+                }
+            }
+        }
         let permissions = &self.flow.meta.permissions;
-        let request = ClaudeRequest {
+        // A person may have moved the run to another account or model since.
+        let (config_dir, model) = {
+            let switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
+            let model = match &switched.replace {
+                Some((from, to)) if *from == call.model => Some(to.clone()),
+                _ => call.model.clone(),
+            };
+            (switched.config_dir.clone(), model)
+        };
+        let task = call.prompt.clone();
+        let mut request = ClaudeRequest {
             prompt: call.prompt,
-            model: call.model,
+            model,
             effort: call.effort,
             plugin_dir: self
                 .plan
@@ -493,25 +663,207 @@ impl<E: Engine> Runner<'_, E> {
             mode: call.mode,
             browser: call.browser,
             helpers: call.helpers,
-            max_budget_usd: match (call.budget_usd, meter.left()) {
-                (Some(own), Some(left)) => Some(own.min(left)),
-                (own, left) => own.or(left),
-            },
+            // Worked out again before each call, since people may allow more.
+            max_budget_usd: None,
             user_settings: self.opts.user_settings,
             // A judge or a split has nothing to learn and nothing to be told.
             hooked: self.opts.hooked.clone().filter(|_| call.schema.is_none()),
             restricted: false,
+            config_dir,
             cwd: self.opts.workdir.clone(),
-            timeout: self.opts.timeout,
+            timeout: call
+                .timeout_minutes
+                .map(|minutes| std::time::Duration::from_secs(u64::from(minutes) * 60))
+                .or(self.opts.timeout),
+            max_turns: call.max_turns,
             session: call.session,
             json_schema: call.schema.map(|schema| schema.to_string()),
             mcp_config: (!servers.is_empty()).then(|| json!({ "mcpServers": servers }).to_string()),
         };
+        // What the first words of the step were, for a new account to start from.
+        let remembered = call.remember;
+        let step = Step {
+            node,
+            task: &task,
+            remembered,
+        };
+        if remembered {
+            self.remember(node, &request.session);
+        }
+        let mut restart = call.restart_with;
+        let mut before = call.spent_before;
+        // What people allowed this step on top of its own limit.
+        let mut raised_here = 0.0;
+        let mut tools_used = 0;
 
+        loop {
+            // A conversation that is begun again has cost nothing yet.
+            if matches!(request.session, Session::New(_)) {
+                before = 0.0;
+            }
+            // The money may be used up before a call as well as during one.
+            if self.headroom(meter).is_some_and(|room| room < NO_BUDGET) {
+                let stop = Limit {
+                    resets_at: None,
+                    reason: "the budget is used up".into(),
+                    spend: Some(self.spending(meter)),
+                };
+                let untouched = Attempt::default();
+                raised_here += self
+                    .pause(&step, &mut request, stop, &untouched, false)
+                    .await?;
+                continue;
+            }
+            request.max_budget_usd = self.cap_for(
+                meter,
+                call.budget_usd,
+                raised_here,
+                before,
+                &request.session,
+            );
+            let guard = Guard {
+                max_tool_calls: call.max_tool_calls,
+                already: tools_used,
+            };
+            let (result, seen) = self
+                .attempt(node, request.clone(), call.stream, guard)
+                .await;
+            tools_used += seen.tools;
+            let result = match result {
+                Ok(result) => result,
+                Err(error) => match limit::of_error(&error) {
+                    Some(limit) => {
+                        raised_here += self.pause(&step, &mut request, limit, &seen, true).await?;
+                        continue;
+                    }
+                    None => {
+                        return Err(match (&error, call.timeout_minutes) {
+                            (EngineError::Timeout(_), Some(minutes)) => {
+                                let unit = if minutes == 1 { "minute" } else { "minutes" };
+                                format!(
+                                    "ran longer than its time limit of {minutes} {unit} and was stopped"
+                                )
+                            }
+                            _ => error.to_string(),
+                        })
+                    }
+                },
+            };
+
+            // A resumed session reports its running total, not this call's cost.
+            let cost = if result.cost_usd >= before {
+                result.cost_usd - before
+            } else {
+                result.cost_usd
+            };
+            meter.spent += cost;
+            meter.own_cost += cost;
+            meter.input_tokens += result.input_tokens;
+            meter.output_tokens += result.output_tokens;
+            let total = {
+                let mut total = self.spent.lock().unwrap_or_else(|e| e.into_inner());
+                *total += cost;
+                *total
+            };
+            self.send(RunEvent::Spent {
+                spent: total,
+                cap: self.cap(),
+            });
+            if request.session != Session::None {
+                before = result.cost_usd;
+            }
+
+            // Claude reports success even when a tool it wanted was blocked.
+            for tool in result.denials.iter().collect::<BTreeSet<_>>() {
+                self.warn(
+                    node,
+                    format!("{tool} was blocked; add it to the flow's permissions if needed"),
+                );
+            }
+            // Claude may or may not call this an error, but the step did not finish.
+            if result.subtype == "error_max_turns" {
+                return Err(match request.max_turns {
+                    Some(turns) => {
+                        format!("used all {turns} turns it was allowed and had not finished")
+                    }
+                    None => "ran out of turns before it had finished".into(),
+                });
+            }
+            if !result.is_error {
+                return Ok(result);
+            }
+            if let Some(limit) = limit::of_result(&result, seen.rate) {
+                raised_here += self.pause(&step, &mut request, limit, &seen, true).await?;
+                continue;
+            }
+            // A conversation of an earlier run that is gone: begin the step again.
+            if matches!(request.session, Session::Resume(_))
+                && result.text.contains("No conversation found")
+            {
+                if let Some(whole) = restart.take() {
+                    request.prompt = whole;
+                    request.session = Session::New(uuid::Uuid::new_v4().to_string());
+                    before = 0.0;
+                    if remembered {
+                        self.remember(node, &request.session);
+                    }
+                    continue;
+                }
+            }
+            // Claude stopped at the cap it was given: a person may allow more.
+            if result.subtype == "error_max_budget_usd" {
+                let stop = Limit {
+                    resets_at: None,
+                    reason: "went over its budget".into(),
+                    spend: Some(Spend {
+                        spent: result.cost_usd,
+                        cap: request.max_budget_usd.unwrap_or(result.cost_usd),
+                    }),
+                };
+                raised_here += self.pause(&step, &mut request, stop, &seen, true).await?;
+                continue;
+            }
+            return Err(match result.subtype.as_str() {
+                _ if !result.text.is_empty() => result.text,
+                subtype => subtype.into(),
+            });
+        }
+    }
+
+    /// One run of Claude, with the things a limit needs to know about it.
+    async fn attempt(
+        &self,
+        node: &str,
+        request: ClaudeRequest,
+        stream: bool,
+        guard: Guard,
+    ) -> (Result<NodeResult, EngineError>, Attempt) {
+        let seen = Mutex::new(Attempt::default());
         let (sender, mut receiver) = unbounded_channel();
-        let stream = call.stream;
+        // The latest tool call, and how many times in a row it has been made.
+        let mut last: Option<(String, String)> = None;
+        let mut repeats = 0;
+        // Ends with the words for a guard that stopped the step, if one did.
         let forward = async {
             while let Some(event) = receiver.recv().await {
+                let calls = {
+                    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+                    match &event {
+                        ClaudeEvent::RateLimit(report) => seen.rate = Some(*report),
+                        ClaudeEvent::TextDelta(delta) => {
+                            seen.worked = true;
+                            if seen.partial.len() < PARTIAL_MAX {
+                                seen.partial.push_str(delta);
+                            }
+                        }
+                        ClaudeEvent::ToolUse { .. } => {
+                            seen.worked = true;
+                            seen.tools += 1;
+                        }
+                        _ => {}
+                    }
+                    seen.tools
+                };
                 let (id, news) = match event {
                     ClaudeEvent::TextDelta(delta) if stream => {
                         self.text(node, delta);
@@ -521,6 +873,26 @@ impl<E: Engine> Runner<'_, E> {
                         if let Some(doing) = doing_now(&name, &input) {
                             let node = node.into();
                             self.send(RunEvent::Doing { node, doing });
+                        }
+                        let same = (name.clone(), input.to_string());
+                        if last.as_ref() == Some(&same) {
+                            repeats += 1;
+                        } else {
+                            repeats = 1;
+                            last = Some(same);
+                        }
+                        match guard.max_tool_calls {
+                            Some(most) if guard.already + calls > most => {
+                                return Some(format!(
+                                    "made more than {most} tool calls, which is the most this step may make"
+                                ));
+                            }
+                            _ if repeats >= REPEAT_LIMIT => {
+                                return Some(format!(
+                                    "made the same `{name}` call {repeats} times in a row, which looks like it is stuck"
+                                ));
+                            }
+                            _ => {}
                         }
                         continue;
                     }
@@ -539,36 +911,141 @@ impl<E: Engine> Runner<'_, E> {
                     news,
                 });
             }
+            None
         };
-        let (result, ()) = tokio::join!(self.engine.run(request, sender), forward);
-        let result = result.map_err(|e| e.to_string())?;
-
-        // A resumed session reports its running total, not this call's cost.
-        let cost = if result.cost_usd >= call.spent_before {
-            result.cost_usd - call.spent_before
-        } else {
-            result.cost_usd
+        // Claude is watched while it works, so that a guard can stop it. Dropping
+        // the run ends the process.
+        let result = {
+            let mut work = std::pin::pin!(self.engine.run(request, sender));
+            let mut watch = std::pin::pin!(forward);
+            let mut finished = None;
+            let tripped = loop {
+                tokio::select! {
+                    done = &mut work, if finished.is_none() => finished = Some(done),
+                    tripped = &mut watch => break tripped,
+                }
+            };
+            match (tripped, finished) {
+                (Some(why), _) => Err(EngineError::Guard(why)),
+                (None, Some(done)) => done,
+                // The events ended before the run did.
+                (None, None) => work.await,
+            }
         };
-        meter.spent += cost;
-        meter.own_cost += cost;
-        meter.input_tokens += result.input_tokens;
-        meter.output_tokens += result.output_tokens;
+        (result, seen.into_inner().unwrap_or_else(|e| e.into_inner()))
+    }
 
-        // Claude reports success even when a tool it wanted was blocked.
-        for tool in result.denials.iter().collect::<BTreeSet<_>>() {
-            self.warn(
-                node,
-                format!("{tool} was blocked; add it to the flow's permissions if needed"),
-            );
-        }
-        if result.is_error {
-            return Err(match result.subtype.as_str() {
-                "error_max_budget_usd" => "went over its budget".into(),
-                _ if !result.text.is_empty() => result.text,
-                subtype => subtype.into(),
+    fn remember(&self, node: &str, session: &Session) {
+        if let Session::New(id) | Session::Resume(id) = session {
+            self.send(RunEvent::Session {
+                node: node.into(),
+                id: id.clone(),
             });
         }
-        Ok(result)
+    }
+
+    /// A step stopped on a limit. It waits for the answer and does what it says;
+    /// `Ok` means `request` is ready for another go, `Err` that the step is given up.
+    /// Nothing the run holds is lost meanwhile: the other steps' answers, the
+    /// round a loop is in, what the debaters have said.
+    async fn pause(
+        &self,
+        step: &Step<'_>,
+        request: &mut ClaudeRequest,
+        stopped: Limit,
+        seen: &Attempt,
+        // Whether the call was made, so that there is a conversation to go on in.
+        ran: bool,
+    ) -> Result<f64, String> {
+        let Step {
+            node,
+            task,
+            remembered,
+        } = *step;
+        self.send(RunEvent::Paused {
+            node: node.into(),
+            resets_at: stopped.resets_at,
+            reason: stopped.reason.clone(),
+            spend: stopped.spend,
+        });
+        let choice = match &self.opts.on_limit {
+            Some(gate) => {
+                gate.ask(Paused {
+                    node: node.into(),
+                    limit: stopped.clone(),
+                    model: request.model.clone(),
+                })
+                .await
+            }
+            None => LimitChoice::Stop,
+        };
+        let mut other_account = false;
+        let mut raised = 0.0;
+        match choice {
+            // A spending limit has always ended a step with its own words.
+            LimitChoice::Stop if stopped.spend.is_some() => return Err(stopped.reason),
+            LimitChoice::Stop => return Err(format!("stopped by a limit: {}", stopped.reason)),
+            LimitChoice::Now => {}
+            LimitChoice::Wait => {
+                tokio::time::sleep(limit::wait_for(stopped.resets_at, limit::unix_now())).await;
+            }
+            LimitChoice::Switch(to) => {
+                let now = match to.account {
+                    AccountChange::Keep => request.config_dir.clone(),
+                    AccountChange::Own => None,
+                    AccountChange::Folder(dir) => Some(dir),
+                };
+                other_account = now != request.config_dir;
+                let mut switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
+                switched.config_dir.clone_from(&now);
+                request.config_dir = now;
+                if let Some(model) = to.model {
+                    switched.replace = Some((request.model.clone(), model.clone()));
+                    request.model = Some(model);
+                }
+            }
+            LimitChoice::Raise { usd, model } => {
+                raised = if usd.is_finite() { usd.max(0.0) } else { 0.0 };
+                *self.raised.lock().unwrap_or_else(|e| e.into_inner()) += raised;
+                if let Some(model) = model {
+                    let mut switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
+                    switched.replace = Some((request.model.clone(), model.clone()));
+                    request.model = Some(model);
+                }
+            }
+        }
+        self.send(RunEvent::Resumed { node: node.into() });
+        // Nothing was tried yet: the request is as it was.
+        if !ran {
+            return Ok(raised);
+        }
+
+        let conversation = match &request.session {
+            Session::New(id) | Session::Resume(id) => Some(id.clone()),
+            Session::None => None,
+        };
+        let fresh = || Session::New(uuid::Uuid::new_v4().to_string());
+        match conversation {
+            // A conversation does not cross to another account, so the new one
+            // is told the task and what the first had written.
+            Some(_) if other_account => {
+                request.session = fresh();
+                request.prompt = recap(task, &seen.partial);
+            }
+            Some(id) if seen.worked => {
+                request.session = Session::Resume(id);
+                request.prompt = CONTINUE.into();
+            }
+            // It had done nothing: asking again loses nothing. The old
+            // conversation may hold the question, so the id is not used twice.
+            Some(_) => request.session = fresh(),
+            None if other_account => request.prompt = recap(task, &seen.partial),
+            None => {}
+        }
+        if remembered {
+            self.remember(node, &request.session);
+        }
+        Ok(raised)
     }
 
     fn render(&self, template: &str, scope: &Scope) -> Result<String, String> {
@@ -631,19 +1108,38 @@ impl<E: Engine> Runner<'_, E> {
         agent: &AgentNode,
         scope: &Scope,
         meter: &mut Meter,
+        top: bool,
     ) -> Result<Done, String> {
         if agent.mode == StepMode::Plan {
             return self.planned(id, agent, scope, meter).await;
         }
+        let task = self.render(&agent.prompt, scope)?;
+        // Only a step of the flow itself has an earlier conversation to go on in.
+        let old = self.opts.resume.get(id).filter(|_| top);
+        let (prompt, session, restart_with) = match (self.opts.keep_sessions, old) {
+            (true, Some(old)) => (
+                CONTINUE.to_string(),
+                Session::Resume(old.clone()),
+                Some(task),
+            ),
+            (true, None) => (task, Session::New(uuid::Uuid::new_v4().to_string()), None),
+            (false, _) => (task, Session::None, None),
+        };
         let call = Call {
-            prompt: self.render(&agent.prompt, scope)?,
+            prompt,
+            session,
+            restart_with,
+            remember: top && self.opts.keep_sessions,
             model: agent.model.clone(),
             effort: agent.effort.clone(),
             skills: &agent.skills,
             mcp: &agent.mcp,
-            may_change: &agent.may_change,
+            tools: &agent.tools,
             stream: true,
             budget_usd: agent.budget_usd,
+            max_turns: agent.max_turns,
+            timeout_minutes: agent.timeout_minutes,
+            max_tool_calls: agent.max_tool_calls,
             mode: agent.mode,
             browser: browser(agent.browser, Browser::Full),
             helpers: agent.helpers,
@@ -675,6 +1171,9 @@ impl<E: Engine> Runner<'_, E> {
             session: Session::New(session.clone()),
             stream: true,
             budget_usd: agent.budget_usd,
+            max_turns: agent.max_turns,
+            timeout_minutes: agent.timeout_minutes,
+            max_tool_calls: agent.max_tool_calls,
             mode: StepMode::Plan,
             browser: browser(agent.browser, Browser::Look),
             ..Default::default()
@@ -709,11 +1208,14 @@ impl<E: Engine> Runner<'_, E> {
             effort: agent.effort.clone(),
             skills: &agent.skills,
             mcp: &agent.mcp,
-            may_change: &agent.may_change,
+            tools: &agent.tools,
             session: Session::Resume(session),
             spent_before: drafted.cost_usd,
             stream: true,
             budget_usd: agent.budget_usd,
+            max_turns: agent.max_turns,
+            timeout_minutes: agent.timeout_minutes,
+            max_tool_calls: agent.max_tool_calls,
             browser: browser(agent.browser, Browser::Full),
             helpers: agent.helpers,
             ..Default::default()
@@ -1052,6 +1554,17 @@ impl<E: Engine> Runner<'_, E> {
             Some(text) => Ok(text.into()),
             None => Err("rejected at the checkpoint".into()),
         }
+    }
+}
+
+/// The task again, with what an earlier attempt had written before it was stopped.
+fn recap(task: &str, partial: &str) -> String {
+    match partial.trim().is_empty() {
+        true => task.into(),
+        false => format!(
+            "{task}\n\nAn earlier attempt at this task was stopped half way. This is what it \
+             had written so far. Use it, and finish the job:\n\n{partial}"
+        ),
     }
 }
 

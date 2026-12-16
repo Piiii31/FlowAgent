@@ -89,6 +89,8 @@ pub struct Proposal {
     pub markdown: String,
     pub flow: Flow,
     pub needs: Vec<Need>,
+    /// Steps that would do better with a ready-made program from GitHub.
+    pub tools: Vec<Need>,
     /// What this turn cost.
     pub cost_usd: f64,
 }
@@ -149,7 +151,7 @@ pub async fn propose<E: Engine>(
         // A resumed conversation reports its total, not this call's cost.
         conversation.spent = conversation.spent.max(result.cost_usd);
         match read(&result, request) {
-            Ok((summary, markdown, flow, needs)) => {
+            Ok((summary, markdown, flow, needs, tools)) => {
                 return Ok(Proposal {
                     cost_usd: conversation.spent - before,
                     conversation,
@@ -157,6 +159,7 @@ pub async fn propose<E: Engine>(
                     markdown,
                     flow,
                     needs,
+                    tools,
                 })
             }
             Err(problem) if second_try => return Err(CreateError::Invalid(problem)),
@@ -240,29 +243,31 @@ fn doing(tool: &str) -> Option<&'static str> {
 
 fn shape() -> Value {
     let text = json!({ "type": "string" });
+    let wanted = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "step": text,
+                "search": text,
+                "repos": { "type": "array", "items": text },
+            },
+            "required": ["step", "search", "repos"],
+        },
+    });
     json!({
         "type": "object",
         "properties": {
             "summary": text,
             "flow": text,
-            "needs": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "step": text,
-                        "search": text,
-                        "repos": { "type": "array", "items": text },
-                    },
-                    "required": ["step", "search", "repos"],
-                },
-            },
+            "needs": wanted,
+            "tools": wanted,
         },
-        "required": ["summary", "flow", "needs"],
+        "required": ["summary", "flow", "needs", "tools"],
     })
 }
 
-type Read = (String, String, Flow, Vec<Need>);
+type Read = (String, String, Flow, Vec<Need>, Vec<Need>);
 
 /// The answer, if its flow may be shown to the person.
 fn read(result: &NodeResult, request: &ProposeRequest) -> Result<Read, String> {
@@ -272,6 +277,8 @@ fn read(result: &NodeResult, request: &ProposeRequest) -> Result<Read, String> {
         flow: String,
         #[serde(default)]
         needs: Vec<Need>,
+        #[serde(default)]
+        tools: Vec<Need>,
     }
     let value = result
         .structured
@@ -286,7 +293,23 @@ fn read(result: &NodeResult, request: &ProposeRequest) -> Result<Read, String> {
         .into_iter()
         .filter(|need| takes_skills(&flow.graph, &need.step))
         .collect();
-    Ok((answer.summary.trim().to_string(), markdown, flow, needs))
+    // Only a plain agent step can use a program: a debate has no place for one.
+    let tools = answer
+        .tools
+        .into_iter()
+        .filter(|need| {
+            crate::tools::tool_steps(&flow.graph)
+                .iter()
+                .any(|(id, _)| *id == need.step)
+        })
+        .collect();
+    Ok((
+        answer.summary.trim().to_string(),
+        markdown,
+        flow,
+        needs,
+        tools,
+    ))
 }
 
 /// The flow file inside an answer that may have talk or a code fence around it.
@@ -379,12 +402,6 @@ fn usable(markdown: &str, allowed: &Allowed) -> Result<Flow, String> {
             flow.meta.requires.mcp = allowed.connectors.to_vec();
         }
     }
-    // Only the person lets a step change the data of an app.
-    let mut switched = BTreeMap::new();
-    if let Some(base) = base {
-        switched_on(&base.graph, &mut switched);
-    }
-    keep_switches(&mut flow.graph, &switched);
     let bash = |flow: &Flow| flow.meta.permissions.iter().any(|p| p == "Bash");
     if bash(&flow) && !base.is_some_and(bash) {
         return Err(
@@ -419,37 +436,6 @@ fn usable(markdown: &str, allowed: &Allowed) -> Result<Flow, String> {
         .collect();
     check(&without_skills(&flow, &missing), allowed.workdir).map_err(|e| e.to_string())?;
     Ok(flow)
-}
-
-/// Which apps each step may change the data of.
-fn switched_on(graph: &Graph, into: &mut BTreeMap<String, Vec<String>>) {
-    for node in &graph.nodes {
-        match &node.kind {
-            NodeKind::Agent(agent) => {
-                into.insert(node.id.clone(), agent.may_change.clone());
-            }
-            NodeKind::Loop(looped) => switched_on(&looped.body, into),
-            NodeKind::Flow(step) => switched_on(&step.body, into),
-            _ => {}
-        }
-    }
-}
-
-/// Puts the person's switches back as they were, on the steps that still use
-/// the app, and takes off any that Claude wrote.
-fn keep_switches(graph: &mut Graph, had: &BTreeMap<String, Vec<String>>) {
-    for node in &mut graph.nodes {
-        match &mut node.kind {
-            NodeKind::Agent(agent) => {
-                let mut kept = had.get(&node.id).cloned().unwrap_or_default();
-                kept.retain(|app| agent.mcp.contains(app));
-                agent.may_change = kept;
-            }
-            NodeKind::Loop(looped) => keep_switches(&mut looped.body, had),
-            NodeKind::Flow(step) => keep_switches(&mut step.body, had),
-            _ => {}
-        }
-    }
 }
 
 /// A copy of the flow whose steps do not ask for these skills.
@@ -570,7 +556,14 @@ Reply with:
   spreadsheet, slides), works with a particular tool or service, or follows a craft with rules of
   its own (research, design, code review, testing, security, marketing). Each is {step: its id,
   search: 2 to 5 words to find such a skill on GitHub, repos: repositories you found yourself as
-  owner/name, else []}. Leave needs empty only when every step is plain thinking and writing."#;
+  owner/name, else []}. Leave needs empty only when every step is plain thinking and writing.
+- tools: where a ready-made program from GitHub would do a step's job better than Claude building
+  it again: scraping or searching a site, finding leads, converting files, checking a domain.
+  Prefer one that already exists over writing the work into a prompt, which costs more and is
+  worse. Only for agent steps. Each is {step: its id, search: 2 to 5 words to find the program on
+  GitHub, repos: repositories you know of as owner/name, else []}. Do not write `tools` or
+  `requires` in the flow: the app adds them once the person has read the program. Leave tools
+  empty when the job is thinking, writing or using a connector."#;
 
 /// What a flow file is made of, the same words the `flows` skill carries.
 pub(crate) const FILE_FORMAT: &str = include_str!("../builtin/flows/file-format.md");

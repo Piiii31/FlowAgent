@@ -7,6 +7,8 @@ export type SetupId = "claude" | "folder" | "run" | "github";
 export interface SetupInput {
   /** `null` while Claude Code is being checked. */
   claude: ClaudeStatus | null;
+  /** Whether a model from another provider (Gemini, Codex, a key, a local one) is ready. */
+  otherModel?: boolean;
   /** Whether a working folder was chosen, rather than the one made for them. */
   folderChosen: boolean;
   /** Whether there is a GitHub token. `null` until it is known. */
@@ -26,7 +28,9 @@ export interface SetupStep {
   action: string;
 }
 
-function claudeStep(claude: SetupInput["claude"]): SetupStep {
+const WHERE = "Or set up another model in Settings, under Other models.";
+
+function claudeStep(claude: SetupInput["claude"], otherModel = false): SetupStep {
   const step = (done: boolean, title: string, about: string, action = ""): SetupStep => ({
     id: "claude",
     done,
@@ -36,21 +40,30 @@ function claudeStep(claude: SetupInput["claude"]): SetupStep {
     action,
   });
   if (!claude) return step(false, "Checking Claude Code…", "It does the work in every step.");
+  if (claude.state === "ready") {
+    return step(true, "Claude Code is ready", `Version ${claude.version}, signed in.`);
+  }
+  // Another model can do the work, so a new person is not stuck.
+  if (otherModel) {
+    return step(
+      true,
+      "Another model is set up",
+      "Claude Code is not set up. The examples use Claude Code, so give their steps your other model.",
+    );
+  }
   switch (claude.state) {
-    case "ready":
-      return step(true, "Claude Code is ready", `Version ${claude.version}, signed in.`);
     case "signedOut":
-      return step(false, "Sign in to Claude Code", "Run claude auth login in a terminal.", "Open Settings");
+      return step(false, "Sign in to Claude Code", `Run claude auth login in a terminal. ${WHERE}`, "Open Settings");
     case "notFound":
-      return step(false, "Install Claude Code", "It does the work in every step.", "Open Settings");
+      return step(false, "Install Claude Code", `It does the work in every step. ${WHERE}`, "Open Settings");
     case "broken":
-      return step(false, "Claude Code did not answer", "Update it, or choose another file.", "Open Settings");
+      return step(false, "Claude Code did not answer", `Update it, or choose another file. ${WHERE}`, "Open Settings");
   }
 }
 
 export function setupSteps(input: SetupInput): SetupStep[] {
   return [
-    claudeStep(input.claude),
+    claudeStep(input.claude, input.otherModel),
     {
       id: "folder",
       done: input.folderChosen,

@@ -40,6 +40,10 @@ pub enum ConnectorError {
 pub trait Vault {
     fn get(&self, key: &str) -> Option<String>;
     fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    /// Forgets a key. One that is not there is already forgotten.
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.set(key, "")
+    }
 }
 
 /// The password store of this computer.
@@ -60,6 +64,16 @@ impl Vault for Keychain {
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
         Self::entry(key)?
             .set_password(value)
+            .map_err(|e| format!("The system keychain could not be used: {e}"))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        let entry = Self::entry(key)?;
+        if entry.get_password().is_err() {
+            return Ok(());
+        }
+        entry
+            .delete_credential()
             .map_err(|e| format!("The system keychain could not be used: {e}"))
     }
 }

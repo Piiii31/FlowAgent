@@ -1,7 +1,6 @@
 //! What the desktop app does that needs no window: history, schedules and
 //! creating flows. The command line uses the same code.
 
-pub mod apps;
 mod builtin;
 mod chat;
 mod claude_status;
@@ -18,7 +17,10 @@ mod hub;
 mod links;
 mod models;
 mod planner;
+mod profiles;
+pub mod providers;
 pub mod recovery;
+pub mod registry;
 mod run;
 mod runs;
 pub mod saver;
@@ -29,10 +31,13 @@ mod store;
 mod system;
 mod templates;
 mod token;
+pub mod tools;
 
 pub use builtin::{builtin_plugin, is_builtin_skill};
 pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
-pub use claude_status::{claude_status, parse_auth_status, ClaudeStatus};
+pub use claude_status::{
+    claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
+};
 pub use connectors::{
     claude_settings_file, filled_connector, keep_connector, needed_keys, parse_connector,
     read_claude_servers, readiness, resolve_connectors, save_keys, servers_of_claude,
@@ -44,7 +49,7 @@ pub use create::{
 pub use data::data_dir;
 pub use document::{pin_skills, problems, read_flow, write_flow};
 pub use favorites::{id_for, Favorite, Favorites};
-pub use files::{editable, inside, list_folder, make_folder, read_file, Entry, FileError, Preview};
+pub use files::{editable, inside, list_folder, make_folder, Entry, FileError};
 pub use finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader, Search};
 pub use github::{
     account, gist_file_name, is_github_link, publish_gist, Account, Api, GitHub, Published, Reply,
@@ -58,6 +63,7 @@ pub use hub::{global_skills, project_skills, web_hub};
 pub use links::is_claude_link;
 pub use models::{reading_choices, reading_model, ModelList, ReadingChoices};
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
+pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
 pub use run::{run_recorded, run_scheduled, run_scheduled_with, Outcome, CALL_TIMEOUT};
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};

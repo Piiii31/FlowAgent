@@ -71,14 +71,13 @@ describe("adding one flow to another", () => {
     const a = flow([], [], {
       requires: { skills: [skill], mcp: [{ name: "git", config: { v: 1 } }] },
     });
-    const b = flow([{ ...agent("b"), mcp: ["git"], may_change: ["git"] } as ReturnType<typeof agent>], [], {
+    const b = flow([{ ...agent("b"), mcp: ["git"] } as ReturnType<typeof agent>], [], {
       requires: { skills: [skill], mcp: [{ name: "git", config: { v: 2 } }] },
     });
     const { flow: both } = addFlow(a, b);
     expect(both.meta.requires.skills).toEqual([skill]);
     expect(both.meta.requires.mcp.map((s) => s.name)).toEqual(["git", "git-2"]);
     expect(step(both, "b").mcp).toEqual(["git-2"]);
-    expect((step(both, "b") as { may_change?: string[] }).may_change).toEqual(["git-2"]);
   });
 });
 

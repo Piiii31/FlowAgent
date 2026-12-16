@@ -10,6 +10,8 @@ export interface PickerOption {
   art?: ReactNode;
   /** Options with the same heading are listed together under it. */
   group?: string;
+  /** A small picture for that heading, taken from the first option under it. */
+  groupArt?: ReactNode;
 }
 
 /** One of several, from a list that has room for a picture and a line of words.
@@ -39,7 +41,12 @@ export function Picker(props: {
           <Select.Popup className="picker-popup nokey">
             {groups.map((group) => (
               <Select.Group key={group ?? ""}>
-                {group && <Select.GroupLabel className="picker-group">{group}</Select.GroupLabel>}
+                {group && (
+                  <Select.GroupLabel className="picker-group">
+                    {props.options.find((option) => option.group === group)?.groupArt}
+                    {group}
+                  </Select.GroupLabel>
+                )}
                 {props.options
                   .filter((option) => option.group === group)
                   .map((option) => (

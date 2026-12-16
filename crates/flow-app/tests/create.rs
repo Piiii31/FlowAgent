@@ -70,6 +70,11 @@ fn answer(flow: &str) -> String {
             { "step": "p", "search": "pausing", "repos": [] },
             { "step": "ghost", "search": "nothing", "repos": [] },
         ],
+        "tools": [
+            { "step": "a", "search": "news scraper", "repos": ["someone/scraper"] },
+            { "step": "p", "search": "pausing", "repos": [] },
+            { "step": "ghost", "search": "nothing", "repos": [] },
+        ],
     })
     .to_string()
 }
@@ -133,6 +138,21 @@ async fn claude_is_asked_with_the_choices_made_and_no_limits() {
 }
 
 #[tokio::test]
+async fn claude_is_told_to_ask_the_person_before_a_step_that_cannot_be_taken_back() {
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&request("answer my mail"), &engine).await.unwrap();
+
+    let prompt = &engine.asked()[0].prompt;
+    // The same rule is in the words of the flow file the `flows` skill carries.
+    assert!(
+        prompt.contains("checkpoint step before any step that sends, posts, deletes or pays"),
+        "{prompt}"
+    );
+    // `may_change` went with the apps: it is not something to tell Claude about.
+    assert!(!prompt.contains("may_change"), "{prompt}");
+}
+
+#[tokio::test]
 async fn what_claude_may_look_at_follows_the_switches() {
     let mut open = request("x");
     open.options.folder = true;
@@ -164,6 +184,10 @@ async fn a_good_plan_comes_back_with_the_skills_its_steps_need() {
     assert_eq!(proposal.needs.len(), 1);
     assert_eq!(proposal.needs[0].step, "a");
     assert_eq!(proposal.needs[0].repos, ["someone/skills"]);
+    // Only an agent step can take a program from GitHub.
+    assert_eq!(proposal.tools.len(), 1);
+    assert_eq!(proposal.tools[0].step, "a");
+    assert_eq!(proposal.tools[0].repos, ["someone/scraper"]);
 }
 
 #[tokio::test]
@@ -540,24 +564,12 @@ async fn claude_is_told_when_a_step_may_start_helpers() {
     assert!(prompt.contains("costs more"), "{prompt}");
 }
 
-/// One of the person's own apps, chosen for a flow.
+/// A connector chosen for a flow.
 fn chosen_app(name: &str) -> flow_core::McpServer {
     flow_core::McpServer {
         name: name.into(),
-        config: json!({ "app": "crm" }),
+        config: json!({ "command": "crm" }),
     }
-}
-
-/// What each step of the flow may change.
-fn may_change(flow: &flow_core::Flow) -> Vec<(String, Vec<String>)> {
-    flow.graph
-        .nodes
-        .iter()
-        .filter_map(|node| match &node.kind {
-            flow_core::NodeKind::Agent(a) => Some((node.id.clone(), a.may_change.clone())),
-            _ => None,
-        })
-        .collect()
 }
 
 #[tokio::test]
@@ -576,54 +588,5 @@ async fn claude_is_told_what_a_chosen_app_offers() {
     assert!(
         prompt.contains("customers is their app Customers, with list_customers (reads)"),
         "{prompt}"
-    );
-}
-
-#[tokio::test]
-async fn claude_cannot_let_a_new_flow_change_the_data_of_an_app() {
-    let mut chosen = request("x");
-    chosen.connectors = vec![chosen_app("customers")];
-    let file = with(
-        "{ id: a, type: agent, prompt: write, mcp: [customers], may_change: [customers] }",
-        "",
-    );
-    let engine = scripted(&[answer(&file)]);
-
-    let proposal = ask(&chosen, &engine).await.unwrap();
-
-    assert_eq!(may_change(&proposal.flow), [("a".to_string(), Vec::new())]);
-}
-
-#[test]
-fn a_change_keeps_what_the_person_switched_on_and_switches_on_nothing() {
-    let mut base = flow_core::parse(&flow_file(
-        "",
-        "id: a, type: agent, prompt: write, mcp: [notes], may_change: []",
-    ))
-    .unwrap();
-    base.meta.requires.mcp.push(chosen_app("notes"));
-    let file = flow_file(
-        "",
-        "id: a, type: agent, prompt: write, mcp: [notes], may_change: [notes] }\n  - { id: b, type: agent, prompt: more, mcp: [notes], may_change: [notes]",
-    );
-
-    let flow = changed_flow(&file, &base, &std::env::temp_dir(), &[], false).unwrap();
-    assert_eq!(
-        may_change(&flow),
-        [("a".to_string(), Vec::new()), ("b".to_string(), Vec::new())]
-    );
-
-    // The person had switched it on for `a`, so it stays there and only there.
-    let flow_core::NodeKind::Agent(a) = &mut base.graph.nodes[0].kind else {
-        panic!("not an agent");
-    };
-    a.may_change = vec!["notes".into()];
-    let flow = changed_flow(&file, &base, &std::env::temp_dir(), &[], false).unwrap();
-    assert_eq!(
-        may_change(&flow),
-        [
-            ("a".to_string(), vec!["notes".to_string()]),
-            ("b".to_string(), Vec::new())
-        ]
     );
 }

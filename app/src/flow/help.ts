@@ -16,13 +16,9 @@ export const WORDS: { word: string; means: string }[] = [
   { word: "Pause for me", means: "A step that stops the run until you approve." },
   { word: "Model", means: "Which Claude does a step. Haiku is the cheapest, Opus the most capable." },
   { word: "Spending limit", means: "A run stops when it has cost this much." },
-  {
-    word: "App",
-    means: "A small tool of your own that Claude builds. It runs in its own window and cannot reach FlowAgent or your files.",
-  },
 ];
 
-export type Place = "canvas" | "apps" | "skills" | "history" | "schedules" | "settings";
+export type Place = "canvas" | "skills" | "history" | "schedules" | "settings";
 
 /** One thing a person wants to do, asked the way they would ask it. */
 export interface HelpItem {
@@ -31,7 +27,7 @@ export interface HelpItem {
 }
 
 export interface Topic {
-  id: "flow" | "claude" | "run" | "apps" | "skills" | "share" | "money" | "wrong";
+  id: "flow" | "claude" | "models" | "run" | "skills" | "share" | "money" | "wrong";
   name: string;
   items: HelpItem[];
   /** Where these things are done, when it is one place. */
@@ -73,6 +69,19 @@ export const TOPICS: Topic[] = [
     ],
   },
   {
+    id: "models",
+    name: "Use other models",
+    place: { view: "settings", name: "Settings" },
+    items: [
+      q("Can a step use a model that is not Claude?", "Yes. Pick one in the step's model list, or write its name with the provider first, such as ollama:llama3.1:8b. A name with no provider is Claude, so flows made before work as they did."),
+      q("How do I use Gemini or Codex?", "Install their program, run it once in a terminal to sign in, then use a name such as gemini:gemini-2.5-pro. Settings, under Other models, says whether the program is found."),
+      q("How do I use my own API key?", "Open the card of OpenAI, OpenRouter or another company on Settings, under Other models, and paste the key. It is kept in this computer's keychain and is never shown again."),
+      q("How do I use a model on this computer?", "Start Ollama or LM Studio, then press Find models on its card. A model on your computer costs nothing."),
+      q("Can any model do things on my computer?", "Press Test this model on its card. It asks the model to use a small tool and says how it went. Small models often only answer questions."),
+      q("A model card is red.", "Its provider is not set up. Press the card, or Set up in the line over the canvas, to open Settings."),
+    ],
+  },
+  {
     id: "run",
     name: "Run and read results",
     place: { view: "history", name: "Runs" },
@@ -80,24 +89,8 @@ export const TOPICS: Topic[] = [
       q("How do I run a flow?", "Press Run, or Ctrl+Enter. The answers show under Results, and every run is kept under Runs."),
       q("How do I see what a step was asked?", "Under Logs, press a line about the step, then open What it was given."),
       q("How do I name, note or delete past runs?", "On Runs, open a run to name it, or tick several and press Delete."),
-      q("How do I run a flow at set times?", "Open the flow and choose Schedule. Schedules lists what runs on its own."),
+      q("How do I run a flow at set times?", "Open the flow and choose Schedule, or press Run every morning under Results after a run that worked. Schedules lists what runs on its own."),
       q("How do I let a step use helper agents?", "Turn it on in the step's settings. They show under it while it runs. Press one to read its task and answer."),
-    ],
-  },
-  {
-    id: "apps",
-    name: "Apps",
-    place: { view: "apps", name: "Apps" },
-    items: [
-      q("How do I make an app?", "Under Apps, press Build an app and say what you need. It is checked and tried before you get it."),
-      q("How do I change an app?", "Press Change on its card. What you saved in it stays, and Go back brings the version before."),
-      q("How do I give every app my own rules?", "On Settings, under Instructions for apps."),
-      q("How do I keep an app at hand?", "Press Pin to side bar on its card."),
-      q("How do I send an app to someone?", "Press Share. What you saved in it stays out unless you tick Include my data."),
-      q("How do I add an app I was sent?", "Press Add from a file, or drop the .flowapp file on the window. You read what it holds first."),
-      q("How do I use an app in a flow?", "Press the + under a step. It only reads until you turn on May change data. Undo changes to it on a run puts its data back."),
-      q("How do I run a flow from a button in an app?", "Press Choose flow on its card, then the button in the app. You see what would run and say yes each time."),
-      q("Can an app use the internet?", "It asks when you open it. Allow internet and Turn internet off on its card change your answer."),
     ],
   },
   {
@@ -106,8 +99,13 @@ export const TOPICS: Topic[] = [
     place: { view: "skills", name: "Skills" },
     items: [
       q("How do I find a skill for a step?", "Choose the step and press the search button under it. Press a dashed name to read that skill before it is added."),
-      q("How do I add a connector to a step?", "Press the + under the step. A red one is not ready: press it to see why."),
+      q("What are the cards under a step?", "The first card is the model the step asks. Each other card is a connector it may use, such as Gmail, with what it is for and a dot that says whether it answers. A red card is not ready: press it to see why. Hide them under View."),
+      q("How do I add a connector to a step?", "Press the + beside the model card under the step. A red card is not ready: press it to see why, or press Connect in the line over the canvas."),
+      q("How do I know what a flow reaches outside the app?", "The line at the bottom of the canvas says what it uses, such as Gmail and Google Calendar. Claude puts a step that asks you first before anything that sends, posts or deletes."),
       q("Which model reads new skills?", "Choose it on Settings, under Folders and defaults. Automatic is the cheapest one."),
+      q("Can a flow use a ready-made program from GitHub?", "Yes. When Claude plans a flow, it may offer a public program for a step, such as one that finds leads, instead of writing the work again. You read its page, its commit and each line it would run to set itself up, and tick it. Nothing is downloaded before you approve. It shows as a box-shaped card under the step."),
+      q("What does adding a program do on my computer?", "It downloads that one commit into FlowAgent's own folder, then runs its setup lines one at a time, without a shell. Unusual lines need your extra tick, and some, like curl or sudo, are never run. The step does not run the program itself: FlowAgent starts it, in its own folder, without your saved keys."),
+      q("A shared flow has a program I do not have. What do I do?", "Open the flow and read the Programs from GitHub part. Press Download and set up if you trust where it came from, then give it any key it reads. Until then the step's card is red and the run is blocked."),
     ],
   },
   {
@@ -123,7 +121,11 @@ export const TOPICS: Topic[] = [
     name: "Keep the cost low",
     place: { view: "settings", name: "Settings" },
     items: [
-      q("How do I stop a run costing too much?", "Set a spending limit on the flow. A run stops when it has cost that much."),
+      q("How do I stop a run costing too much?", "Set a spending limit on the flow. When a run gets near it you are told, and when it reaches it the run stops and asks. Nothing is lost: you can allow a little more, carry on with a cheaper model, or stop."),
+      q("Can I limit what I spend in a day or a month?", "Yes. On Settings, under Spending, set the most for a day and for a month. Once one is reached, starting a run asks you first."),
+      q("What will a run cost?", "The box that opens when you press Run says what the last runs of that flow cost, and how many tokens they used. A flow that never ran has no figure yet."),
+      q("How do I stop one step from going on and on?", "Turn on Developer mode on Settings. A step then has fields for the most turns, the longest time and the most tool calls. A step that makes the same tool call 8 times in a row is always stopped."),
+      q("Can I try a flow cheaply first?", "Yes. In the box that opens when you press Run, tick Try it small first. It runs a copy: the cheapest Claude model for every step, loops and debates cut short, and a stop at $0.25. The flow itself is not changed, and the run shows in Runs as a small try."),
       q("Which model should I pick?", "Haiku is the cheapest and Opus the most capable. Each step can have its own."),
       q("How do I use fewer tokens?", "Turn on Token saver on Settings, under Claude Code. It says what it runs before it does."),
     ],
@@ -134,8 +136,12 @@ export const TOPICS: Topic[] = [
     place: { view: "settings", name: "Settings" },
     items: [
       q("A step failed. Do I pay for everything again?", "No. Press Run again from on Results or on Runs. Finished steps that have not changed are kept, not paid for again."),
-      q("Claude Code is not connected.", "Open Settings and look under Claude Code. It says what is wrong."),
-      q("A connector is red.", "It is not ready. Press it to see why."),
+      q("How do I find out what is not set up?", "On Home, press Check my setup. It lists Claude Code, your folder, other models, GitHub, and the connectors and programs of the open flow, and says which need you. It costs nothing."),
+      q("Claude Code is not connected.", "Open Settings and look under Claude Code. It says what is wrong. If you use another model, set it up under Other models and give the steps that model."),
+      q("A connector is red.", "It is not ready. Press its card to see why, or press Connect in the line over the canvas."),
+      q("My Claude limit ran out in the middle of a run.", "The run stops and asks. Nothing is lost: the steps that finished and what the stopped step had done are kept. Choose to wait, to try again, or to carry on as another account or model."),
+      q("How do I carry on as another Claude account?", "Add the account on Settings, under Accounts, and sign in to it. When a limit stops a step, pick it in the box that opens."),
+      q("A schedule hit the limit while I was away.", "It waits as long as Settings, under Accounts, allows. Then it stops and keeps what it did. Press Continue on Runs to go on from there."),
     ],
   },
 ];

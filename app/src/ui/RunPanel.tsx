@@ -2,13 +2,15 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useContext, useEffect, useRef, useState } from "react";
 import { api, type RunRecord } from "../api";
 import { ago, fileName, money, readable, shortTokens } from "../flow/form";
-import { explain, finalSteps, progress, resumeFrom, type Fix } from "../flow/result";
+import { meterOf } from "../flow/spending";
+import { continueStep, explain, finalSteps, progress, type Fix } from "../flow/result";
 import type { LogLine, NodeRun, RunState } from "../flow/runState";
 import type { Graph } from "../flow/types";
 import { Details, STATUS, type RanFlow } from "../screens/History";
 import { Developer } from "./developer";
 import { Dialog } from "./Dialog";
 import {
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -24,7 +26,6 @@ import {
 import { IconButton } from "./kit/IconButton";
 import { Given } from "./Given";
 import { showToast } from "./kit/toasts";
-import { UndoChanges } from "./UndoChanges";
 import { Reader, ReadingToggle } from "./Reader";
 import type { Resume } from "./RunDialog";
 import { useReading, type Reading } from "./reading";
@@ -52,6 +53,7 @@ const PAST: Record<RunRecord["status"], LogLine["kind"]> = {
   succeeded: "done",
   failed: "failed",
   cancelled: "skipped",
+  paused: "waiting",
 };
 
 const FIX: Record<Fix, string> = {
@@ -60,6 +62,8 @@ const FIX: Record<Fix, string> = {
   limit: "Change the limit",
   retry: "Run again",
   token: "Open Settings",
+  provider: "Set up the model",
+  program: "Set up the program",
 };
 
 interface Props {
@@ -79,6 +83,8 @@ interface Props {
   /** Picks this run up from a step, keeping what had finished. */
   onResume: (from: string) => void;
   onShare: () => void;
+  /** Opens the schedule form, so the flow can run by itself every morning. */
+  onSchedule: () => void;
   onFix: (fix: Fix) => void;
   onOpenPast: (from: RanFlow) => void;
   onRunPast: (from: RanFlow, inputs: Record<string, string>, resume?: Resume) => void;
@@ -88,6 +94,7 @@ interface Props {
 export function RunPanel(props: Props) {
   const { run, graph, open } = props;
   const running = run?.status === "running";
+  const meter = run && meterOf(run);
   const step =
     run &&
     progress(
@@ -130,8 +137,25 @@ export function RunPanel(props: Props) {
                 {HEADLINE[run.status]}
               </strong>
               <span className="hint">
-                {running && step ? `step ${step.at} of ${step.of}, ${money(run.cost)} so far` : money(run.cost)}
+                {running && step
+                  ? `step ${step.at} of ${step.of}, ${meter ? meter.words : `${money(run.cost)} so far`}`
+                  : meter
+                    ? meter.words
+                    : money(run.cost)}
               </span>
+              {meter && (
+                <span
+                  className={`meter meter-${meter.level}`}
+                  role="meter"
+                  aria-label="Spent of what the run may spend"
+                  aria-valuemin={0}
+                  aria-valuemax={run.cap!}
+                  aria-valuenow={Math.min(run.spent, run.cap!)}
+                  aria-valuetext={meter.words}
+                >
+                  <span style={{ width: `${Math.round(meter.share * 100)}%` }} />
+                </span>
+              )}
             </>
           )}
           {running ? (
@@ -191,16 +215,7 @@ export function RunPanel(props: Props) {
 function Result(props: Props & { run: RunState }) {
   const { run, graph, name, onRunAgain, onShare, onFix } = props;
   const running = run.status === "running";
-  const from =
-    run.status === "failed" || run.status === "cancelled"
-      ? resumeFrom(
-          graph.nodes.map(({ id, type }) => ({
-            id,
-            status: run.nodes[id]?.status,
-            keepable: type !== "checkpoint",
-          })),
-        )
-      : null;
+  const next = continueStep(run, graph.nodes);
   const ids = Object.keys(run.nodes);
   const failed = ids.find((id) => run.nodes[id].status === "failed");
   const problem = run.error ?? (failed ? run.nodes[failed].error : undefined);
@@ -299,13 +314,18 @@ function Result(props: Props & { run: RunState }) {
           <button type="button" className="btn btn-small" disabled={!whole} onClick={save}>
             Save to file…
           </button>
-          {from && run.id && (
+          {next && run.id && (
             <button
               type="button"
               className="btn btn-small btn-primary"
-              onClick={() => props.onResume(from)}
+              title={
+                next.limit
+                  ? "Goes on where the limit stopped it. Nothing that was done is done again."
+                  : undefined
+              }
+              onClick={() => props.onResume(next.step)}
             >
-              Run again from {from}
+              {next.limit ? "Continue" : "Run again from"} {next.step}
             </button>
           )}
           <button type="button" className="btn btn-small" onClick={onRunAgain}>
@@ -314,7 +334,16 @@ function Result(props: Props & { run: RunState }) {
           <button type="button" className="btn btn-small" onClick={onShare}>
             Share flow
           </button>
-          {run.id && <UndoChanges run={run.id} status={run.status} />}
+          {run.status === "succeeded" && (
+            <button
+              type="button"
+              className="btn btn-small"
+              title="Opens the schedule form. The flow then runs by itself, and you read the answer in Runs."
+              onClick={props.onSchedule}
+            >
+              <CalendarClock size={14} aria-hidden="true" /> Run every morning
+            </button>
+          )}
         </footer>
       )}
       {larger && (

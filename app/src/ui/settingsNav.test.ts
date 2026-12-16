@@ -30,6 +30,11 @@ describe("the sections", () => {
   it("each have a name and a different id", () => {
     expect(new Set(SECTIONS.map((s) => s.id)).size).toBe(SECTIONS.length);
     expect(SECTIONS.every((s) => s.name.length > 0)).toBe(true);
-    expect(SECTIONS).toHaveLength(8);
+    expect(SECTIONS).toHaveLength(11);
+  });
+
+  it("puts spending right after accounts", () => {
+    const ids = SECTIONS.map((s) => s.id);
+    expect(ids.indexOf("spending")).toBe(ids.indexOf("accounts") + 1);
   });
 });

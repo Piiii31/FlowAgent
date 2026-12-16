@@ -24,6 +24,21 @@ describe("the steps to set FlowAgent up", () => {
     expect(first({ state: "broken", message: "x" })).toMatchObject({ done: false, title: "Claude Code did not answer" });
   });
 
+  it("counts another model that is set up, and says what that means", () => {
+    const first = setupSteps({ ...all, claude: { state: "notFound" }, otherModel: true })[0];
+    expect(first).toMatchObject({ done: true, title: "Another model is set up", action: "" });
+    expect(first.about).toMatch(/Claude Code/);
+  });
+
+  it("still asks for Claude Code when nothing else is ready", () => {
+    expect(setupSteps({ ...all, claude: { state: "notFound" }, otherModel: false })[0].done).toBe(false);
+  });
+
+  it("says in the first step where a model can come from", () => {
+    const first = setupSteps({ ...all, claude: { state: "notFound" } })[0];
+    expect(first.about).toMatch(/Other models/);
+  });
+
   it("offers a button for each thing still to do", () => {
     const steps = setupSteps({ claude: ready, folderChosen: false, github: false, ran: false });
     expect(steps.map((s) => [s.id, s.done, s.action])).toEqual([

@@ -40,7 +40,19 @@ const WORDS: [string, string[]][] = [
   ["skills", ["skills", "participants.skills"]],
   ["connectors", ["mcp", "participants.mcp"]],
   ["who takes part", ["participants.role", "participants.length"]],
-  ["settings", ["strategy", "max_iterations", "max_rounds", "stop", "budget_usd"]],
+  [
+    "settings",
+    [
+      "strategy",
+      "max_iterations",
+      "max_rounds",
+      "stop",
+      "budget_usd",
+      "max_turns",
+      "timeout_minutes",
+      "max_tool_calls",
+    ],
+  ],
 ];
 
 function value(node: FlowNode, field: string): string {

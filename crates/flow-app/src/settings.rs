@@ -1,7 +1,9 @@
 //! What a person chose for the app, kept as one small file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use flow_agent::Price;
 use flow_runner::ClaudeCli;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,8 @@ pub struct Settings {
     pub spacing: Spacing,
     pub reduce_motion: bool,
     pub canvas_grid: bool,
+    /// Draws the model and the connectors of a step as cards under it.
+    pub tool_cards: bool,
     /// Shows the technical settings. It hides nothing about safety when off.
     pub developer_mode: bool,
     pub welcome_done: bool,
@@ -52,16 +56,30 @@ pub struct Settings {
     pub default_model: Option<String>,
     /// The limit a new flow starts with. `None`, the default, is "no limit".
     pub new_flow_budget_usd: Option<f64>,
+    /// The most to spend in a day, counted from the runs kept. Starting a run asks
+    /// first once it is reached. `None` is no limit.
+    pub daily_limit_usd: Option<f64>,
+    /// The same for a month.
+    pub monthly_limit_usd: Option<f64>,
     /// Where `claude` is, when it should not be looked for.
     pub claude_path: Option<String>,
     /// Which model reads skills. `None` is the cheapest Claude Code offers.
     pub reading_model: Option<String>,
     /// Runs Microsoft's TokenEconomizer with chats and runs; see `saver.rs`.
     pub token_saver: bool,
-    /// The apps shown in the side bar, by id.
-    pub pinned_apps: Vec<String>,
-    /// The person's own rules for the apps Claude builds.
-    pub app_instructions: String,
+    /// How long, in all, a run nobody watches waits for a limit to lift before
+    /// it gives up on the step. Zero never waits.
+    pub unattended_wait_minutes: u32,
+    /// Where a provider is, by its name, when it is not where it usually is:
+    /// a model server on another computer, or a gateway.
+    pub provider_addresses: BTreeMap<String, String>,
+    /// How much a model run by FlowAgent can read at once, in tokens.
+    pub agent_context_tokens: u32,
+    /// Prices set by hand, by `provider:model`, in dollars for a million tokens.
+    pub model_prices: BTreeMap<String, Price>,
+    /// The models looked up on each provider, by its name, so that a step can
+    /// pick one without asking the server again.
+    pub provider_models: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Settings {
@@ -72,6 +90,7 @@ impl Default for Settings {
             spacing: Spacing::default(),
             reduce_motion: false,
             canvas_grid: true,
+            tool_cards: true,
             developer_mode: false,
             welcome_done: false,
             notify_when_done: true,
@@ -79,11 +98,16 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             default_model: Some("sonnet".into()),
             new_flow_budget_usd: None,
+            daily_limit_usd: None,
+            monthly_limit_usd: None,
             claude_path: None,
             reading_model: None,
             token_saver: false,
-            pinned_apps: Vec::new(),
-            app_instructions: String::new(),
+            unattended_wait_minutes: 180,
+            provider_addresses: BTreeMap::new(),
+            agent_context_tokens: 32_000,
+            model_prices: BTreeMap::new(),
+            provider_models: BTreeMap::new(),
         }
     }
 }

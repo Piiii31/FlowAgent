@@ -141,21 +141,22 @@ fn a_step_that_may_start_helpers_says_so() {
 }
 
 #[test]
-fn your_apps_are_told_apart_from_connectors() {
+fn a_tool_is_spelled_out_with_the_code_it_would_install_and_start() {
     let f = flow(
-        "requires: {mcp: [{name: web, config: {url: 'https://x.test/'}}, {name: crm, config: {app: customers}}, {name: idle, config: {app: idle}}]}",
-        "nodes: [{id: a, type: agent, prompt: x, mcp: [web, crm]},{id: l, type: loop, max_iterations: 2, until: u, body: {nodes: [{id: b, type: agent, prompt: x, mcp: [crm], may_change: [crm]}]}}]",
+        "requires: {tools: [{name: leads, repo: o/r, ref: 0123456789abcdef0123456789abcdef01234567, about: Finds shops, setup: ['pip install -r requirements.txt', 'make'], run: python main.py, env: [LEADS_KEY]}]}",
+        "nodes: [{id: a, type: agent, prompt: x, tools: [leads]},{id: b, type: agent, prompt: y}]",
     );
     let info = describe(&f, std::path::Path::new("."));
-    let names: Vec<&str> = info.mcp.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["web"]);
-    // One nothing uses is not asked about.
-    assert_eq!(info.apps.len(), 1);
-    let used = &info.apps[0];
-    assert_eq!(
-        (used.connector.as_str(), used.app.as_str()),
-        ("crm", "customers")
-    );
-    assert_eq!(used.steps, ["a", "b"]);
-    assert_eq!(used.changing, ["b"]);
+    let tool = &info.tools[0];
+    assert_eq!(tool.name, "leads");
+    assert_eq!(tool.repo, "o/r");
+    assert_eq!(tool.about, "Finds shops");
+    assert_eq!(tool.run, "python main.py");
+    assert_eq!(tool.env, ["LEADS_KEY"]);
+    assert_eq!(tool.used_by, ["a"]);
+    // Each setup line is told apart by how ordinary it is.
+    assert_eq!(tool.setup[0].line, "pip install -r requirements.txt");
+    assert_eq!(tool.setup[0].judged, "usual");
+    assert_eq!(tool.setup[1].judged, "unusual");
+    assert!(tool.setup[1].why.contains("usual"), "{}", tool.setup[1].why);
 }

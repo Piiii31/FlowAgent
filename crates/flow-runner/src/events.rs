@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+use crate::limit::RateLimit;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClaudeEvent {
     Init {
@@ -15,6 +17,8 @@ pub enum ClaudeEvent {
         input: Value,
     },
     PermissionDenied(String),
+    /// What the account's allowance looks like now.
+    RateLimit(RateLimit),
     /// The step started a helper. `id` names it from here on.
     HelperStarted {
         id: String,
@@ -81,6 +85,21 @@ pub fn parse_line(line: &str) -> Option<ClaudeEvent> {
             }),
             _ => None,
         },
+        "rate_limit_event" => {
+            // Older and newer versions put the report in different places.
+            let info = if v["rate_limit_info"].is_object() {
+                &v["rate_limit_info"]
+            } else {
+                &v
+            };
+            let status = info["status"].as_str()?;
+            Some(ClaudeEvent::RateLimit(RateLimit {
+                rejected: status.starts_with("rejected") || status == "blocked",
+                resets_at: info["resetsAt"]
+                    .as_u64()
+                    .or_else(|| info["resets_at"].as_u64()),
+            }))
+        }
         "user" => helper_answer(&v),
         "stream_event" => v["event"]["delta"]["text"]
             .as_str()

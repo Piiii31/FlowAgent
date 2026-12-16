@@ -57,6 +57,45 @@ pub struct Requires {
     pub skills: Vec<SkillRef>,
     #[serde(default)]
     pub mcp: Vec<McpServer>,
+    /// Programs from GitHub that steps may start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolRef>,
+}
+
+impl ToolRef {
+    /// Where the tool is installed, inside the tools folder: its name and the
+    /// start of its commit, so that two versions never share a folder.
+    pub fn folder_name(&self) -> String {
+        let short: String = self.git_ref.chars().take(7).collect();
+        format!("{}-{short}", self.name)
+    }
+}
+
+/// A public GitHub repository that does a job for a step, at one commit. The
+/// person approves the setup lines before anything is installed, and a step
+/// reaches the tool through a connector FlowAgent serves, never through Bash.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRef {
+    /// Also the name of its folder, and what a step lists in `tools`.
+    pub name: String,
+    /// `owner/name` on GitHub.
+    pub repo: String,
+    /// A full commit.
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// What it does, in a few plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Lines to run once, one program each, from the tool's folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
+    /// How a step starts it. What the step passes is added at the end.
+    pub run: String,
+    /// Names of variables it reads, such as an API key. The person gives the
+    /// values; they are never written in the flow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,17 +112,6 @@ pub struct SkillRef {
 pub struct McpServer {
     pub name: String,
     pub config: serde_json::Value,
-}
-
-impl McpServer {
-    /// The id of the app of FlowAgent's this stands for, when its settings are
-    /// `{app: id}` and nothing else.
-    pub fn app(&self) -> Option<&str> {
-        match self.config.as_object() {
-            Some(config) if config.len() == 1 => config.get("app")?.as_str(),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,11 +191,24 @@ pub struct AgentNode {
     /// Names from `requires.mcp` that this node may talk to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,
-    /// Apps in `mcp` whose data this step may change. It only reads the others.
+    /// Names from `requires.tools` that this node may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// Flows saved when FlowAgent had apps name the apps a step may change. Apps
+    /// are gone, so the old words are read and left out when the flow is saved.
+    #[serde(default, skip_serializing)]
     pub may_change: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+    /// The most turns Claude may take in this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    /// How long this step may run, in minutes, before it is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<u32>,
+    /// The most tool calls this step may make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tool_calls: Option<u32>,
 }
 
 /// The values a step's `effort` may take.

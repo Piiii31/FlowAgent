@@ -14,6 +14,6 @@ test("every kind of step the canvas names is explained", () => {
 test("every meaning is a whole sentence", () => {
   for (const { means } of WORDS) expect(means).toMatch(/^[A-Z].*\.$/);
 });
-test("an app is explained", () => {
-  expect(WORDS.map((w) => w.word)).toContain("App");
+test("apps are no longer explained, as they were removed", () => {
+  expect(WORDS.map((w) => w.word)).not.toContain("App");
 });

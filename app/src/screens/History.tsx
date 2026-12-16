@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useState, type FormEvent }
 import { api, type RunRecord } from "../api";
 import { ago, money, shortTokens } from "../flow/form";
 import { helperWords } from "../flow/helpers";
-import { filterRuns, isLocked, runCounts, runLabel, toggled, type Which } from "../flow/runs";
+import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, type Which } from "../flow/runs";
 import { Dialog } from "../ui/Dialog";
 import { Developer } from "../ui/developer";
 import { Given } from "../ui/Given";
@@ -11,6 +11,7 @@ import {
   CalendarClock,
   Check,
   LoaderCircle,
+  Pause,
   Pencil,
   RefreshCw,
   Search,
@@ -22,11 +23,9 @@ import {
 } from "../ui/icons";
 import { IconButton } from "../ui/kit/IconButton";
 import { showToast } from "../ui/kit/toasts";
-import { UndoChanges } from "../ui/UndoChanges";
 import { Waves } from "../ui/Waves";
 import { Reader, ReadingToggle } from "../ui/Reader";
 import { useReading } from "../ui/reading";
-import { resumeFrom } from "../flow/result";
 import type { Resume } from "../ui/RunDialog";
 
 export const STATUS = {
@@ -34,6 +33,7 @@ export const STATUS = {
   succeeded: "Finished",
   failed: "Failed",
   cancelled: "Stopped",
+  paused: "Paused at a limit",
 };
 
 const BADGES: Record<RunRecord["status"], [IconType, "lime" | "rose" | "amber"]> = {
@@ -41,6 +41,7 @@ const BADGES: Record<RunRecord["status"], [IconType, "lime" | "rose" | "amber"]>
   failed: [X, "rose"],
   cancelled: [Square, "amber"],
   running: [LoaderCircle, "lime"],
+  paused: [Pause, "amber"],
 };
 
 const CHIPS: [Which, string][] = [
@@ -310,12 +311,7 @@ export function Details({
   const [helped, setHelped] = useState<string | null>(null);
   const helpers = run.nodes.find((node) => node.id === helped)?.helpers;
   const inputs = Object.entries(run.inputs);
-  const from =
-    run.status === "failed" || run.status === "cancelled"
-      ? resumeFrom(
-          run.nodes.map(({ id, status, fingerprint }) => ({ id, status, keepable: !!fingerprint })),
-        )
-      : null;
+  const next = continueAt(run);
   const locked = isLocked(run, Date.now());
 
   const save = async (event: FormEvent) => {
@@ -412,20 +408,25 @@ export function Details({
                 Open as it ran
               </button>
             )}
-            {from && (
+            {next && (
               <button
                 type="button"
                 className="btn btn-small btn-primary"
+                title={
+                  next.limit
+                    ? "Goes on where the limit stopped it. Nothing that was done is done again."
+                    : undefined
+                }
                 onClick={() =>
                   onRunAgain(run, run.inputs, {
                     run: run.id,
-                    from,
+                    from: next.step,
                     folder: run.workdir,
                     userSettings: run.user_settings === true,
                   })
                 }
               >
-                Run again from {from}
+                {next.limit ? "Continue" : "Run again from"} {next.step}
               </button>
             )}
             <button
@@ -441,7 +442,6 @@ export function Details({
             This run is from before flows were kept with runs, so it cannot be opened from here.
           </span>
         )}
-        {run.status !== "running" && <UndoChanges run={run.id} />}
         {onDelete && (
           <button type="button" className="btn btn-small btn-danger ml-auto" disabled={locked} onClick={onDelete}>
             <Trash2 size={15} aria-hidden="true" /> Delete

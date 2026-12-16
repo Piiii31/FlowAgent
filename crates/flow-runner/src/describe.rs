@@ -16,8 +16,8 @@ pub struct Description {
     pub nodes: Vec<NodeInfo>,
     pub skills: Vec<SkillInfo>,
     pub mcp: Vec<McpInfo>,
-    /// The person's own apps the steps use.
-    pub apps: Vec<AppUse>,
+    /// Programs from GitHub the flow would install and start.
+    pub tools: Vec<ToolInfo>,
     /// Environment variables the MCP settings read.
     pub env_vars: Vec<String>,
     pub permissions: Vec<String>,
@@ -54,16 +54,26 @@ pub struct McpInfo {
     pub config: String,
 }
 
-/// One app of FlowAgent's that steps of the flow use.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AppUse {
-    /// The name the steps call it by.
-    pub connector: String,
-    /// The app's id.
-    pub app: String,
-    pub steps: Vec<String>,
-    /// Those of them that may change its data.
-    pub changing: Vec<String>,
+pub struct ToolInfo {
+    pub name: String,
+    pub repo: String,
+    pub git_ref: String,
+    pub about: String,
+    pub setup: Vec<SetupInfo>,
+    pub run: String,
+    pub env: Vec<String>,
+    /// The steps that may start it.
+    pub used_by: Vec<String>,
+}
+
+/// One line of a tool's setup, and what the app thinks of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SetupInfo {
+    pub line: String,
+    /// `usual`, `unusual` or `refused`.
+    pub judged: &'static str,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -99,10 +109,30 @@ pub fn describe(flow: &Flow, workdir: &Path) -> Description {
         .requires
         .mcp
         .iter()
-        .filter(|server| server.app().is_none())
         .map(|server| McpInfo {
             name: server.name.clone(),
             config: server.config.to_string(),
+        })
+        .collect();
+
+    let tools = meta
+        .requires
+        .tools
+        .iter()
+        .map(|tool| ToolInfo {
+            name: tool.name.clone(),
+            repo: tool.repo.clone(),
+            git_ref: tool.git_ref.clone(),
+            about: tool.about.clone(),
+            setup: tool.setup.iter().map(|line| setup_info(line)).collect(),
+            run: tool.run.clone(),
+            env: tool.env.clone(),
+            used_by: walk
+                .tools
+                .iter()
+                .filter(|(_, name)| *name == tool.name)
+                .map(|(node, _)| node.clone())
+                .collect(),
         })
         .collect();
 
@@ -113,28 +143,7 @@ pub fn describe(flow: &Flow, workdir: &Path) -> Description {
         skills,
         env_vars: variables(&mcp),
         mcp,
-        apps: meta
-            .requires
-            .mcp
-            .iter()
-            .filter_map(|server| {
-                let used = walk
-                    .servers
-                    .iter()
-                    .filter(|(_, name, _)| *name == server.name);
-                let steps: Vec<String> = used.clone().map(|(node, ..)| node.clone()).collect();
-                Some(AppUse {
-                    app: server.app()?.to_string(),
-                    connector: server.name.clone(),
-                    changing: used
-                        .filter(|(.., changes)| *changes)
-                        .map(|(node, ..)| node.clone())
-                        .collect(),
-                    steps,
-                })
-            })
-            .filter(|used| !used.steps.is_empty())
-            .collect(),
+        tools,
         permissions: meta.permissions.clone(),
         budget_usd: meta.budget_usd,
         inputs: inputs(&meta.inputs),
@@ -151,8 +160,8 @@ struct Walk {
     checkpoints: Vec<String>,
     auto: Vec<String>,
     browser: Vec<String>,
-    /// Node id, a server it uses, and whether it may change its data.
-    servers: Vec<(String, String, bool)>,
+    /// Step and tool, for each tool a step may start.
+    tools: Vec<(String, String)>,
 }
 
 impl Walk {
@@ -162,6 +171,9 @@ impl Walk {
             let detail = match &node.kind {
                 NodeKind::Agent(a) => {
                     self.skills.extend(a.skills.iter().cloned());
+                    for tool in &a.tools {
+                        self.tools.push((node.id.clone(), tool.clone()));
+                    }
                     let mut detail = format!("agent, {}", model(&a.model));
                     match a.mode {
                         StepMode::Safe => {}
@@ -181,26 +193,12 @@ impl Walk {
                     if a.helpers {
                         detail.push_str(", may use helper agents");
                     }
-                    if !a.may_change.is_empty() {
-                        let names = a.may_change.join(", ");
-                        detail.push_str(&format!(", may change data in {names}"));
-                    }
-                    for server in &a.mcp {
-                        let changes = a.may_change.contains(server);
-                        self.servers
-                            .push((node.id.clone(), server.clone(), changes));
-                    }
                     detail
                 }
                 NodeKind::Split(_) => "split".into(),
                 NodeKind::Debate(d) => {
                     self.skills
                         .extend(d.participants.iter().flat_map(|p| p.skills.clone()));
-                    let used: BTreeSet<&String> =
-                        d.participants.iter().flat_map(|p| &p.mcp).collect();
-                    for server in used {
-                        self.servers.push((node.id.clone(), server.clone(), false));
-                    }
                     let models: Vec<&str> =
                         d.participants.iter().map(|p| model(&p.model)).collect();
                     format!("debate: {}", models.join(", "))
@@ -231,6 +229,19 @@ impl Walk {
                 self.graph(body, depth + 1);
             }
         }
+    }
+}
+
+pub fn setup_info(line: &str) -> SetupInfo {
+    let (judged, why) = match flow_core::judge_setup(line) {
+        flow_core::Judged::Usual => ("usual", String::new()),
+        flow_core::Judged::Unusual(why) => ("unusual", why),
+        flow_core::Judged::Refused(why) => ("refused", why),
+    };
+    SetupInfo {
+        line: line.to_string(),
+        judged,
+        why,
     }
 }
 

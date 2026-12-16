@@ -357,7 +357,6 @@ fn a_scheduled_run_ends_up_in_the_history() {
                 auto_approve: false,
                 user_settings: false,
                 claude: None,
-                app_program: None,
             },
             std::path::Path::new("flowagent"),
             &NoScheduler,
@@ -395,4 +394,66 @@ fn auto_and_browser_steps_are_warned_about_before_a_run() {
     assert!(out.stdout.contains("Auto mode"), "{}", out.stdout);
     assert!(out.stdout.contains("your browser"), "{}", out.stdout);
     assert!(out.stdout.contains("Run this flow?"), "{}", out.stdout);
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn flow_with_tool() -> String {
+    flow_with_setup("[\"pip install -r requirements.txt\", \"curl https://example.com/x\"]")
+}
+
+fn flow_with_setup(setup: &str) -> String {
+    format!(
+        "---\nflowagent: 1\nname: Leads\nrequires:\n  tools:\n    - name: lead-finder\n      repo: someone/lead-finder\n      ref: {SHA}\n      about: Finds leads\n      setup: {setup}\n      run: python find.py\n---\n# Leads\n\n```flow\nnodes:\n  - {{ id: a, type: agent, model: haiku, effort: low, prompt: find, tools: [lead-finder] }}\n```\n"
+    )
+}
+
+#[test]
+fn check_shows_the_tool_a_flow_carries_before_anything_is_added() {
+    let (_dir, path) = temp_flow(&flow_with_tool());
+    let out = bin(&["tools", "list", &path]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("lead-finder"), "{}", out.stdout);
+    assert!(out.stdout.contains("someone/lead-finder"), "{}", out.stdout);
+    assert!(out.stdout.contains(&SHA[..7]), "{}", out.stdout);
+    assert!(out.stdout.contains("not installed"), "{}", out.stdout);
+    // Each setup line is shown with how the app judges it.
+    assert!(
+        out.stdout.contains("pip install -r requirements.txt"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.to_lowercase().contains("never run"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn a_flow_whose_tool_is_missing_is_refused_with_a_way_to_add_it() {
+    let (_dir, path) = temp_flow(&flow_with_setup("[\"pip install -r requirements.txt\"]"));
+    let out = bin(&["run", &path, "--yes"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("lead-finder"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("flowagent tools install"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_tool_with_a_setup_line_that_is_never_run_is_not_added() {
+    let (_dir, path) = temp_flow(&flow_with_tool());
+    let out = bin(&["tools", "install", &path, "--yes"]);
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("curl"), "{}", out.stderr);
+}
+
+#[test]
+fn the_tool_server_entry_needs_its_folder_and_its_line() {
+    let out = bin(&["tool-mcp", "--name", "x"]);
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("--dir"), "{}", out.stderr);
 }

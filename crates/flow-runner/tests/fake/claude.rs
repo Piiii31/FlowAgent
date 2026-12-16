@@ -293,6 +293,8 @@ fn main() {
     }
     let mut prompt = String::new();
     std::io::stdin().read_to_string(&mut prompt).unwrap();
+    // An answer that says what it cost.
+    let costly = prompt.starts_with("costly");
 
     if std::env::args().any(|arg| arg == "flowagent-check") {
         let text = std::fs::read_to_string(config_path().unwrap()).unwrap();
@@ -336,6 +338,37 @@ fn main() {
         eprintln!("Not logged in");
         std::process::exit(1);
     }
+    if prompt == "limit" {
+        line(json!({ "type": "rate_limit_event", "rate_limit_info":
+            { "status": "rejected", "resetsAt": 1_900_000_000u64, "rateLimitType": "five_hour" } }));
+        line(
+            json!({ "type": "result", "subtype": "success", "is_error": true,
+            "result": "You've hit your limit · resets 3pm" }),
+        );
+        return;
+    }
+    // Calls the same tool again and again, then waits: only a guard ends it.
+    if prompt == "stuck" {
+        for n in 0..12 {
+            line(json!({ "type": "assistant", "message": { "content": [
+                { "type": "tool_use", "id": format!("t{n}"), "name": "Bash",
+                  "input": { "command": "npm test" } },
+            ] } }));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    // Writes half an answer, then reaches the money it was allowed.
+    if prompt == "budget-cost" {
+        line(json!({ "type": "stream_event", "event": { "delta": { "text": "half of it" } } }));
+        line(
+            json!({ "type": "result", "subtype": "error_max_budget_usd", "is_error": true,
+            "total_cost_usd": 0.5 }),
+        );
+        std::process::exit(1);
+    }
+    if prompt == "account" {
+        prompt = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "unset".into());
+    }
     if prompt == "budget" {
         println!(r#"{{"type":"result","subtype":"error_max_budget_usd","is_error":true}}"#);
         std::process::exit(1);
@@ -372,6 +405,9 @@ fn main() {
     let delta =
         serde_json::json!({ "type": "stream_event", "event": { "delta": { "text": prompt } } });
     println!("{delta}");
-    let result = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": prompt });
+    let mut result = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": prompt });
+    if costly {
+        result["total_cost_usd"] = json!(0.2);
+    }
     println!("{result}");
 }

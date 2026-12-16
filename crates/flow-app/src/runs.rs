@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flow_core::{to_markdown, Flow};
-use flow_runner::{preflight, Approver, Checkpoint, Engine, Hooked, RunEvent, RunOptions};
+use flow_runner::{
+    preflight, unix_now, wait_for, Approver, Checkpoint, Engine, Hooked, LimitChoice, LimitGate,
+    Paused, RunEvent, RunOptions, Spend,
+};
 use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
-use crate::apps::{connect_apps, tidy_copies};
+use crate::connectors::Keychain;
 use crate::history::{History, NewRun, RunStatus, Trigger};
 use crate::run::{run_recorded, CALL_TIMEOUT};
+use crate::tools::with_tools;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -30,6 +34,26 @@ pub enum Update {
         input: String,
         /// `input` is Claude's plan for this step.
         plan: bool,
+    },
+    /// A step ran into a limit. The run waits until `choose` is called, and keeps
+    /// everything it has done meanwhile.
+    Paused {
+        run: String,
+        node: String,
+        /// Unix seconds, when anything said when it lifts.
+        resets_at: Option<u64>,
+        reason: String,
+        /// Set when a spending limit stopped the step, not an account's.
+        spend: Option<Spend>,
+        /// The model that ran out.
+        model: Option<String>,
+    },
+    /// A paused step is waiting for the limit to lift. It can still be told to go on.
+    Waiting {
+        run: String,
+        node: String,
+        /// Unix seconds.
+        until: u64,
     },
     /// The last update of a run.
     Done {
@@ -54,17 +78,15 @@ pub struct StartRun {
     pub hooked: Option<Hooked>,
     /// An earlier run whose finished steps are kept where they have not changed.
     pub resume: Option<String>,
-    /// The program that answers for your apps: the FlowAgent app.
-    pub app_program: Option<PathBuf>,
 }
 
 struct Active {
     sink: Sink,
-    /// Where the apps the run may have changed are.
-    data: PathBuf,
     abort: Option<AbortHandle>,
     /// Checkpoint node id to whoever waits for its answer.
     waiting: HashMap<String, oneshot::Sender<Option<String>>>,
+    /// Step id to whoever waits to hear what to do about its limit.
+    limits: HashMap<String, oneshot::Sender<LimitChoice>>,
 }
 
 #[derive(Default, Clone)]
@@ -85,15 +107,21 @@ impl Runs {
         if !run.workdir.is_dir() {
             return Err(format!("{} is not a folder", run.workdir.display()));
         }
-        let ready = match &run.resume {
-            Some(id) => History::new(data)
-                .load(id)
-                .map_err(|_| "the earlier run to go on from could not be read".to_string())?
-                .ready(),
+        let (ready, conversations) = match &run.resume {
+            Some(id) => {
+                let earlier = History::new(data)
+                    .load(id)
+                    .map_err(|_| "the earlier run to go on from could not be read".to_string())?;
+                (earlier.ready(), earlier.sessions())
+            }
             None => Default::default(),
         };
-        let mut options = RunOptions {
+        let options = RunOptions {
             ready,
+            resume: conversations,
+            // So that a step cut off by a limit can go on where it was.
+            keep_sessions: true,
+            on_limit: None,
             inputs: run.inputs,
             workdir: run.workdir,
             user_settings: run.user_settings,
@@ -101,11 +129,11 @@ impl Runs {
             // Stands in until the run has an id to ask under.
             approve: Some(Approver::auto()),
             connectors: Default::default(),
-            writers: Default::default(),
             hooked: run.hooked,
+            tools: None,
         };
-        let program = run.app_program.as_deref();
-        connect_apps(data, &run.flow, program, None, &mut options)?;
+        // The tools the flow carries, and the values the person saved for them.
+        let mut options = with_tools(&Keychain, data, &run.flow, options);
         let inputs = preflight(&run.flow, &options).map_err(|e| e.to_string())?;
 
         let recorder = History::new(data)
@@ -123,25 +151,22 @@ impl Runs {
             Some(recorder) => recorder.id().to_string(),
             None => uuid::Uuid::new_v4().simple().to_string(),
         };
-        // The apps learn which run it is, to keep the data as it was before it.
-        if recorder.is_some() {
-            connect_apps(data, &run.flow, program, Some(&id), &mut options)?;
-        }
         if !run.auto_approve {
             options.approve = Some(self.ask_through(id.clone()));
         }
+        options.on_limit = Some(self.limit_through(id.clone()));
         self.lock().insert(
             id.clone(),
             Active {
                 sink: sink.clone(),
-                data: data.into(),
                 abort: None,
                 waiting: HashMap::new(),
+                limits: HashMap::new(),
             },
         );
 
         let runs = self.clone();
-        let (task_id, data) = (id.clone(), data.to_path_buf());
+        let task_id = id.clone();
         let task = tokio::spawn(async move {
             let (flow, id) = (run.flow, task_id);
             let events = {
@@ -157,7 +182,6 @@ impl Runs {
                 }
             };
             let outcome = run_recorded(&flow, engine, options, recorder, events).await;
-            tidy_copies(&data, &id);
             // A stopped run has already said how it ended.
             if runs.lock().remove(&id).is_none() {
                 return;
@@ -194,6 +218,15 @@ impl Runs {
         waiting.is_some_and(|waiting| waiting.send(answer).is_ok())
     }
 
+    /// Tells a step at its limit what to do. `false` when it is not waiting.
+    pub fn choose(&self, run: &str, node: &str, choice: LimitChoice) -> bool {
+        let waiting = self
+            .lock()
+            .get_mut(run)
+            .and_then(|active| active.limits.remove(node));
+        waiting.is_some_and(|waiting| waiting.send(choice).is_ok())
+    }
+
     /// Stops a run and its calls to Claude. `false` when it is not running.
     pub fn stop(&self, run: &str) -> bool {
         let Some(active) = self.lock().remove(run) else {
@@ -202,7 +235,6 @@ impl Runs {
         if let Some(abort) = active.abort {
             abort.abort();
         }
-        tidy_copies(&active.data, run);
         (active.sink)(Update::Done {
             run: run.into(),
             status: RunStatus::Cancelled,
@@ -238,6 +270,64 @@ impl Runs {
             // A dropped sender, as when the run is stopped, is a rejection.
             async move { receiver.await.ok().flatten() }
         })
+    }
+
+    /// Tells the window a step is at its limit and waits for its answer. Waiting
+    /// for the limit to lift can be cut short; any other answer ends the pause.
+    fn limit_through(&self, run: String) -> LimitGate {
+        let runs = self.clone();
+        LimitGate::new(move |paused: Paused| {
+            let (runs, run) = (runs.clone(), run.clone());
+            async move {
+                let choice = runs
+                    .listen(&run, &paused.node, |run, node| Update::Paused {
+                        run,
+                        node,
+                        resets_at: paused.limit.resets_at,
+                        reason: paused.limit.reason.clone(),
+                        spend: paused.limit.spend,
+                        model: paused.model.clone(),
+                    })
+                    .await;
+                // Money is not waited for: asking again is the only way to go on.
+                if choice == LimitChoice::Wait && paused.limit.spend.is_some() {
+                    return LimitChoice::Now;
+                }
+                if choice != LimitChoice::Wait {
+                    return choice;
+                }
+                let wait = wait_for(paused.limit.resets_at, unix_now());
+                let until = unix_now() + wait.as_secs();
+                let again = runs.listen(&run, &paused.node, |run, node| Update::Waiting {
+                    run,
+                    node,
+                    until,
+                });
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => LimitChoice::Now,
+                    choice = again => choice,
+                }
+            }
+        })
+    }
+
+    /// Says `update` and then waits for the next answer to this step. If the run
+    /// is stopped meanwhile, the answer is to give up.
+    fn listen(
+        &self,
+        run: &str,
+        node: &str,
+        update: impl FnOnce(String, String) -> Update,
+    ) -> impl std::future::Future<Output = LimitChoice> {
+        let (sender, receiver) = oneshot::channel();
+        let sink = self.lock().get_mut(run).map(|active| {
+            active.limits.insert(node.to_string(), sender);
+            active.sink.clone()
+        });
+        if let Some(sink) = sink {
+            sink(update(run.to_string(), node.to_string()));
+        }
+        async move { receiver.await.unwrap_or(LimitChoice::Stop) }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Active>> {

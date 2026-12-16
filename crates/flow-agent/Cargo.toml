@@ -1,0 +1,36 @@
+[package]
+name = "flow-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A small agent loop that turns an API key or a local model into an agent that can use your computer."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+flow-core = { path = "../flow-core" }
+flow-runner = { path = "../flow-runner" }
+globset = "0.4"
+regex = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["process", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+ureq = "3.6.0"
+uuid = { version = "1.29.3", features = ["v4"] }
+walkdir = "2.5"
+which = "8.0.7"
+
+[[bin]]
+name = "fake-cli"
+path = "tests/fake/cli.rs"
+
+[[bin]]
+name = "fake-mcp"
+path = "tests/fake/mcp.rs"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["time"] }

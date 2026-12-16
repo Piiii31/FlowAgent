@@ -1,5 +1,8 @@
 // The models Claude Code offers, and what each one can do. Claude Code's model
 // settings page is the source; an id not listed here can still be typed in.
+// A model of another provider is written `provider:model` (see providers.ts).
+
+import { providerInfo, splitModel } from "./providers";
 
 export type Effort = "off" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -64,6 +67,7 @@ export type Family = "haiku" | "sonnet" | "opus" | "fable" | "default" | "other"
 /** Which drawing a model gets. */
 export function family(id: string | undefined): Family {
   if (!id) return "default";
+  if (splitModel(id).provider !== "claude") return "other";
   return (["haiku", "sonnet", "opus", "fable"] as const).find((name) => id.includes(name)) ?? "other";
 }
 
@@ -79,20 +83,35 @@ const ABOUT: Record<Family, string> = {
 /** The line under a model's name in a list. */
 export function modelAbout(id: string | undefined): string {
   if (!id) return ABOUT.default;
+  const { provider } = splitModel(id);
+  if (provider !== "claude") return providerInfo(provider).about;
   const choice = known(id);
   if (!choice) return ABOUT.other;
   return choice.group === "fixed" ? "Stays on this version" : ABOUT[family(id)];
 }
 
-export const modelName = (id: string | undefined) =>
-  id ? (known(id)?.name ?? id) : "Default model";
+export function modelName(id: string | undefined): string {
+  if (!id) return "Default model";
+  const { provider, model } = splitModel(id);
+  if (provider === "claude") return known(id)?.name ?? id;
+  return model || `${providerInfo(provider).label}'s own default`;
+}
+
+/** Codex has three levels of thinking. The other providers have no setting for it. */
+const CODEX: Effort[] = ["low", "medium", "high"];
 
 /** The thinking levels to offer. With the default model, those the newest have. */
-export const effortsFor = (id: string | undefined): Effort[] =>
-  id ? (known(id)?.efforts ?? OPTIONAL) : ALWAYS;
+export function effortsFor(id: string | undefined): Effort[] {
+  if (!id) return ALWAYS;
+  const { provider } = splitModel(id);
+  if (provider === "codex") return CODEX;
+  if (provider !== "claude") return [];
+  return known(id)?.efforts ?? OPTIONAL;
+}
 
 /** The effort if the model has it, so a change of model leaves nothing odd. */
 export const validEffort = (id: string | undefined, effort: string | undefined) =>
   effortsFor(id).find((level) => level === effort);
 
-export const supportsAuto = (id: string | undefined) => (id ? (known(id)?.auto ?? true) : true);
+export const supportsAuto = (id: string | undefined) =>
+  id && splitModel(id).provider === "claude" ? (known(id)?.auto ?? true) : true;

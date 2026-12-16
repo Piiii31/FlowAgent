@@ -3,35 +3,41 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flow_app::apps::{
-    about_apps, allow_apps, allow_sites, box_command, changed_apps, choose_flow,
-    flow_apps as apps_of_flow, parse_ask, prepare_press, reply_line, run_press, safe_file_name,
-    undo_changes, AppInfo, AppWindows, Apps, BoxTrial, BuildRequest, Builder, Built, Choice,
-    FlowApp, Offer, Pending, Prepared, Press, PressSetup, Reply,
+use flow_app::providers::{
+    clean_address, clear_key, engine_for, models_of, save_key, statuses_now, test_of,
+    ProviderStatus, Tested,
 };
 use flow_app::recovery::{self, Recovery};
+use flow_app::tools::{
+    find_tools, install_tool, save_tool_env, tool_states, tool_steps, tools_dir, ToolPick,
+    ToolSearch, ToolState,
+};
 use flow_app::{
-    account, available_skills, changed_flow, claude_settings_file, claude_status, filled_connector,
-    global_skills, inside, install_reviewed, keep_connector, list_folder, list_repo, make_folder,
-    parse_connector, pin_skills, problems, project_skills, read_claude_servers, read_file,
+    account, available_skills, changed_flow, claude_settings_file, claude_status, claude_status_as,
+    filled_connector, global_skills, install_reviewed, keep_connector, list_folder, list_repo,
+    make_folder, parse_connector, pin_skills, problems, project_skills, read_claude_servers,
     read_flow, readiness, review, set_token, stored_token, templates, web_hub, write_flow, Account,
     Api, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus, CreateOptions, Draft, Entry,
     Favorite, Favorites, History, Keychain, Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView,
-    Planner, Preview, Readiness, Review, RunRecord, Runs, Schedule, Schedules, Settings, Sink,
-    StartRun, SystemScheduler, Trusted, When,
+    Planner, Readiness, Review, RunRecord, Runs, Schedule, Schedules, Settings, Sink, StartRun,
+    SystemScheduler, Trusted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
 use flow_app::{find_python, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
 use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
+use flow_app::{sign_in, Profile, Profiles, OWN_ACCOUNT};
 use flow_core::{parse, to_markdown, Flow, McpServer};
-use flow_runner::{describe, ClaudeCli, Description, Hooked};
+use flow_runner::{
+    describe, is_removed_app, AccountChange, ClaudeCli, Description, Hooked, LimitChoice, Provider,
+    Switch,
+};
 use serde::{Deserialize, Serialize};
 use skill_hub::{installed, remove, Installed, RepoHit};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -41,29 +47,15 @@ const RUN_EVENT: &str = "run";
 const CREATE_EVENT: &str = "create";
 /// What happens in the conversation in the working folder, one update at a time.
 const CHAT_EVENT: &str = "chat";
-/// What Claude is doing while it builds an app, one line at a time.
-const BUILD_EVENT: &str = "app-build";
-/// An app pressed a button that runs a flow.
-const BUTTON_EVENT: &str = "app-button";
-/// The flow a button ran has ended.
-const BUTTON_DONE_EVENT: &str = "app-button-done";
-/// The window that pressed it has been closed.
-const BUTTON_GONE_EVENT: &str = "app-button-gone";
+/// What adding a tool is doing, one line at a time.
+const TOOL_EVENT: &str = "tool";
 
 pub struct App {
     pub models: ModelList,
     pub runs: Runs,
     pub planner: Planner,
     pub chat: Chat,
-    pub apps: AppWindows,
-    pub builder: Builder,
-    /// The presses of app buttons that wait for a yes or an answer.
-    pub presses: Mutex<Pending>,
     pub data: PathBuf,
-}
-
-fn pending(state: &App) -> MutexGuard<'_, Pending> {
-    state.presses.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 type Answer<T> = Result<T, String>;
@@ -77,6 +69,15 @@ fn say(error: impl std::fmt::Display) -> String {
 fn claude(data: &Path) -> Answer<ClaudeCli> {
     Ok(ClaudeCli {
         program: Settings::load(data).claude_program()?,
+        hide_window: true,
+    })
+}
+
+/// The Claude Code a run starts with. Without one, the steps that use Claude say
+/// so when they start, and a flow that only uses other providers still runs.
+fn claude_for_run(data: &Path) -> ClaudeCli {
+    claude(data).unwrap_or_else(|_| ClaudeCli {
+        program: "claude".into(),
         hide_window: true,
     })
 }
@@ -192,6 +193,28 @@ pub async fn find_step_skills(
     };
     let steps = skill_steps(&flow.graph);
     Ok(find_skills(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
+}
+
+/// Reads public programs on GitHub for the steps Claude asked about. Nothing
+/// is downloaded beyond their READMEs, and nothing is installed or run.
+#[tauri::command]
+pub async fn find_step_tools(
+    state: State<'_, App>,
+    flow: Flow,
+    folder: String,
+    needs: Vec<Need>,
+    user_settings: bool,
+) -> Answer<ToolSearch> {
+    let claude = claude(&state.data)?;
+    let folder = PathBuf::from(folder);
+    let reader = Reader {
+        model: skill_reader(&state.data, &state.models, &claude).await,
+        engine: &claude,
+        user_settings,
+        workdir: &folder,
+    };
+    let steps = tool_steps(&flow.graph);
+    Ok(find_tools(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
 }
 
 #[tauri::command]
@@ -336,8 +359,9 @@ pub async fn start_run(
         // A closed window is not a reason to stop the run.
         let _ = app.emit(RUN_EVENT, update);
     });
-    let claude = claude(&state.data)?;
+    let claude = claude_for_run(&state.data);
     let hooked = saver_hooked(&state, &claude).await;
+    let engine = engine_for(&state.data, &Settings::load(&state.data), claude);
     state.runs.start(
         StartRun {
             flow: request.flow,
@@ -348,9 +372,8 @@ pub async fn start_run(
             source: request.source,
             hooked,
             resume: request.resume,
-            app_program: std::env::current_exe().ok(),
         },
-        Arc::new(claude),
+        Arc::new(engine),
         &state.data,
         sink,
     )
@@ -369,6 +392,126 @@ pub fn answer_checkpoint(
 #[tauri::command]
 pub fn stop_run(state: State<'_, App>, run: String) -> bool {
     state.runs.stop(&run)
+}
+
+/// What a person decides about a step that ran into its limit.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LimitAnswer {
+    /// Wait until it lifts, then carry on by itself.
+    Wait,
+    /// Try again now.
+    Now,
+    /// Give up on the step. It can be gone on with later.
+    Stop,
+    /// Carry on as another account, and perhaps with another model.
+    Switch {
+        account: Option<String>,
+        model: Option<String>,
+    },
+    /// Allow this many dollars more, perhaps with a cheaper model.
+    Raise { usd: f64, model: Option<String> },
+}
+
+#[tauri::command]
+pub fn choose_limit(
+    state: State<'_, App>,
+    run: String,
+    node: String,
+    answer: LimitAnswer,
+) -> Answer<bool> {
+    let choice = match answer {
+        LimitAnswer::Wait => LimitChoice::Wait,
+        LimitAnswer::Now => LimitChoice::Now,
+        LimitAnswer::Stop => LimitChoice::Stop,
+        LimitAnswer::Raise { usd, model } => LimitChoice::Raise { usd, model },
+        LimitAnswer::Switch { account, model } => {
+            let account = match account.as_deref() {
+                None => AccountChange::Keep,
+                Some(OWN_ACCOUNT) => AccountChange::Own,
+                Some(id) => AccountChange::Folder(
+                    Profiles::new(&state.data)
+                        .config_dir(id)
+                        .ok_or("there is no such account")?,
+                ),
+            };
+            let model = model.filter(|model| !model.trim().is_empty());
+            LimitChoice::Switch(Switch { account, model })
+        }
+    };
+    Ok(state.runs.choose(&run, &node, choice))
+}
+
+/// An account as the window shows it. What Claude Code says about the account's
+/// email address goes no further than `claude_status_as`.
+#[derive(Serialize)]
+pub struct AccountView {
+    id: String,
+    name: String,
+    /// The person's own Claude Code, which cannot be removed.
+    own: bool,
+}
+
+#[tauri::command]
+pub fn accounts_list(state: State<'_, App>) -> Vec<AccountView> {
+    let own = AccountView {
+        id: OWN_ACCOUNT.into(),
+        name: "Your Claude Code".into(),
+        own: true,
+    };
+    let others = Profiles::new(&state.data)
+        .list()
+        .into_iter()
+        .map(|Profile { id, name }| AccountView {
+            id,
+            name,
+            own: false,
+        });
+    std::iter::once(own).chain(others).collect()
+}
+
+#[tauri::command]
+pub fn account_add(state: State<'_, App>, name: String) -> Answer<Profile> {
+    Profiles::new(&state.data).add(&name).map_err(say)
+}
+
+#[tauri::command]
+pub fn account_remove(state: State<'_, App>, id: String) -> Answer<()> {
+    Profiles::new(&state.data).remove(&id).map_err(say)
+}
+
+/// Whether that account is signed in. Costs nothing.
+#[tauri::command]
+pub async fn account_check(state: State<'_, App>, id: String) -> Answer<ClaudeStatus> {
+    let program = Settings::load(&state.data).claude_program().ok();
+    let folder = match id.as_str() {
+        OWN_ACCOUNT => None,
+        id => Some(
+            Profiles::new(&state.data)
+                .config_dir(id)
+                .ok_or("there is no such account")?,
+        ),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        claude_status_as(program.as_deref(), folder.as_deref())
+    })
+    .await
+    .map_err(say)
+}
+
+/// Opens Claude's sign-in in the person's browser for that account.
+#[tauri::command]
+pub fn account_sign_in(state: State<'_, App>, id: String) -> Answer<()> {
+    let program = Settings::load(&state.data).claude_program()?;
+    let folder = match id.as_str() {
+        OWN_ACCOUNT => None,
+        id => Some(
+            Profiles::new(&state.data)
+                .config_dir(id)
+                .ok_or("there is no such account")?,
+        ),
+    };
+    sign_in(&program, folder.as_deref()).map_err(say)
 }
 
 #[tauri::command]
@@ -480,7 +623,6 @@ pub async fn schedule_add(state: State<'_, App>, request: ScheduleRequest) -> An
         claude: claude(&state.data)
             .ok()
             .and_then(|claude| std::path::absolute(claude.program).ok()),
-        app_program: Some(program.clone()),
     };
     Schedules::new(&state.data)
         .add(new, &program, &SystemScheduler)
@@ -675,7 +817,7 @@ pub async fn create_propose(
         restart: request.restart,
         options: request.options,
         folder,
-        about_connectors: about_apps(&state.data, &request.connectors),
+        about_connectors: Default::default(),
         connectors: request.connectors,
         reading_model: skill_reader(&state.data, &state.models, &claude).await,
     };
@@ -695,14 +837,95 @@ pub fn create_cancel(state: State<'_, App>) -> bool {
     state.planner.stop()
 }
 
-/// Installs the ticked skills and hands over the planned flow.
+/// Installs the ticked skills, adds the ticked tools, and hands over the
+/// planned flow. A tool that cannot be installed stays in the flow, not
+/// installed, and the notes say why: it can be tried again from its card.
 #[tauri::command]
 pub async fn create_approve(
+    app: AppHandle,
     state: State<'_, App>,
     picks: Vec<Pick>,
+    tool_picks: Vec<ToolPick>,
     allow_risky: bool,
+    allow_unusual: bool,
 ) -> Answer<Approved> {
-    state.planner.approve(&web_hub(), &picks, allow_risky).await
+    let mut approved = state
+        .planner
+        .approve(&web_hub(), &picks, allow_risky)
+        .await?;
+    if tool_picks.is_empty() {
+        return Ok(approved);
+    }
+    let (flow, added) = state.planner.with_tools(approved.flow, &tool_picks)?;
+    approved.flow = flow;
+    let hub = web_hub();
+    for tool in added {
+        let name = tool.name.clone();
+        let progress = tool_progress(&app, &name);
+        let tools = tools_dir(&state.data);
+        if let Err(why) = install_tool(&hub, &tool, &tools, allow_unusual, progress).await {
+            approved
+                .notes
+                .push(format!("The tool {name} could not be added: {why}"));
+        }
+    }
+    Ok(approved)
+}
+
+/// Tells the window what adding a tool is doing.
+fn tool_progress(app: &AppHandle, tool: &str) -> flow_app::tools::Progress {
+    let (app, tool) = (app.clone(), tool.to_string());
+    Arc::new(move |line: String| {
+        // A closed window is not a reason to stop adding a tool.
+        let _ = app.emit(
+            TOOL_EVENT,
+            serde_json::json!({ "tool": tool, "line": line }),
+        );
+    })
+}
+
+/// Which tools of a flow are installed, and which of their values are missing.
+/// The values themselves never leave the password store.
+#[tauri::command]
+pub fn flow_tools(state: State<'_, App>, flow: Flow) -> Vec<ToolState> {
+    tool_states(&Keychain, &state.data, &flow)
+}
+
+/// Adds one of the flow's tools to this computer: its code at the pinned
+/// commit, then its setup. Setup lines that are not the usual kind run only
+/// when the person has agreed to them.
+#[tauri::command]
+pub async fn tool_install(
+    app: AppHandle,
+    state: State<'_, App>,
+    flow: Flow,
+    name: String,
+    allow_unusual: bool,
+) -> Answer<()> {
+    let tool = flow
+        .meta
+        .requires
+        .tools
+        .iter()
+        .find(|tool| tool.name == name)
+        .cloned()
+        .ok_or_else(|| format!("the flow has no tool `{name}`"))?;
+    let progress = tool_progress(&app, &name);
+    install_tool(
+        &web_hub(),
+        &tool,
+        &tools_dir(&state.data),
+        allow_unusual,
+        progress,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Keeps a value a tool reads, such as a key, in the password store.
+#[tauri::command]
+pub fn tool_env_save(flow: Flow, tool: String, var: String, value: String) -> Answer<()> {
+    save_tool_env(&Keychain, &flow, &tool, &var, &value)
 }
 
 /// Sends a message to Claude in the working folder. It returns when the turn is
@@ -795,11 +1018,6 @@ pub async fn folder_list(folder: String, path: String) -> Answer<Vec<Entry>> {
     list_folder(Path::new(&folder), &path).map_err(say)
 }
 
-#[tauri::command]
-pub async fn folder_read(folder: String, path: String) -> Answer<Preview> {
-    read_file(Path::new(&folder), &path).map_err(say)
-}
-
 /// Makes a folder to work in and says where it is.
 #[tauri::command]
 pub async fn folder_new(parent: String, name: String) -> Answer<String> {
@@ -807,15 +1025,65 @@ pub async fn folder_new(parent: String, name: String) -> Answer<String> {
     Ok(made.display().to_string())
 }
 
-/// Shows a file of the working folder in the system's file manager. Nothing is
-/// opened or run.
+/// Looks a tool up in the official registry of MCP servers. Only the words the
+/// person typed leave the computer.
 #[tauri::command]
-pub async fn folder_reveal(app: AppHandle, folder: String, path: String) -> Answer<()> {
-    let folder = Path::new(&folder);
-    inside(folder, &path).map_err(say)?;
-    app.opener()
-        .reveal_item_in_dir(folder.join(&path))
-        .map_err(say)
+pub async fn connector_find(query: String) -> Answer<Vec<flow_app::registry::Found>> {
+    tauri::async_runtime::spawn_blocking(move || flow_app::registry::search(&query))
+        .await
+        .map_err(say)?
+}
+
+fn provider_named(id: &str) -> Answer<Provider> {
+    Provider::from_id(id).ok_or_else(|| format!("{id} is not a provider FlowAgent knows."))
+}
+
+/// Where each provider is and whether it has a key. A key is never in it.
+#[tauri::command]
+pub fn provider_status(state: State<'_, App>) -> Vec<ProviderStatus> {
+    statuses_now(&Settings::load(&state.data))
+}
+
+/// Keeps a key in the system keychain. It does not come back.
+#[tauri::command]
+pub fn provider_key_save(provider: String, key: String) -> Answer<()> {
+    save_key(&Keychain, provider_named(&provider)?, &key)
+}
+
+#[tauri::command]
+pub fn provider_key_clear(provider: String) -> Answer<()> {
+    clear_key(&Keychain, provider_named(&provider)?)
+}
+
+/// Makes a typed address ready to keep, or says what is wrong with it.
+#[tauri::command]
+pub fn provider_address_check(provider: String, address: String) -> Answer<String> {
+    clean_address(provider_named(&provider)?, &address)
+}
+
+/// The models a provider offers, from the address saved in Settings.
+#[tauri::command]
+pub async fn provider_models(state: State<'_, App>, provider: String) -> Answer<Vec<String>> {
+    let provider = provider_named(&provider)?;
+    let settings = Settings::load(&state.data);
+    tauri::async_runtime::spawn_blocking(move || models_of(&settings, &Keychain, provider))
+        .await
+        .map_err(say)?
+}
+
+/// Asks a model to use a small tool, so that a person learns before a flow does
+/// whether it can act on this computer.
+#[tauri::command]
+pub async fn provider_test(
+    state: State<'_, App>,
+    provider: String,
+    model: String,
+) -> Answer<Tested> {
+    let provider = provider_named(&provider)?;
+    let settings = Settings::load(&state.data);
+    tauri::async_runtime::spawn_blocking(move || test_of(&settings, &Keychain, provider, &model))
+        .await
+        .map_err(say)?
 }
 
 /// Reads a connector the way people paste it. Its keys come back with it: they
@@ -894,18 +1162,10 @@ pub async fn connector_status(
     folder: String,
     approve: bool,
 ) -> Answer<ConnectorStatus> {
-    // One of the person's apps: FlowAgent answers for it, so there is nothing
-    // to start, only the app to find.
-    let connector = McpServer {
-        name: name.clone(),
-        config: config.clone(),
-    };
-    if let Some(id) = connector.app() {
-        let there = Apps::new(&state.data)
-            .find(id)
-            .is_some_and(|app| app.has_data);
+    // One of the apps FlowAgent used to have: nothing to start.
+    if is_removed_app(&config) {
         return Ok(ConnectorStatus {
-            status: if there { "connected" } else { "missing-app" }.into(),
+            status: "app-removed".into(),
             missing: Vec::new(),
         });
     }
@@ -925,366 +1185,4 @@ pub async fn connector_status(
         }
     };
     Ok(ConnectorStatus { status, missing })
-}
-
-/// The apps a flow's steps use, and what to ask before it runs.
-#[tauri::command]
-pub async fn flow_apps(
-    state: State<'_, App>,
-    flow: Flow,
-    user_settings: bool,
-) -> Answer<Vec<FlowApp>> {
-    Ok(apps_of_flow(&state.data, &flow, user_settings))
-}
-
-/// The person said yes: this flow, as it reads now, may use these apps.
-#[tauri::command]
-pub async fn app_allow(state: State<'_, App>, flow: Flow, apps: Vec<String>) -> Answer<()> {
-    allow_apps(&state.data, &flow, &apps)
-}
-
-/// The apps whose data a run changed and can be put back.
-#[tauri::command]
-pub async fn app_changes(state: State<'_, App>, run: String) -> Answer<Vec<AppInfo>> {
-    Ok(changed_apps(&state.data, &run))
-}
-
-#[tauri::command]
-pub async fn app_undo(state: State<'_, App>, run: String, id: String) -> Answer<()> {
-    undo_changes(&state.data, &id, &run)
-}
-
-#[tauri::command]
-pub fn apps_list(state: State<'_, App>) -> Vec<AppInfo> {
-    Apps::new(&state.data).list()
-}
-
-#[derive(Clone, Serialize)]
-struct Pressed {
-    app: String,
-    ask: u64,
-    button: String,
-    text: String,
-}
-
-#[derive(Clone, Serialize)]
-struct PressDone {
-    app: String,
-    ask: u64,
-    /// Why the flow gave no answer.
-    error: Option<String>,
-    /// Whether the app's window was still there to take it.
-    delivered: bool,
-}
-
-#[derive(Clone, Serialize)]
-struct PressGone {
-    app: String,
-    ask: u64,
-}
-
-/// Starts the app's window, or brings it forward, and listens for its presses.
-fn show_app(app: &AppHandle, state: &App, program: &Path, id: &str) -> std::io::Result<()> {
-    let (app, of) = (app.clone(), id.to_string());
-    // What this window has asked, to drop when it is closed.
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (gone_app, gone_of, gone_asked) = (app.clone(), of.clone(), asked.clone());
-    let left = move || {
-        let asked = asked_by(&gone_asked).split_off(0);
-        for ask in asked {
-            if pending(&gone_app.state::<App>()).forget(&gone_of, ask) {
-                let gone = PressGone {
-                    app: gone_of.clone(),
-                    ask,
-                };
-                let _ = gone_app.emit(BUTTON_GONE_EVENT, gone);
-            }
-        }
-    };
-    let heard = move |line: String| {
-        let Some(ask) = parse_ask(&line) else { return };
-        pending(&app.state::<App>()).asked(&of, ask.ask);
-        asked_by(&asked).push(ask.ask);
-        // The question is FlowAgent's own, so FlowAgent comes forward with it.
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            // A test leaves the focus where it is: taking it presses a key.
-            if !crate::apps::switched_off("focus") {
-                let _ = window.set_focus();
-            }
-        }
-        let pressed = Pressed {
-            app: of.clone(),
-            ask: ask.ask,
-            button: ask.button,
-            text: ask.text,
-        };
-        let _ = app.emit(BUTTON_EVENT, pressed);
-    };
-    state
-        .apps
-        .open(id, || box_command(program, &state.data, id), heard, left)
-        .map(drop)
-}
-
-fn asked_by(asked: &Mutex<Vec<u64>>) -> MutexGuard<'_, Vec<u64>> {
-    asked.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Picks which flow a button of an app runs, on this computer.
-#[tauri::command]
-pub async fn app_button_choose(
-    state: State<'_, App>,
-    id: String,
-    button: String,
-    flow: Option<String>,
-) -> Answer<()> {
-    choose_flow(&state.data, &id, &button, flow.as_deref().map(Path::new))
-}
-
-/// What a press would do, to ask the person with. Nothing runs.
-#[tauri::command]
-pub async fn app_button_plan(
-    state: State<'_, App>,
-    id: String,
-    ask: u64,
-    button: String,
-    text: String,
-) -> Answer<Press> {
-    let prepared = prepare_press(&state.data, &id, &button, &text)?;
-    let press = prepared.press.clone();
-    if !pending(&state).ready(&id, ask, prepared) {
-        return Err("The app was closed.".into());
-    }
-    Ok(press)
-}
-
-/// The person said no, or there was nothing to ask: the app is told.
-#[tauri::command]
-pub fn app_button_decline(state: State<'_, App>, id: String, ask: u64, why: Option<String>) {
-    let reply = why.map_or(Reply::Declined, Reply::Failed);
-    if pending(&state).forget(&id, ask) {
-        state.apps.answer(&id, &reply_line(ask, &reply));
-    }
-}
-
-/// The person said yes: runs what was shown. Gives the run's id, to stop it by.
-/// The answer goes to the app when the run ends.
-#[tauri::command]
-pub async fn app_button_run(
-    app: AppHandle,
-    state: State<'_, App>,
-    id: String,
-    ask: u64,
-    folder: String,
-) -> Answer<String> {
-    let prepared = pending(&state).take(&id, ask);
-    let started = start_press(&app, &state, prepared, &id, ask, folder).await;
-    if let Err(why) = &started {
-        let reply = reply_line(ask, &Reply::Failed(why.clone()));
-        if pending(&state).forget(&id, ask) {
-            state.apps.answer(&id, &reply);
-        }
-    }
-    started
-}
-
-async fn start_press(
-    app: &AppHandle,
-    state: &App,
-    prepared: Option<Prepared>,
-    id: &str,
-    ask: u64,
-    folder: String,
-) -> Answer<String> {
-    let prepared = prepared.ok_or("That press is no longer waiting. Press the button again.")?;
-    let claude = claude(&state.data)?;
-    let setup = PressSetup {
-        folder: folder.into(),
-        hooked: saver_hooked(state, &claude).await,
-        app_program: std::env::current_exe().ok(),
-    };
-    let (app, id) = (app.clone(), id.to_string());
-    run_press(
-        &state.runs,
-        prepared,
-        Arc::new(claude),
-        &state.data,
-        setup,
-        move |answer| {
-            let (reply, error) = match answer {
-                Ok(text) => (Reply::Ran(text), None),
-                Err(why) => (Reply::Failed(why.clone()), Some(why)),
-            };
-            let state = app.state::<App>();
-            // Only the window that asked gets the answer, not one opened since.
-            let delivered = pending(&state).forget(&id, ask)
-                && state.apps.answer(&id, &reply_line(ask, &reply));
-            let done = PressDone {
-                app: id,
-                ask,
-                error,
-                delivered,
-            };
-            let _ = app.emit(BUTTON_DONE_EVENT, done);
-        },
-    )
-}
-
-/// Shows one of the apps in its own window.
-#[tauri::command]
-pub async fn app_open(app: AppHandle, state: State<'_, App>, id: String) -> Answer<()> {
-    crate::apps::supported()?;
-    if !Apps::new(&state.data).list().iter().any(|app| app.id == id) {
-        return Err("That is not one of your apps.".into());
-    }
-    let program = std::env::current_exe().map_err(say)?;
-    show_app(&app, &state, &program, &id).map_err(|e| format!("could not open the app: {e}"))
-}
-
-/// Says yes to the sites an app lists, or takes the yes back. Only this window
-/// can call it: an app's own window has no way to.
-#[tauri::command]
-pub async fn app_sites(state: State<'_, App>, id: String, allow: bool) -> Answer<()> {
-    allow_sites(&state.data, &id, allow)
-}
-
-#[tauri::command]
-pub async fn app_delete(state: State<'_, App>, id: String) -> Answer<()> {
-    state.apps.close(&id);
-    Apps::new(&state.data).delete(&id)
-}
-
-/// A window that shows the version before is opened again on the new one.
-fn reopen(app: &AppHandle, state: &App, program: &Path, id: &str) {
-    if state.apps.running(id) {
-        state.apps.close(id);
-        let _ = show_app(app, state, program, id);
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppRequest {
-    /// The app to change, or none for a new one.
-    id: Option<String>,
-    message: String,
-    model: String,
-    effort: String,
-    budget_usd: f64,
-    skills: Vec<String>,
-    folder: String,
-    user_settings: bool,
-    /// The token of a received app to combine with the one changed.
-    combine: Option<String>,
-}
-
-/// Claude makes a new app, or changes one. Only an app that passes its trial is
-/// kept.
-#[tauri::command]
-pub async fn app_build(
-    app: AppHandle,
-    state: State<'_, App>,
-    request: AppRequest,
-) -> Answer<Built> {
-    // Before anything is paid for: the trial at the end needs the box.
-    crate::apps::supported()?;
-    let claude = claude(&state.data)?;
-    let program = std::env::current_exe().map_err(say)?;
-    let request = BuildRequest {
-        data: state.data.clone(),
-        id: request.id,
-        message: request.message,
-        model: request.model,
-        effort: request.effort,
-        budget_usd: request.budget_usd,
-        skills: request.skills,
-        workdir: PathBuf::from(request.folder),
-        instructions: Settings::load(&state.data).app_instructions,
-        user_settings: request.user_settings,
-        combine: request.combine,
-    };
-    let trial = BoxTrial {
-        program: program.clone(),
-    };
-    let window = app.clone();
-    let progress = move |line: String| {
-        // A closed window is not a reason to stop building; Stop is.
-        let _ = window.emit(BUILD_EVENT, line);
-    };
-    let built = state
-        .builder
-        .build(&request, &claude, &trial, &progress)
-        .await
-        .map_err(say)?;
-    reopen(&app, &state, &program, &built.id);
-    Ok(built)
-}
-
-#[tauri::command]
-pub fn app_build_stop(state: State<'_, App>) -> bool {
-    state.builder.stop()
-}
-
-/// Writes an app to a file the person picks, for someone else. Says where, or
-/// nothing when they thought better of it.
-#[tauri::command]
-pub async fn app_share(
-    app: AppHandle,
-    state: State<'_, App>,
-    id: String,
-    include_data: bool,
-) -> Answer<Option<String>> {
-    let apps = Apps::new(&state.data);
-    let found = apps.find(&id).ok_or("That is not one of your apps.")?;
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("FlowAgent app", &["flowapp"])
-        .set_file_name(format!("{}.flowapp", safe_file_name(&found.name)))
-        .blocking_save_file();
-    let Some(picked) = picked else {
-        return Ok(None);
-    };
-    let path = picked.into_path().map_err(say)?;
-    apps.share(&id, include_data, &path)?;
-    Ok(Some(path.display().to_string()))
-}
-
-/// Says what an app file holds. Nothing of it is added or run yet.
-#[tauri::command]
-pub async fn app_receive(state: State<'_, App>, path: String) -> Answer<Offer> {
-    let path = PathBuf::from(path);
-    let ours = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("flowapp"));
-    if !ours {
-        return Err("FlowAgent adds apps from files that end in .flowapp.".into());
-    }
-    Apps::new(&state.data).review(&path)
-}
-
-#[tauri::command]
-pub async fn app_receive_accept(
-    app: AppHandle,
-    state: State<'_, App>,
-    token: String,
-    choice: Choice,
-) -> Answer<String> {
-    let id = Apps::new(&state.data).accept(&token, choice)?;
-    reopen(&app, &state, &std::env::current_exe().map_err(say)?, &id);
-    Ok(id)
-}
-
-#[tauri::command]
-pub fn app_receive_discard(state: State<'_, App>, token: String) {
-    Apps::new(&state.data).discard(&token);
-}
-
-/// Puts an app back as it was before its last change.
-#[tauri::command]
-pub async fn app_go_back(app: AppHandle, state: State<'_, App>, id: String) -> Answer<u32> {
-    let version = Apps::new(&state.data).go_back(&id)?;
-    reopen(&app, &state, &std::env::current_exe().map_err(say)?, &id);
-    Ok(version)
 }

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use flow_core::{Flow, McpServer};
+use flow_core::{Flow, McpServer, ToolRef};
 use flow_runner::{describe, Description, Engine};
 use serde::Serialize;
 use skill_hub::{Fetch, Hub};
@@ -16,6 +16,7 @@ use crate::create::{
 };
 use crate::finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader};
 use crate::skills::available_skills;
+use crate::tools::{add_tools, find_tools, tool_steps, ToolCandidate, ToolPick};
 
 /// One thing the person asks for.
 pub struct PlanTurn {
@@ -43,6 +44,8 @@ pub struct PlanView {
     /// The skills Claude picked, to read.
     pub skills: Vec<Candidate>,
     pub picks: Vec<Pick>,
+    /// Programs from GitHub for steps, to read before they are added.
+    pub tools: Vec<ToolCandidate>,
     /// What could not be searched or chosen.
     pub problems: Vec<String>,
     /// What this plan has cost so far.
@@ -62,6 +65,7 @@ struct Plan {
     flow: Flow,
     /// Everything found, so only these can be installed.
     found: Vec<Candidate>,
+    found_tools: Vec<ToolCandidate>,
     folder: PathBuf,
     cost_usd: f64,
 }
@@ -138,14 +142,27 @@ impl Planner {
         let steps = skill_steps(&proposal.flow.graph);
         // A plan without skills is still worth having.
         let search = find_skills(hub, &reader, &proposal.needs, &steps, progress).await;
-        let cost_usd =
-            before.map_or(0.0, |plan| plan.cost_usd) + proposal.cost_usd + search.cost_usd;
+        // Programs are looked for only where Claude asked, which costs nothing else.
+        let tools = match proposal.tools.is_empty() {
+            true => Default::default(),
+            false => {
+                let steps = tool_steps(&proposal.flow.graph);
+                find_tools(hub, &reader, &proposal.tools, &steps, progress).await
+            }
+        };
+        let cost_usd = before.map_or(0.0, |plan| plan.cost_usd)
+            + proposal.cost_usd
+            + search.cost_usd
+            + tools.cost_usd;
+        let mut problems = search.problems;
+        problems.extend(tools.problems);
         let view = PlanView {
             summary: proposal.summary,
             description: describe(&proposal.flow, &folder),
             skills: search.candidates.clone(),
             picks: search.picks,
-            problems: search.problems,
+            tools: tools.candidates.clone(),
+            problems,
             cost_usd,
             flow: proposal.flow.clone(),
         };
@@ -153,6 +170,7 @@ impl Planner {
             conversation: proposal.conversation,
             flow: proposal.flow,
             found: search.candidates,
+            found_tools: tools.candidates,
             folder,
             cost_usd,
         });
@@ -187,6 +205,49 @@ impl Planner {
         let folder: &Path = &plan.folder;
         let notes = add_skills(hub, &mut flow, &chosen, allow_risky, folder).await?;
         Ok(Approved { flow, notes })
+    }
+
+    /// Writes the tools the person chose into the flow, with the steps that use
+    /// them. Nothing is fetched here: the tools are installed after this, once
+    /// the person has agreed to what their setup does. Gives back the tools that
+    /// were added.
+    pub fn with_tools(
+        &self,
+        mut flow: Flow,
+        picks: &[ToolPick],
+    ) -> Result<(Flow, Vec<ToolRef>), String> {
+        let plan = self
+            .lock()
+            .plan
+            .clone()
+            .ok_or("there is no plan to approve")?;
+        let steps = tool_steps(&flow.graph);
+        let mut chosen = Vec::new();
+        for pick in picks {
+            if !steps.iter().any(|(id, _)| *id == pick.step) {
+                return Err(format!("the plan has no step `{}` for a tool", pick.step));
+            }
+            let found = plan
+                .found_tools
+                .iter()
+                .find(|tool| tool.id == pick.id && tool.step == pick.step)
+                .ok_or_else(|| format!("`{}` is not one of the tools found", pick.id))?;
+            chosen.push(found.clone());
+        }
+        add_tools(&mut flow, &chosen);
+        let added = flow
+            .meta
+            .requires
+            .tools
+            .iter()
+            .filter(|tool| {
+                chosen
+                    .iter()
+                    .any(|c| c.tool.repo == tool.repo && c.tool.git_ref == tool.git_ref)
+            })
+            .cloned()
+            .collect();
+        Ok((flow, added))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

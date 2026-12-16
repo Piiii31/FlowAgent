@@ -5,13 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flow_core::parse;
-use flow_runner::{run_flow, ClaudeCli, Engine, PreflightError, RunEvent, RunOptions, RunReport};
+use flow_runner::{
+    run_flow, ClaudeCli, Engine, LimitGate, PreflightError, RunEvent, RunOptions, RunReport,
+};
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::apps::{connect_apps, tidy_copies};
 use crate::connectors::{with_saved_keys, Keychain};
 use crate::history::{History, NewRun, Recorder, RunRecord, Trigger};
+use crate::providers::engine_for;
 use crate::schedule::{ScheduleError, Schedules};
+use crate::settings::Settings;
+use crate::tools::with_tools;
 
 /// The longest one call to Claude may take, unless told otherwise.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -59,13 +63,11 @@ pub async fn run_recorded<E: Engine>(
 
 /// What a scheduler starts: runs the saved copy of the flow with nobody
 /// watching. Whatever happens ends up in the history. `hide_window` is for a
-/// caller that has no console of its own, and `app_program` the FlowAgent app,
-/// which alone can answer for your apps.
+/// caller that has no console of its own.
 pub async fn run_scheduled(
     data: &Path,
     id: &str,
     hide_window: bool,
-    app_program: Option<&Path>,
 ) -> Result<RunRecord, ScheduleError> {
     let saved = Schedules::new(data)
         .load(id)?
@@ -86,14 +88,15 @@ pub async fn run_scheduled(
         hide_window,
         ..claude
     };
-    run_scheduled_with(data, id, Arc::new(claude), app_program).await
+    // Claude Code runs the Claude steps; the rest go where their model names say.
+    let engine = engine_for(data, &Settings::load(data), claude);
+    run_scheduled_with(data, id, Arc::new(engine)).await
 }
 
 pub async fn run_scheduled_with<E: Engine>(
     data: &Path,
     id: &str,
     engine: Arc<E>,
-    app_program: Option<&Path>,
 ) -> Result<RunRecord, ScheduleError> {
     let schedules = Schedules::new(data);
     let schedule = schedules.load(id)?;
@@ -115,16 +118,17 @@ pub async fn run_scheduled_with<E: Engine>(
         Ok(flow) => flow,
         Err(e) => return Ok(recorder.fail(e)),
     };
-    let mut options = RunOptions {
+    // Nobody is there to choose, so limits are waited out, up to a cap.
+    let patience = Settings::load(data).unattended_wait_minutes;
+    let options = RunOptions {
         timeout: Some(CALL_TIMEOUT),
+        on_limit: Some(LimitGate::patient(Duration::from_secs(
+            u64::from(patience) * 60,
+        ))),
         ..schedule.options()
     };
-    let run = recorder.id().to_string();
-    if let Err(e) = connect_apps(data, &flow, app_program, Some(&run), &mut options) {
-        return Ok(recorder.fail(e));
-    }
+    let options = with_tools(&Keychain, data, &flow, options);
     let outcome = run_recorded(&flow, engine, options, Some(recorder), |_| {}).await;
-    tidy_copies(data, &run);
     // A record was passed in, so one comes back.
     outcome
         .record

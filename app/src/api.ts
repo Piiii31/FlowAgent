@@ -7,10 +7,9 @@ import type { SkillNeed } from "./flow/agent";
 import type { ChatMode, ChatUpdate } from "./flow/chat";
 import type { ClaudeStatus } from "./flow/claude";
 import type { Update } from "./flow/runState";
-import type { FlowApp } from "./flow/appUse";
 import { readable } from "./flow/form";
 import type { Settings } from "./flow/settings";
-import type { Flow, InputKind, McpServer, SkillRef } from "./flow/types";
+import type { Flow, InputKind, McpServer, SkillRef, ToolRef } from "./flow/types";
 
 export interface Description {
   name: string;
@@ -18,8 +17,6 @@ export interface Description {
   nodes: { id: string; depth: number; detail: string }[];
   skills: { name: string; installed: boolean; source: SkillRef | null }[];
   mcp: { name: string; config: string }[];
-  /** The person's own apps the steps use. */
-  apps: { connector: string; app: string; steps: string[]; changing: string[] }[];
   env_vars: string[];
   permissions: string[];
   budget_usd: number | null;
@@ -35,6 +32,58 @@ export interface Description {
   auto: string[];
   /** Steps that use the person's own browser. */
   browser: string[];
+  /** Programs from GitHub the flow carries. */
+  tools: ToolInfo[];
+}
+
+/** One line of a tool's setup, and what the app thinks of it. */
+export interface SetupLine {
+  line: string;
+  judged: "usual" | "unusual" | "refused";
+  why: string;
+}
+
+export interface ToolInfo {
+  name: string;
+  repo: string;
+  git_ref: string;
+  about: string;
+  setup: SetupLine[];
+  run: string;
+  env: string[];
+  used_by: string[];
+}
+
+/** A program from GitHub that could be added, at one exact commit. */
+export interface ToolCandidate {
+  id: string;
+  step: string;
+  tool: ToolRef;
+  setup: SetupLine[];
+  stars: number;
+  pushed: string;
+  files: number;
+  bytes: number;
+  /** Why it fits, in the words of the model that read it. */
+  why: string;
+  /** What the person has to give it: a key, an account. */
+  needs: string[];
+  warnings: string[];
+  /** The start of its README, to read as plain text. */
+  readme: string;
+}
+
+export interface ToolSearch {
+  candidates: ToolCandidate[];
+  problems: string[];
+  cost_usd: number;
+}
+
+/** Whether a tool of the flow is installed, and which of its values are set. */
+export interface ToolState {
+  name: string;
+  installed: boolean;
+  env: { name: string; set: boolean }[];
 }
 
 /** What the person chose for Claude while it plans. */
@@ -86,8 +135,26 @@ export interface PlanView {
   description: Description;
   skills: Candidate[];
   picks: Pick[];
+  tools: ToolCandidate[];
   problems: string[];
   cost_usd: number;
+}
+
+/** What a person decides about a step that ran into a limit. */
+export type LimitAnswer =
+  | { kind: "wait" }
+  | { kind: "now" }
+  | { kind: "stop" }
+  | { kind: "switch"; account: string | null; model: string | null }
+  /** A step at its spending limit may spend `usd` more, perhaps as a cheaper model. */
+  | { kind: "raise"; usd: number; model: string | null };
+
+/** A Claude account FlowAgent can run as. */
+export interface AccountView {
+  id: string;
+  name: string;
+  /** The person's own Claude Code, which cannot be removed. */
+  own: boolean;
 }
 
 export interface RunRequest {
@@ -121,7 +188,7 @@ export interface RunRecord {
   flow: string;
   started: number;
   finished: number | null;
-  status: "running" | "succeeded" | "failed" | "cancelled";
+  status: "running" | "paused" | "succeeded" | "failed" | "cancelled";
   trigger: "manual" | "scheduled";
   workdir: string;
   inputs: Record<string, string>;
@@ -145,6 +212,8 @@ export interface RunRecord {
     kept?: boolean;
     /** Set on a finished step a later run can keep. */
     fingerprint?: string;
+    /** Set on a step that was stopped by a limit; the run can go on from there. */
+    limit?: { resets_at: number | null; reason: string };
   }[];
   source: string | null;
   /** The flow as it ran. Missing in the list, and in runs kept before it was. */
@@ -242,6 +311,47 @@ export interface Pasted {
   secrets: Secret[];
 }
 
+/** What Settings shows for one provider. A key is never in it. */
+export interface ProviderStatus {
+  id: string;
+  reach: "program" | "server";
+  /** For a program: whether it was found. */
+  installed: boolean | null;
+  /** For Gemini and Codex: whether a sign-in file or key looks to be there. */
+  signedIn: boolean | null;
+  needsKey: boolean;
+  hasKey: boolean;
+  keySource: "saved" | "environment" | null;
+  address: string | null;
+  defaultAddress: string | null;
+  customAddress: boolean;
+}
+
+/** How a model went when asked to use a tool. */
+export interface ModelTested {
+  tools: "native" | "written" | "none";
+  said: string;
+  millis: number;
+}
+
+/** A server the official registry lists, as settings a flow can use. */
+export interface Found {
+  id: string;
+  title: string;
+  about: string;
+  /** Who published it, as a web address the registry checked. */
+  publisher: string;
+  /** The publisher is the company that was searched for, not a relay. */
+  own: boolean;
+  repository: string | null;
+  /** A service on the web, not a program started on this computer. */
+  hosted: boolean;
+  config: unknown;
+  /** The keys the person has to give. */
+  keys: string[];
+  keyHelp: string | null;
+}
+
 /** A connector Claude Code already has. Its keys' values stay in Rust. */
 export interface KnownConnector {
   name: string;
@@ -262,13 +372,6 @@ export interface ConnectorDraft {
 export interface Entry {
   name: string;
   dir: boolean;
-  size: number;
-}
-
-export interface Preview {
-  /** `null` when the file is not text. */
-  text: string | null;
-  truncated: boolean;
   size: number;
 }
 
@@ -312,166 +415,7 @@ export interface ReadingChoices {
   models: { value: string; name: string }[];
 }
 
-/** A button an app lists, and the flow picked for it on this computer. */
-export interface AppButton {
-  name: string;
-  about: string;
-  flow: string | null;
-  flowName: string | null;
-}
-
-/** An app asks to run the flow of one of its buttons. */
-export interface Pressed {
-  app: string;
-  /** Which press it is, to answer it by. */
-  ask: number;
-  button: string;
-  text: string;
-}
-
-/** What a press would do, shown before the yes. */
-export interface Press {
-  appName: string;
-  flowName: string;
-  budgetUsd: number;
-  /** The flow had no limit of its own. */
-  givenLimit: boolean;
-  sends: string | null;
-  reaches: string[];
-  /** The tools its steps may use. */
-  permissions: string[];
-  /** Steps where Claude picks its own tools, and steps in your browser. */
-  auto: string[];
-  browser: string[];
-  apps: FlowApp[];
-}
-
-export interface PressDone {
-  app: string;
-  ask: number;
-  error: string | null;
-  /** Whether the app was still open to take the answer. */
-  delivered: boolean;
-}
-
-/** One of the person's own small apps. */
-export interface AppInfo {
-  id: string;
-  name: string;
-  description: string;
-  version: number;
-  /** The web sites it wants to reach. */
-  sites: string[];
-  /** Those of them you let it reach, on this computer. */
-  allowedSites: string[];
-  /** Buttons in it that ask to run one of your flows. */
-  buttons: AppButton[];
-  /** Whether it has kept anything yet. */
-  hasData: boolean;
-  /** Seconds since 1970. */
-  changed: number;
-  /** The version "Go back" would return to. */
-  previous: number | null;
-  /** Whether it, or a change to it, came from someone else. */
-  received: boolean;
-}
-
-/** What an app file holds, shown before anything is done with it. */
-export interface Offer {
-  /** Names the offer when it is accepted or turned down. */
-  token: string;
-  name: string;
-  description: string;
-  version: number;
-  files: string[];
-  sites: string[];
-  hasData: boolean;
-  /** How large the file is. */
-  bytes: number;
-  /** How it stands to the person's own copy. */
-  relation: "new" | "same" | "update" | "older" | "diverged";
-  /** Whether Claude can put both sets of changes together. */
-  canCombine: boolean;
-  yours: { id: string; name: string; version: number } | null;
-  added: string[];
-  removed: string[];
-  changed: string[];
-}
-
-/** What is asked of Claude for one app. */
-export interface BuildRequest {
-  /** The app to change, or `null` for a new one. */
-  id: string | null;
-  message: string;
-  model: string;
-  effort: string;
-  /** The most it may cost, fixes included. */
-  budgetUsd: number;
-  /** Installed skills to follow. */
-  skills: string[];
-  folder: string;
-  userSettings: boolean;
-  /** The offer to combine with the app being changed. */
-  combine: string | null;
-}
-
-export interface Built {
-  id: string;
-  name: string;
-  version: number;
-  costUsd: number;
-  /** What Claude says the app does, or what changed. */
-  summary: string;
-  /** Files it did not have before, told when its code came from someone else. */
-  newFiles: string[];
-  /** Sites it did not ask for before. */
-  newSites: string[];
-  /** Actions for flows it did not offer before, told like the new files. */
-  newActions: string[];
-}
-
 export const api = {
-  appsList: () => invoke<AppInfo[]>("apps_list"),
-  flowApps: (flow: Flow, userSettings: boolean) =>
-    invoke<FlowApp[]>("flow_apps", { flow, userSettings }),
-  appAllow: (flow: Flow, apps: string[]) => invoke<void>("app_allow", { flow, apps }),
-  /** The apps whose data a run changed and can put back. */
-  appChanges: (run: string) => invoke<AppInfo[]>("app_changes", { run }),
-  appUndo: (run: string, id: string) => invoke<void>("app_undo", { run, id }),
-  appOpen: (id: string) => invoke<void>("app_open", { id }),
-  /** Says yes to the sites an app lists, or takes the yes back. */
-  appSites: (id: string, allow: boolean) => invoke<void>("app_sites", { id, allow }),
-  appButtonChoose: (id: string, button: string, flow: string | null) =>
-    invoke<void>("app_button_choose", { id, button, flow }),
-  appButtonPlan: (id: string, ask: number, button: string, text: string) =>
-    invoke<Press>("app_button_plan", { id, ask, button, text }),
-  /** Gives the run's number. The answer goes to the app when it ends. */
-  appButtonRun: (id: string, ask: number, folder: string) =>
-    invoke<string>("app_button_run", { id, ask, folder }),
-  appButtonDecline: (id: string, ask: number, why: string | null) =>
-    invoke<void>("app_button_decline", { id, ask, why }),
-  onAppButton: (handle: (pressed: Pressed) => void) =>
-    listen<Pressed>("app-button", (event) => handle(event.payload)),
-  onAppButtonDone: (handle: (done: PressDone) => void) =>
-    listen<PressDone>("app-button-done", (event) => handle(event.payload)),
-  /** The window that pressed a button has been closed. */
-  onAppButtonGone: (handle: (gone: { app: string; ask: number }) => void) =>
-    listen<{ app: string; ask: number }>("app-button-gone", (event) => handle(event.payload)),
-  appDelete: (id: string) => invoke<void>("app_delete", { id }),
-  /** Claude makes or changes an app. Takes minutes; progress arrives as events. */
-  appBuild: (request: BuildRequest) => invoke<Built>("app_build", { request }),
-  appBuildStop: () => invoke<boolean>("app_build_stop"),
-  appGoBack: (id: string) => invoke<number>("app_go_back", { id }),
-  /** Asks where to save the app, and writes it there. `null` when cancelled. */
-  appShare: (id: string, includeData: boolean) =>
-    invoke<string | null>("app_share", { id, includeData }),
-  pickAppFile: () => open({ multiple: false, filters: [{ name: "FlowAgent app", extensions: ["flowapp"] }] }),
-  appReceive: (path: string) => invoke<Offer>("app_receive", { path }),
-  appReceiveAccept: (token: string, choice: "add" | "replace") =>
-    invoke<string>("app_receive_accept", { token, choice }),
-  appReceiveDiscard: (token: string) => invoke<void>("app_receive_discard", { token }),
-  onBuildProgress: (handle: (line: string) => void) =>
-    listen<string>("app-build", (event) => handle(event.payload)),
   defaultFolder: () => invoke<string>("default_folder"),
   /** Opens Windows voice typing, which writes into the box that has the cursor. */
   voiceTyping: () => invoke<void>("voice_typing"),
@@ -507,6 +451,13 @@ export const api = {
   answerCheckpoint: (run: string, node: string, answer: string | null) =>
     invoke<boolean>("answer_checkpoint", { run, node, answer }),
   stopRun: (run: string) => invoke<boolean>("stop_run", { run }),
+  chooseLimit: (run: string, node: string, answer: LimitAnswer) =>
+    invoke<boolean>("choose_limit", { run, node, answer }),
+  accountsList: () => invoke<AccountView[]>("accounts_list"),
+  accountAdd: (name: string) => invoke<{ id: string; name: string }>("account_add", { name }),
+  accountRemove: (id: string) => invoke<void>("account_remove", { id }),
+  accountCheck: (id: string) => invoke<ClaudeStatus>("account_check", { id }),
+  accountSignIn: (id: string) => invoke<void>("account_sign_in", { id }),
   onRunUpdate: (handle: (update: Update) => void) =>
     listen<Update>("run", (event) => handle(event.payload)),
 
@@ -567,12 +518,48 @@ export const api = {
   }) => invoke<PlanView>("create_propose", { request }),
   createCancel: () => invoke<boolean>("create_cancel"),
   /** The window names skills by id only; Rust knows where they come from. */
-  createApprove: (picks: { step: string; id: string }[], allowRisky: boolean) =>
-    invoke<{ flow: Flow; notes: string[] }>("create_approve", { picks, allowRisky }),
+  createApprove: (
+    picks: { step: string; id: string }[],
+    toolPicks: { step: string; id: string }[],
+    allowRisky: boolean,
+    allowUnusual: boolean,
+  ) =>
+    invoke<{ flow: Flow; notes: string[] }>("create_approve", {
+      picks,
+      toolPicks,
+      allowRisky,
+      allowUnusual,
+    }),
+  /** Which tools of a flow are installed, and which of their values are missing. */
+  flowTools: (flow: Flow) => invoke<ToolState[]>("flow_tools", { flow }),
+  /** Downloads a tool at its pinned commit and sets it up. */
+  toolInstall: (flow: Flow, name: string, allowUnusual: boolean) =>
+    invoke<void>("tool_install", { flow, name, allowUnusual }),
+  /** Keeps a value a tool reads in the keychain. Empty forgets it. It never comes back. */
+  toolEnvSave: (flow: Flow, tool: string, variable: string, value: string) =>
+    invoke<void>("tool_env_save", { flow, tool, var: variable, value }),
+  /** What adding a tool is doing, one line at a time. */
+  onToolProgress: (handle: (progress: { tool: string; line: string }) => void) =>
+    listen<{ tool: string; line: string }>("tool", (event) => handle(event.payload)),
+  findStepTools: (flow: Flow, folder: string, needs: SkillNeed[], userSettings: boolean) =>
+    invoke<ToolSearch>("find_step_tools", { flow, folder, needs, userSettings }),
   onCreateProgress: (handle: (line: string) => void) =>
     listen<string>("create", (event) => handle(event.payload)),
 
   connectorRead: (text: string) => invoke<Pasted[]>("connector_read", { text }),
+  providerStatus: () => invoke<ProviderStatus[]>("provider_status"),
+  /** Keeps a key in the system keychain. It never comes back. */
+  providerKeySave: (provider: string, key: string) =>
+    invoke<void>("provider_key_save", { provider, key }),
+  providerKeyClear: (provider: string) => invoke<void>("provider_key_clear", { provider }),
+  /** The address made ready to keep, or what is wrong with it. */
+  providerAddressCheck: (provider: string, address: string) =>
+    invoke<string>("provider_address_check", { provider, address }),
+  providerModels: (provider: string) => invoke<string[]>("provider_models", { provider }),
+  providerTest: (provider: string, model: string) =>
+    invoke<ModelTested>("provider_test", { provider, model }),
+  /** Looks a tool up in the official registry. Only the typed words leave. */
+  connectorFind: (query: string) => invoke<Found[]>("connector_find", { query }),
   connectorsOfClaude: (folder: string) =>
     invoke<KnownConnector[]>("connectors_of_claude", { folder }),
   connectorKeep: (draft: ConnectorDraft, folder: string) =>
@@ -611,11 +598,7 @@ export const api = {
     listen<ChatUpdate>("chat", (event) => handle(event.payload)),
   folderList: (folder: string, path: string) =>
     invoke<Entry[]>("folder_list", { folder, path }),
-  folderRead: (folder: string, path: string) =>
-    invoke<Preview>("folder_read", { folder, path }),
   folderNew: (parent: string, name: string) => invoke<string>("folder_new", { parent, name }),
-  folderReveal: (folder: string, path: string) =>
-    invoke<void>("folder_reveal", { folder, path }),
   pickFolder: (from: string) => open({ directory: true, defaultPath: from }),
   pickProgram: () => open({ multiple: false, title: "Where is claude?" }),
 };

@@ -195,3 +195,23 @@ fn a_step_may_use_helpers_only_when_the_file_says_so() {
     assert_eq!(written.matches("helpers: true").count(), 1, "{written}");
     assert!(!written.contains("helpers: false"), "{written}");
 }
+
+#[test]
+fn step_limits_are_kept_when_a_flow_is_saved_and_read_again() {
+    let text = "---\nflowagent: 1\nname: Limits\n---\n\n```flow\nnodes:\n  - { id: a, type: agent, prompt: x, max_turns: 12, timeout_minutes: 10, max_tool_calls: 40 }\nedges: []\n```\n";
+    let flow = parse(text).unwrap();
+    let again = parse(&to_markdown(&flow).unwrap()).unwrap();
+    assert_eq!(again, flow);
+    let json = serde_json::to_value(&flow).unwrap();
+    let node = &json["graph"]["nodes"][0];
+    assert_eq!(node["max_turns"], 12, "{json}");
+    assert_eq!(node["timeout_minutes"], 10, "{json}");
+    assert_eq!(node["max_tool_calls"], 40, "{json}");
+    // A step without them says nothing about them.
+    let plain = parse("---\nflowagent: 1\nname: P\n---\n\n```flow\nnodes: [{ id: a, type: agent, prompt: x }]\nedges: []\n```\n").unwrap();
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(
+        json["graph"]["nodes"][0].get("max_turns").is_none(),
+        "{json}"
+    );
+}

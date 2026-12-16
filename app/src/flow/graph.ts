@@ -11,6 +11,10 @@ export const COLUMN = 288;
 export const ROW = 190;
 /** What the cards of a step's helpers take up under it. */
 const HELPER_ROOM = 130;
+/** One card of a connector or model under a step, with the gap after it. */
+export const CARD_H = 52;
+/** What a row has under its step without any more room: the model's card fits. */
+const CARD_SPARE = 70;
 
 /** A flow with nothing in it, limited to `budget` dollars when there is one. */
 export function emptyFlow(budget?: number | null): Flow {
@@ -313,7 +317,9 @@ export function layout(graph: Graph): Record<string, { x: number; y: number }> {
       column.set(to, Math.min(Math.max(column.get(to)!, column.get(from)! + 1), ids.length - 1));
     }
   }
-  const rows = new Map(graph.nodes.map((node) => [node.id, mayHaveHelpers(node) ? ROW + HELPER_ROOM : ROW]));
+  const rows = new Map(
+    graph.nodes.map((node) => [node.id, ROW + cardRoom(node) + (mayHaveHelpers(node) ? HELPER_ROOM : 0)]),
+  );
   const places: Record<string, { x: number; y: number }> = {};
   for (const id of ids) {
     const at = column.get(id)!;
@@ -324,6 +330,20 @@ export function layout(graph: Graph): Record<string, { x: number; y: number }> {
     places[id] = { x: at * COLUMN, y: sum(tall.slice(0, peers.indexOf(id))) - sum(tall) / 2 + ROW / 2 };
   }
   return places;
+}
+
+/** How many cards hang under a step: its model, if it asks one, and each
+ *  connector it may use. A debate's speakers hold each one once between them. */
+function cardsUnder(node: FlowNode): number {
+  if (node.type === "agent") return 1 + (node.mcp?.length ?? 0);
+  if (node.type !== "debate") return 0;
+  // The button that adds a connector takes the place of the model's card.
+  return 1 + new Set(node.participants.flatMap((speaker) => speaker.mcp ?? [])).size;
+}
+
+/** The room the cards need beyond what every row has. */
+function cardRoom(node: FlowNode): number {
+  return Math.max(0, cardsUnder(node) * CARD_H + 14 - CARD_SPARE);
 }
 
 /** Whether cards of helpers can appear under it, or under a step inside it. */
@@ -383,11 +403,6 @@ export function dropMcpServer(flow: Flow, name: string): Flow {
     const mcp = user.mcp.filter((server) => server !== name);
     const next = { ...user, mcp };
     if (mcp.length === 0) delete (next as { mcp?: string[] }).mcp;
-    const may = next as { may_change?: string[] };
-    if (may.may_change) {
-      may.may_change = may.may_change.filter((app) => app !== name);
-      if (may.may_change.length === 0) delete may.may_change;
-    }
     return next;
   };
   const strip = (graph: Graph): Graph => ({

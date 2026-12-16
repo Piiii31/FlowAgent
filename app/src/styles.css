@@ -484,33 +484,6 @@ dialog[open] {
   background: var(--brand-lime);
 }
 
-/* Apps pinned by the person, under the places. */
-.side-apps {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin-top: 0.5rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--sidebar-raised);
-}
-.side-tile {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 19px;
-  height: 19px;
-  border-radius: 6px;
-  background: var(--brand-lime);
-  color: var(--on-lime);
-  font-size: 0.75rem;
-  font-weight: 800;
-}
-.side-app-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* The apps screen. It takes the whole width, with the pieces Home is made of. */
 .apps {
   display: flex;
@@ -556,145 +529,6 @@ dialog[open] {
   cursor: default;
   opacity: 0.5;
   transform: none;
-}
-.app-why {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-/* A skill's own description can run long; two lines say what it is. */
-.build-skills .hint {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.build-skills {
-  max-height: 12rem;
-  overflow-y: auto;
-  margin: 0.5rem 0;
-  padding: 0;
-  border: 0;
-}
-.app-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
-  gap: 0.75rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.app-list {
-  margin-top: -0.75rem;
-}
-.app-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease;
-}
-.app-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-float);
-}
-.app-head {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-.app-tile {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: var(--radius-md);
-  background: var(--brand-lime);
-  color: var(--on-lime);
-  font-size: 1.25rem;
-  font-weight: 800;
-}
-.app-tile[data-tone="rose"] {
-  background: var(--rose-wash);
-  color: var(--rose-ink);
-}
-.app-name {
-  overflow-wrap: anywhere;
-  font-size: 1.0625rem;
-  font-weight: 700;
-}
-.app-about {
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-/* What an app may reach on the internet, above its buttons. */
-.app-sites {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.5rem;
-  overflow-wrap: anywhere;
-}
-.app-sites p {
-  flex: 1 1 12rem;
-}
-.press-facts {
-  margin-top: 0.5rem;
-  list-style: disc;
-  padding-left: 1.2rem;
-  overflow-wrap: anywhere;
-}
-.press-text {
-  max-height: 10rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 0.5rem 0.75rem;
-  margin-top: 0.25rem;
-}
-.app-buttons ul {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-.app-buttons li + li {
-  border-top: 1px solid var(--border);
-  padding-top: 0.5rem;
-}
-.app-button-name {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.app-button-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.25rem;
-}
-.site-list {
-  margin-top: 0.25rem;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.app-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-/* The small extras, their words in line with what is above them. */
-.app-more {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  margin: -0.35rem 0 0 -0.7rem;
-}
-.app-more [aria-pressed="true"] {
-  border-color: var(--brand-rose);
 }
 
 /* Soft shapes in a corner. They carry no meaning. */
@@ -2637,24 +2471,6 @@ kbd {
 .plan-skill {
   margin: 0.25rem 0 0.25rem 1.5rem;
 }
-
-/* The workspace: the files of a folder, one of them, and the conversation. */
-
-.folder-title {
-  flex-shrink: 0;
-  max-width: 12rem;
-  overflow: hidden;
-  font-size: 1.0625rem;
-  font-weight: 800;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.folder-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .work {
   display: grid;
   flex: 1;
@@ -2682,60 +2498,11 @@ kbd {
   overflow: auto;
   padding: 0.75rem 0.5rem;
 }
-.tree .tree {
-  padding-left: 0.85rem;
-}
-.tree-row {
-  display: flex;
-  width: 100%;
-  min-height: 26px;
-  align-items: center;
-  gap: 0.3rem;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 0.875rem;
-  padding: 0.15rem 0.35rem;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.tree-row svg {
-  flex-shrink: 0;
-  color: var(--secondary-ink);
-}
-.tree-row:hover {
-  background: var(--surface-muted);
-}
-.tree-row[aria-current="true"] {
-  background: var(--rose-wash);
-  font-weight: 800;
-}
-.tree-none {
-  padding-left: 1.4rem;
-}
 .preview {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-.preview-head {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.4rem 0.75rem;
-  border-bottom: 1px solid var(--border);
-}
-.preview-text {
-  flex: 1;
-  margin: 0;
-  overflow: auto;
-  padding: 0.75rem;
-  white-space: pre;
-  overflow-wrap: normal;
 }
 /* Claude beside the work, laid out as Claude Code is in an editor: what was
    said above, and the box to write in below. */
@@ -3396,6 +3163,21 @@ kbd {
     white-space: nowrap;
   }
 }
+/* Over a narrow canvas the line of what the flow uses is only the names and what to press. */
+@container (max-width: 560px) {
+  .uses-lead,
+  .uses-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .uses {
+    padding: 0.3rem 0.4rem;
+  }
+}
 /* Narrower still, the groups move closer, so the last one does not get a row to itself. */
 @container (max-width: 600px) {
   .tools {
@@ -3594,10 +3376,17 @@ kbd {
   box-shadow: var(--shadow-float);
 }
 .picker-group {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   padding: 0.55rem 0.6rem 0.25rem;
   color: var(--secondary-ink);
   font-size: 0.8125rem;
   font-weight: 700;
+}
+.picker-group .art {
+  width: 1.2rem;
+  height: 1.2rem;
 }
 .picker-item {
   display: flex;
@@ -3652,98 +3441,214 @@ kbd {
   border: 1px solid var(--border-strong);
   border-radius: 50%;
 }
+/* A drawing on the white tile, such as LM Studio's box, must not turn white in the dark theme. */
+.art-brand svg {
+  color: #2b2b2b;
+}
 .art-brand img {
   width: 62%;
   height: 62%;
   object-fit: contain;
 }
-/* The connectors under a step, as round buttons. */
-.plugs {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
+/* The model and connectors of a step, as cards hanging on a dashed line. */
+.tcards {
   width: 200px;
-  padding-top: 0.45rem;
+  padding-top: 0.5rem;
   cursor: default;
 }
-.plug-row {
+.tcards ul {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.35rem;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0 0 0 2rem;
+  list-style: none;
 }
-.plug {
+.tcards li {
   position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  padding: 0;
+  gap: 0.3rem;
+}
+/* The line comes down from the step and bends into each card. */
+.tcards li::before {
+  content: "";
+  position: absolute;
+  left: -0.9rem;
+  top: -0.3rem;
+  width: 0.9rem;
+  height: calc(50% + 0.3rem);
+  border-left: 1.5px dashed var(--wire);
+  border-bottom: 1.5px dashed var(--wire);
+  border-bottom-left-radius: 0.5rem;
+}
+.tcards li.tcards-first::before {
+  top: -0.5rem;
+  height: calc(50% + 0.5rem);
+}
+.tcards li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: -0.9rem;
+  top: 50%;
+  bottom: -0.3rem;
+  border-left: 1.5px dashed var(--wire);
+}
+.tcard {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 0.45rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.25rem 0.5rem 0.25rem 0.3rem;
   border: 1.5px solid var(--border-strong);
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text-primary);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
-.plug .art {
-  width: 1.55rem;
-  height: 1.55rem;
-  border: 0;
-  border-radius: 50%;
-}
-.plug[data-tone="ok"] {
-  border-color: var(--success);
-}
-.plug[data-tone="bad"] {
-  border-color: var(--danger);
-  border-width: 2px;
-}
-.plug-add {
-  width: 1.75rem;
-  height: 1.75rem;
-  margin-top: 0.25rem;
-  border-style: dashed;
-  color: var(--secondary-ink);
-}
-.plug-add:hover {
+.tcard:hover {
   border-color: var(--brand-rose);
-  color: var(--rose-ink);
 }
-.plug-state {
+.tcard[data-tone="bad"] {
+  border-color: var(--danger);
+  background: var(--danger-wash);
+}
+.tcard-model {
+  background: var(--surface-muted);
+}
+.tcard-art {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.tcard .art {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+.tcard .art-brand {
+  border-width: 1px;
+}
+.tcard-dot {
   position: absolute;
-  right: -0.2rem;
-  bottom: -0.2rem;
+  right: -0.25rem;
+  bottom: -0.25rem;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 0.95rem;
-  height: 0.95rem;
+  width: 0.85rem;
+  height: 0.85rem;
   border-radius: 50%;
   background: var(--text-muted);
   color: #25262b;
 }
-.plug-state[data-tone="ok"] {
+.tcard-dot[data-tone="ok"] {
   background: var(--brand-lime);
 }
-.plug-state[data-tone="bad"] {
+.tcard-dot[data-tone="bad"] {
   background: var(--danger-ink);
   color: var(--surface);
 }
-.plug-state[data-status="checking"] svg {
+.tcard-dot[data-status="checking"] svg {
   animation: turning 1s linear infinite;
 }
-.plug-note {
+.tcard-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.tcard-text strong {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tcard-text span {
+  overflow: hidden;
+  color: var(--secondary-ink);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tcard[data-tone="bad"] .tcard-text span {
+  color: var(--danger-ink);
+  font-weight: 700;
+}
+.tcard-add {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  padding: 0;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--secondary-ink);
+  cursor: pointer;
+}
+.tcard-add:hover {
+  border-color: var(--brand-rose);
+  color: var(--rose-ink);
+}
+/* "This flow uses Gmail and Google Calendar", over the canvas. */
+.uses-panel {
+  max-width: calc(100% - 2rem);
+}
+.uses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.uses-lead {
+  color: var(--secondary-ink);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+.uses ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.uses-item {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  margin: 0;
-  max-width: 100%;
+  gap: 0.35rem;
+  padding: 0.15rem 0.5rem 0.15rem 0.2rem;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+.uses-item .art {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+.uses-item[data-tone="bad"] {
+  padding-right: 0.2rem;
+  border-color: var(--danger);
+  background: var(--danger-wash);
+}
+.uses-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
   color: var(--danger-ink);
   font-size: 0.75rem;
-  font-weight: 700;
-  text-align: center;
 }
 /* What a step was handed, folded above what it wrote. */
 .given {
@@ -5018,4 +4923,309 @@ button.status-chip:hover {
   list-style: disc;
   margin-block: 0.75rem;
   padding-left: 1.25rem;
+}
+
+/* Accounts, and the box that opens when a step reaches the limit of one */
+
+.accounts {
+  display: grid;
+  gap: 0.75rem;
+}
+.account-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.account {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  padding: 0.6rem 0.75rem;
+}
+.account > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.account[data-state="ready"] > svg {
+  color: var(--success);
+}
+.account[data-state="signedOut"] > svg,
+.account[data-state="missing"] > svg {
+  color: var(--danger);
+}
+.accounts .row {
+  border-bottom: 0;
+  padding: 0;
+}
+.limit-switch {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 0.9rem 0.9rem;
+}
+.limit-switch legend {
+  padding: 0 0.35rem;
+  font-weight: 700;
+}
+.limit-switch > .btn {
+  justify-self: start;
+}
+.limit-raise {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.meter {
+  display: inline-block;
+  width: 4.5rem;
+  height: 0.45rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--success);
+}
+.meter-near > span {
+  background: var(--amber);
+}
+.meter-over > span {
+  background: var(--danger);
+}
+
+/* Providers: a tile for each company or program a step can be run by; the one chosen opens below. */
+.provider-groups {
+  display: grid;
+  gap: 1.1rem;
+}
+.provider-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.9375rem;
+}
+.provider-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.provider-tile {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 0.55rem 0.7rem;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.provider-tile:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+.provider-tile[aria-pressed="true"] {
+  border-color: var(--text-primary);
+  background: var(--lime-wash);
+}
+.provider-tile-text {
+  display: grid;
+  min-width: 0;
+  gap: 0.1rem;
+}
+.provider-tile .pstate {
+  background: none;
+  padding: 0;
+}
+.provider-tile .pstate[data-tone="warn"] {
+  background: none;
+}
+.provider-tiles + .provider {
+  margin-top: 0.6rem;
+}
+.provider {
+  display: grid;
+  gap: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  padding: 0.75rem;
+}
+.provider-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.provider-body {
+  display: grid;
+  gap: 0.7rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.7rem;
+}
+.provider-body p {
+  margin: 0;
+}
+.provider-field {
+  display: grid;
+  gap: 0.35rem;
+}
+.provider-field > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+}
+.provider-field .row {
+  border-bottom: 0;
+  padding: 0;
+  gap: 0.5rem;
+}
+.pstate {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.pstate[data-tone="good"] {
+  color: var(--success-ink);
+}
+.pstate[data-tone="warn"] {
+  background: var(--amber-wash);
+  color: var(--amber-ink);
+}
+.provider-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+.provider-result > svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+.provider-result[data-good="true"] > svg {
+  color: var(--success-ink);
+}
+.provider-result[data-good="false"] > svg {
+  color: var(--danger-ink);
+}
+.turning {
+  animation: turning 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .turning {
+    animation: none;
+  }
+}
+
+/* A program from GitHub offered in a plan: its setup lines, one by one. */
+.tool-lines {
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+}
+.tool-lines li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0;
+}
+.tool-lines li[data-tone="ok"] svg {
+  color: var(--ok-ink, var(--text-secondary));
+}
+.tool-lines li[data-tone="warn"] svg {
+  color: var(--amber-ink, var(--text-primary));
+}
+.tool-lines li[data-tone="bad"] svg,
+.tool-lines li[data-tone="bad"] > span {
+  color: var(--danger-ink);
+  font-weight: 700;
+}
+.tool-panel {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.art-program {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border-strong);
+}
+
+/* The box on Home that turns a sentence into a flow. */
+.home-ask {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.home-ask .field {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Check my setup: one line for each thing that has to work. */
+.check-list {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+}
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  padding: 0.55rem 0.75rem;
+}
+.check-line[data-tone="problem"] {
+  border-color: var(--danger);
+}
+.check-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--secondary-ink);
+}
+.check-line[data-tone="ok"] .check-mark {
+  color: var(--success-ink);
+}
+.check-line[data-tone="problem"] .check-mark {
+  color: var(--danger-ink);
+}
+.check-text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.check-text .hint {
+  overflow-wrap: anywhere;
 }

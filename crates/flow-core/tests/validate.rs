@@ -304,43 +304,29 @@ fn ids_stay_different_across_flow_steps() {
 }
 
 #[test]
-fn only_an_app_a_step_uses_can_be_changed_by_it() {
-    let md = |node: &str| {
-        format!(
-            "---\nflowagent: 1\nname: t\nrequires:\n  mcp: [{{name: crm, config: {{app: crm}}}}, {{name: probe, config: {{command: node}}}}]\n---\n```flow\nnodes: [{node}]\n```\n"
-        )
-    };
-    let with = |node: &str| validate(&parse(&md(node)).unwrap());
-
-    let allowed = "{id: a, type: agent, prompt: x, mcp: [crm], may_change: [crm]}";
-    assert!(with(allowed).is_ok(), "{:?}", with(allowed));
-    // It does not use it.
-    let e = with("{id: a, type: agent, prompt: x, may_change: [crm]}").unwrap_err();
-    assert!(matches!(e[0], ValidationError::BadChange { .. }), "{e:?}");
-    // Not an app: what a connector may do is not ours to decide.
-    let e = with("{id: a, type: agent, prompt: x, mcp: [probe], may_change: [probe]}").unwrap_err();
-    assert!(matches!(e[0], ValidationError::BadChange { .. }), "{e:?}");
-
-    let flow = parse(&md(allowed)).unwrap();
-    assert_eq!(flow.meta.requires.mcp[0].app(), Some("crm"));
-    assert_eq!(flow.meta.requires.mcp[1].app(), None);
-    assert_eq!(parse(&to_markdown(&flow).unwrap()).unwrap(), flow);
-    assert!(to_markdown(&flow).unwrap().contains("may_change"));
+fn an_old_may_change_is_still_read_and_is_not_written_back() {
+    let text = "---\nflowagent: 1\nname: t\n---\n```flow\nnodes: [{id: a, type: agent, prompt: x, may_change: [crm]}]\n```\n";
+    let flow = parse(text).unwrap();
+    assert!(validate(&flow).is_ok());
+    let written = to_markdown(&flow).unwrap();
+    assert!(!written.contains("may_change"), "{written}");
+    assert!(validate(&parse(&written).unwrap()).is_ok());
 }
 
 #[test]
-fn only_settings_that_name_an_app_and_nothing_else_are_an_app() {
-    let server = |config: serde_json::Value| McpServer {
-        name: "x".into(),
-        config,
-    };
-    assert_eq!(server(serde_json::json!({"app": "crm"})).app(), Some("crm"));
-    for other in [
-        serde_json::json!({"app": "crm", "command": "node"}),
-        serde_json::json!({"app": 3}),
-        serde_json::json!({"url": "https://example.com"}),
-        serde_json::json!("crm"),
-    ] {
-        assert_eq!(server(other.clone()).app(), None, "{other}");
+fn a_step_may_have_turn_time_and_tool_limits() {
+    let f = flow("nodes: [{id: a, type: agent, prompt: x, max_turns: 12, timeout_minutes: 10, max_tool_calls: 40}]");
+    assert!(validate(&f).is_ok(), "{:?}", validate(&f));
+}
+
+#[test]
+fn step_limits_must_be_above_zero() {
+    for field in ["max_turns", "timeout_minutes", "max_tool_calls"] {
+        let text = format!("nodes: [{{id: a, type: agent, prompt: x, {field}: 0}}]");
+        assert!(
+            matches!(errors(&text)[0], ValidationError::BadLimit { .. }),
+            "{field}: {:?}",
+            errors(&text)
+        );
     }
 }
