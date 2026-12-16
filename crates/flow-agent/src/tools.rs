@@ -245,9 +245,12 @@ fn edit(rules: &Rules, input: &Value) -> Result<String, String> {
 }
 
 /// Files and folders under `base`, without the folders nobody wants searched.
+/// Each folder is read in name order, because the disk's own order differs from
+/// one system to the next and the answer to a search should not.
 fn walk(base: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
     WalkDir::new(base)
         .follow_links(false)
+        .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0 || !SKIP.contains(&entry.file_name().to_string_lossy().as_ref())
