@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="#the-idea">The idea</a> ·
   <a href="#core-features">Features</a> ·
   <a href="#what-you-can-use-it-for">Uses</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -11,16 +12,39 @@
   <a href="#contributing">Contribute</a>
 </p>
 
-FlowAgent is a desktop app and command line for AI workflows. You draw the jobs
-in the order they should happen, Claude Code does them, and the whole flow is
-one `.md` file you can read, paste and send to a friend. It can also build you
-small apps of your own.
+<h3 align="center">Say what you want. See it as a flow. Run it on any AI. Share it as one file.</h3>
+
+FlowAgent turns a job you would hand to an AI into a **flow**: a few steps you
+can see, change, run again and send to anyone. A flow is one plain `.md` file. It
+runs on Claude Code, Gemini, Codex or a model on your own computer, and it stops
+spending when you say.
 
 ![A flow open in FlowAgent: ready-made steps on the left, the flow from Start to Notify in the middle with a suggested skill on one step, and Claude on the right proposing a change to the flow](docs/images/app.png)
 
-**Status: beta.** [Download it from Releases](https://github.com/Piiii31/FlowAgent/releases),
+**Status: beta (v0.2).** [Download it from Releases](https://github.com/Piiii31/FlowAgent/releases),
 or build it yourself (see [Quick start](#quick-start)). Tried on Windows only.
-FlowAgent never asks for an API key: it uses your Claude Code login.
+Claude steps use your Claude Code login and need no key. Other models are
+optional: see [Other models](#other-models).
+
+## The idea
+
+A chat with an AI is gone when you close it. You cannot see what it did, repeat
+it tomorrow, or give it to a colleague.
+
+A **flow** is the job written down: first this, then that, each step with its own
+model, tools and limits. You see all of it before anything runs. You can change
+one step and run it again. When an account runs out of room, the run waits and
+carries on where it stopped. And because the whole flow is one file, sharing it
+is sending a message.
+
+> **Chats are for asking. Flows are for doing the same work again, and trusting it.**
+
+What that gives you:
+
+- **You see it.** Every step, what it may use and what it can cost, before it runs.
+- **It keeps its place.** A limit pauses a run; it does not start it over.
+- **It is yours.** One file, any model, your own computer. FlowAgent has no
+  server and no account. Your keys stay in your system's password store.
 
 ## Core features
 
@@ -29,13 +53,17 @@ FlowAgent never asks for an API key: it uses your Claude Code login.
 | 🧩 | **Visual flows** | Join steps on a canvas, or say what you want and let Claude plan them |
 | 📄 | **One file per flow** | A flow is plain markdown: readable, easy to share and to review |
 | 🤖 | **Your Claude Code** | Each step has its own model, skills, connectors and permissions |
-| 📦 | **Apps** | Ask for a calculator or a customer list; Claude builds it, and it runs in its own box |
-| 🔌 | **Connectors** | Add MCP servers such as GitHub or Linear to a step |
+| 🌐 | **Any model** | A step can run on Gemini CLI, Codex CLI, a local model (Ollama, LM Studio) or an API key (OpenAI, Anthropic, OpenRouter, DeepSeek, Groq, Mistral). See [Other models](#other-models) |
+| 🔌 | **Connectors** | Add MCP servers such as GitHub or Linear to a step. Each shows as a card under its step |
+| 📦 | **Programs from GitHub** | A flow can name a public program for a job, such as finding leads. You see it and its setup first, and nothing is downloaded until you say |
 | 🧠 | **Skills** | Search GitHub, read every file, then install |
+| ⏸️ | **Limits that do not lose work** | When an account runs out, the run waits, and carries on where it stopped, as the same or another account |
+| 💸 | **Spending limits** | A run warns you near your limit, then pauses and asks: allow more, use a cheaper model, or stop. Limits for a day and a month too |
+| 🚧 | **Step guards** | In developer mode a step can have a most of turns, minutes and tool calls, and one stuck repeating itself is stopped |
 | ⏰ | **Schedules** | Run a flow every day, week or few hours |
 | 🧾 | **Run history** | Every answer and its cost, kept on your computer |
-| 💸 | **Spending limits** | A run stops when it reaches your limit |
 | 🛡️ | **Safety first** | You see what a flow would use before anything runs |
+| 🧭 | **Easy to start** | Type what you want in one box on Home, press **Check my setup**, and **Try it small first** before a full run |
 
 ## What you can use it for
 
@@ -44,10 +72,8 @@ FlowAgent never asks for an API key: it uses your Claude Code login.
 - **Research:** split a question into parts, search each, then combine the answers.
 - **Better decisions:** let two models debate and report where they agree.
 - **Routine jobs:** schedule a flow that runs on its own each morning.
-- **Your own tools:** build a CRM, a converter or a tracker, and give it a button
-  that runs one of your flows.
-- **Team sharing:** send a flow or an app as one file; the other person can
-  change it to fit their work.
+- **Team sharing:** send a flow as one file; the other person can change it to
+  fit their work.
 
 ## How it works
 
@@ -55,20 +81,18 @@ FlowAgent never asks for an API key: it uses your Claude Code login.
 flowchart LR
     A([Say what you want]) --> B[Check the steps]
     B --> C{Run}
-    C --> D[Claude Code does each step]
+    C --> D[The model you chose does each step]
     D --> E([Read and keep the answers])
 ```
 
 1. **Make a flow.** Start from a template, draw it, or describe it in one
    sentence.
 2. **Check it.** Each card is one job. Set its model, skills and what it may do.
-3. **Run it.** Each step is a separate Claude Code run, and its answer feeds the
-   next one.
+3. **Run it.** Each step is a separate run on the model you chose, and its
+   answer feeds the next one.
 4. **Keep or share it.** Save the file, publish it to a Gist, or schedule it.
 
-| Home | Apps |
-|---|---|
-| ![Home, with ways to start, favorite flows, recent runs and templates](docs/images/home.png) | ![The Apps screen, with a card for each app](docs/images/apps.png) |
+![Home, with ways to start, favorite flows, recent runs and templates](docs/images/home.png)
 
 ![The Help page, with a picture of a flow and three steps to start](docs/images/help.png)
 
@@ -95,16 +119,26 @@ In the app, choose **Try an example** and press **Run flow**. Press F1 for help.
 
 ## The desktop app in detail
 
-It opens on **Home**: a short setup list (Claude Code, a working folder, your
-first run, and GitHub if you want it), four ways to start, your favorite flows,
-recent runs and templates. In the app you can:
+It opens on **Home**: a box where you type what the flow should do, a short setup
+list (a model that works, a working folder, your first run, and GitHub if you
+want it), four ways to start, your favorite flows, recent runs and templates.
+In the app you can:
+
+- press **Check my setup** on Home to see what works and what needs you: Claude
+  Code, your folder, other models, GitHub, and the connectors and programs of the
+  open flow. Each line that needs you has a button that goes to the fix. It only
+  looks, so it costs nothing;
+- tick **Try it small first** in the box that opens when you press Run. It runs a
+  copy of the flow on the cheapest Claude model, with loops and debates cut short
+  and a stop at $0.25. The flow itself is not changed;
+- press **Run every morning** under Results after a run that worked, to open the
+  schedule form;
 
 - open a flow someone sent you: choose the file, drop it on the window, or paste
   it. A summary of everything it would use is shown first, and missing skills can
   be installed from there;
-- talk to Claude on the **Agent** panel, beside the flow and on the
-  **Workspace** screen, where you also open or create a working folder and look
-  through its files. It works as Claude Code does in an editor: `/` for commands
+- talk to Claude on the **Agent** panel, beside the flow. It works as Claude Code
+  does in an editor: `/` for commands
   and skills, `@` for a file, a mode button (Manual, Accept edits, Plan mode,
   Auto; Shift+Tab changes it), a gauge of how full the conversation is, and your
   past conversations for that folder. Claude asks before it changes anything
@@ -137,9 +171,10 @@ recent runs and templates. In the app you can:
   **one step**: a single card with the flow inside, which you connect like any
   other. Double-click it to see or change its steps;
 - star a flow to keep it under **Favorites**, on Home and in the list of steps;
-- give the canvas the room: the list of steps and the panel at the right both
-  fold away, and the panel can be dragged wider or narrower. It shows Claude,
-  and a step's settings while you have one chosen;
+- give the canvas the room: the menu at the left folds down to its pictures (the
+  button at its foot, and it stays as you left it), the list of steps folds away,
+  and so does the panel at the right, which can be dragged wider or narrower. It
+  shows Claude, and a step's settings while you have one chosen;
 - see the flow as boxes from **Start** to **Notify you**, or as a plain list
   that works well from the keyboard;
 - set each step's model, how much it thinks and its mode, and add skills and
@@ -148,8 +183,11 @@ recent runs and templates. In the app you can:
   browser, GitHub, Linear, Stripe, Sentry), from pasted text, or from the ones
   Claude Code already has. Its keys go to your system's password store, not into
   the flow;
-- see each step's connectors as buttons under it on the canvas, red when one is
-  not ready;
+- see each step's model and connectors as cards hanging under it on the canvas,
+  like n8n: each says what it is for and whether it answers, and one that is not
+  ready is red with a **Connect** button in the line that says what the flow
+  uses. They can be hidden under **View**. When Claude plans a flow it puts a
+  step that asks you first before anything that sends, posts or deletes;
 - search GitHub for skills, read every file, then install them for one folder or
   for all your projects;
 - have skills found for a step: press the search button under it, or ask on the
@@ -174,8 +212,7 @@ recent runs and templates. In the app you can:
 - connect GitHub once (make a token there, paste it in Settings) and publish a
   flow as a secret or public Gist, to send as a link. You read the exact text
   first, and the token stays in your system keychain;
-- schedule it to run every day, every week or every few hours;
-- make small [apps](#apps) of your own and use them in your flows.
+- schedule it to run every day, every week or every few hours.
 
 **Share** puts the whole flow on your clipboard as markdown, ready to send, or
 saves it as a file. Skills installed through FlowAgent are written into the file
@@ -189,37 +226,58 @@ to start, answers to "How do I…", the words the app uses and the keys.
 Everything can be done from the keyboard. Work that was not saved is offered
 back the next time.
 
-## Apps
+## Other models
 
-When a flow is not the right shape for the job, ask for an app: a calculator, a
-customer list, a small tool for your own work. Under **Apps**, press **Build an
-app** and say what you need. Claude writes it, FlowAgent opens it in a hidden
-window and runs its tests, and you get it only when they pass. A passing test
-means it opens and does what the tests try, not that every button is right, so
-try it yourself.
+A step uses Claude unless its model says otherwise. Put the provider and a colon
+in front of the model name:
 
-- **It runs in a box.** Each app is a window and a process of its own. Its page
-  has no network, cannot call FlowAgent and cannot read your files. Its data is
-  a SQLite database that no other app sees.
-- **Change it** by saying what you want different. Your data stays, and **Go
-  back** brings back an earlier version.
-- **Share it** as one `.flowapp` file ([what is in it](docs/flowapp.md)). The
-  other person can change it to fit their own work. Your data is left out unless
-  you tick **Include my data**.
-- **Use it in a flow.** Press the **+** under a step. The step can only read
-  until you turn on **May change data**, and you can undo what a run changed.
-- **Start a flow from it.** An app can have a button such as *Write follow-up*.
-  You pick which flow it runs, and every press shows the flow, its spending
-  limit, what its steps may do and what the app tells it, and waits for your
-  yes. Auto and browser steps need a tick of their own, as in any run.
-- **Internet is asked for, per app.** An app lists its sites, and nothing is
-  sent until you allow them on your computer. Requests are HTTPS only, to those
-  hosts only, and do not go through a proxy.
+```yaml
+- id: draft
+  type: agent
+  model: ollama:qwen2.5-coder     # runs on your own computer, costs nothing
+  prompt: "Write a short summary of {{inputs.topic}}"
+```
 
-Your own rules for every app go in **Settings**, under **Instructions for
-apps**. The command line cannot run a flow that uses an app. **Apps work only on
-Windows for now:** what keeps an app off the network is not built for macOS or
-Linux yet, so FlowAgent does not open or build one there.
+A name with no prefix is Claude, so every older flow works as before.
+
+| Prefix | What runs it | What you need |
+|---|---|---|
+| `gemini:` | Google's Gemini CLI | the CLI, installed and signed in |
+| `codex:` | OpenAI's Codex CLI | the CLI, installed and signed in |
+| `ollama:`, `lmstudio:`, `local:` | A server on your computer (or your network) | the server running; no key |
+| `openai:`, `anthropic:`, `openrouter:`, `deepseek:`, `groq:`, `mistral:` | The provider's API | an API key |
+
+Set them up in the app, on **Settings > Other models** (the model list of a step
+ends with **Add other models…**, which goes there). Each provider is a tile with
+its logo and one word on its state (**Ready**, **Needs a key**, **Not
+installed**...), in three groups: programs with their own sign-in, models on your
+computer, and companies with an API key. Choose a tile and it opens under its
+group. There you save a key, change a server's address, press **Find models** to
+list what the server has, and press **Test this model**, which asks it to use
+one tool and says whether it did it properly, wrote the call out as text, or only
+answered. Small local models are often poor at using tools, and this is how you
+find out before a flow depends on them. The models you find appear in the model
+list of every step, under the provider's logo. A step that names a provider you
+have not set up shows a red card on the canvas, and pressing it takes you to the
+tile.
+
+For the servers and API providers FlowAgent runs its own agent loop (the
+`flow-agent` crate). It can read, write and edit files, search, run commands and
+fetch pages, and it can use the flow's connectors. It keeps to the step's
+permissions as Claude steps do: a tool the step does not allow is refused and
+shown as a warning. Local models cost nothing; for the others it counts tokens
+against a price list, and the spending limits above apply.
+
+Keys are kept in your system's password store and are never sent to the app's
+window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`,
+`MISTRAL_API_KEY`) is used when none is saved. A server that needs a key is only
+reached over `https`, except on your own computer.
+
+Not yet tried for real: Gemini CLI and Codex CLI (written from their
+documentation and tested against stand-in programs), and any provider's live
+service (tested against a fake server). Chat on the Agent panel still uses
+Claude only. Please open an issue if a provider does not behave.
 
 ## Token saver
 
@@ -403,6 +461,54 @@ connector from a flow leaves its keys in the password store.
 **Test** in the app starts a server through Claude Code and says whether it
 answered. Nothing is sent to Claude.
 
+## Programs from GitHub
+
+A step does not have to do everything with prompts. When you describe a flow,
+Claude may name a job that a public program already does well, such as finding
+leads or checking a domain. FlowAgent then looks on GitHub itself:
+
+1. It searches for repositories and reads each README. A cheap model with no
+   tools says whether a repository fits and writes down its setup and run
+   lines from what the repository itself says. Everything in a README is
+   treated as text to judge, never as instructions.
+2. You see, before anything is downloaded: the repository, the exact commit,
+   how many files, what the README says, each setup line with how FlowAgent
+   judges it, and the line that starts it. You tick the ones you want.
+3. Adding a program downloads that one commit and runs its setup lines one at a
+   time, with no shell. A usual install step (`pip install -r requirements.txt`,
+   `npm install`, `cargo build`) runs. An unusual one needs your extra tick.
+   Programs such as `curl`, `sudo`, `bash` or `powershell`, and anything
+   that leaves the program's folder, are never run.
+4. The flow file carries the program, so sharing the `.md` shares the idea:
+
+```yaml
+requires:
+  tools:
+    - name: lead-finder
+      repo: someone/lead-finder
+      ref: 0123456789abcdef0123456789abcdef01234567   # a whole commit
+      about: Finds local businesses
+      setup: ["python -m venv .venv", "pip install -r requirements.txt"]
+      run: python find.py
+      env: [LEADS_KEY]
+nodes:
+  - { id: find, type: agent, tools: [lead-finder], prompt: "Find leads near {{inputs.area}}" }
+```
+
+Whoever opens the flow reads the same page and adds the program themselves.
+A step never runs it with a shell: FlowAgent serves it to the step as a
+connector, starts it in its own folder with a fixed shape of command
+(`python script.py`, `node script.js`, `npm start`), cuts its output, and
+leaves your other saved keys out of its environment. Only the variables the
+flow names are handed over, from the keychain, and never to the window.
+`flowagent tools list FLOW` and `flowagent tools install FLOW` do the same
+from the command line.
+
+Honest limits: this has only been tried against fake repositories. A README
+that is vague gives a vague setup, and a program can still do whatever its own
+code does with your files once it runs, so add one only if you would run it
+yourself.
+
 ## Why it is cheap
 
 Each step runs without your plugins, hooks, MCP servers or other skills (the
@@ -439,6 +545,10 @@ permissions, act on your computer.
   sends text to. Its settings can read your environment variables with
   `${NAME}`, including secrets. The summary shows every server in full and
   names those variables.
+- A program from GitHub is code written by someone else that runs as you.
+  FlowAgent pins it to one commit, shows its setup lines first, never runs
+  some of them, and starts it without a shell and without your other keys, but
+  it cannot make a program you add harmless.
 - Skills cannot give themselves more: their hooks, `allowed-tools` and
   `!\`command\`` lines are switched off.
 - With the token saver on, Claude Code's hooks are allowed so that the saver's
@@ -453,12 +563,6 @@ permissions, act on your computer.
   give web or MCP access to a flow you do not trust.
 - `Read`, `Write`, `Bash` and web tools are not limited to the working folder.
   Read the whole file before allowing them.
-- An app from someone else is their code. It runs in its own box, but whatever
-  you type into it, and the data it holds, can be sent to a site you have
-  allowed it. A flow that uses an app, and also reaches the web, can carry the
-  app's data there; FlowAgent says so before it asks you.
-- What an app tells a flow, when you press its button, is read by Claude like
-  any other input. Read it in the question before you say yes.
 - Nothing is sent to GitHub unless you press Publish, and only the text you were
   shown. The token it uses is kept in the system keychain; the window can ask
   whether there is one, and never reads it back. The app opens only pages on
@@ -468,12 +572,11 @@ permissions, act on your computer.
 
 Ideas we would like help with. None is promised.
 
-- Installers to download, and testing on macOS and Linux.
-- Other model providers, such as OpenRouter or NVIDIA, and other coding agents.
-- One app database shared by a team.
-- Apps for people who do not have FlowAgent.
-- Background jobs inside apps, and sending email.
-- More example flows and apps.
+- Using it on macOS and Linux. The installers are built there, but nobody has
+  tried them yet.
+- Trying the other-model support against real installs of Gemini CLI, Codex CLI and
+  local servers, and fixing what that shows.
+- More example flows.
 
 ## Contributing
 
@@ -491,11 +594,12 @@ Where the code is:
 |---|---|
 | `app/` | The desktop app: React in `src`, Tauri in `src-tauri` |
 | `crates/flow-core` | The flow file format and its checks |
-| `crates/flow-runner` | Runs a flow on Claude Code |
-| `crates/flow-app` | Apps, history, schedules and drafting |
+| `crates/flow-runner` | Runs a flow on Claude Code, Gemini CLI or Codex CLI |
+| `crates/flow-agent` | Turns an API key or a local model into an agent that can use your computer |
+| `crates/flow-app` | History, schedules and drafting |
 | `crates/skill-hub` | Finds and installs skills |
 | `crates/flowagent-cli` | The `flowagent` command |
-| `examples/` | Flows and apps to learn from |
+| `examples/` | Flows to learn from |
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rules a change must keep.
 
