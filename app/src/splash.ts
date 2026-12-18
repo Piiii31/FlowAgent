@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
-/** The launch screen plays once, so it stays at least this long, in milliseconds. */
-export const SPLASH_MIN_MS = 800;
+/** The launch screen plays its 2.2 second story once (see index.html), so it stays that long, in milliseconds. */
+export const SPLASH_MIN_MS = 2200;
 /** How long it takes to fade out. Keep in step with the style in index.html. */
 export const SPLASH_FADE_MS = 300;
 

@@ -27,6 +27,8 @@ export interface Settings {
   claudePath: string | null;
   /** Which model reads skills; null is the cheapest Claude Code offers. */
   readingModel: string | null;
+  /** What a plan or the chat may spend on the model of a step: any, free ones only, or paid ones. */
+  modelCost: ModelCost;
   /** Runs Microsoft's TokenEconomizer with chats and runs. */
   tokenSaver: boolean;
   /** How long a run nobody watches waits for a limit to lift, in all. 0 never. */
@@ -40,6 +42,15 @@ export interface Settings {
   /** The models looked up on each provider, by its name. */
   providerModels: Record<string, string[]>;
 }
+
+export type ModelCost = "any" | "free" | "paid";
+
+/** The three answers, as the controls show them. */
+export const COSTS: readonly { value: ModelCost; label: string }[] = [
+  { value: "any", label: "Any" },
+  { value: "free", label: "Free only" },
+  { value: "paid", label: "Paid" },
+];
 
 /** The same as Rust's, for the moment before the file has been read. */
 export const DEFAULTS: Settings = {
@@ -60,6 +71,7 @@ export const DEFAULTS: Settings = {
   monthlyLimitUsd: null,
   claudePath: null,
   readingModel: null,
+  modelCost: "any",
   tokenSaver: false,
   unattendedWaitMinutes: 180,
   providerAddresses: {},

@@ -284,6 +284,10 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
             >
               <option value="text">Text</option>
               <option value="url">Web address</option>
+              <option value="file">File (dropped or chosen)</option>
+              <option value="image">Picture</option>
+              <option value="pdf">PDF</option>
+              <option value="folder">Folder</option>
               <option value="path">File or folder</option>
             </select>
             <input

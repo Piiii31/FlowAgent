@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { savedLabel } from "../flow/form";
-import { ChevronDown, CircleCheck, CircleHelp, Folder, Moon, Play, Share2, Star, Sun, Workflow } from "./icons";
+import { CircleCheck, CircleHelp, Folder, Moon, Play, Share2, Star, Sun, Workflow } from "./icons";
 import { IconButton } from "./kit/IconButton";
 import { Menu, type MenuEntry } from "./kit/Menu";
 
@@ -17,7 +17,6 @@ interface Props {
   onPickFolder: () => void;
   dark: boolean;
   onToggleTheme: () => void;
-  file: (MenuEntry | null)[];
   share: MenuEntry[];
   canShare: boolean;
   canRun: boolean;
@@ -56,14 +55,6 @@ export function Header(props: Props) {
           size={Math.max(8, props.name.length)}
           value={props.name}
           onChange={(e) => props.onRename(e.target.value)}
-        />
-        <Menu
-          trigger={
-            <button type="button" className="btn btn-quiet btn-small">
-              File <ChevronDown size={16} aria-hidden="true" />
-            </button>
-          }
-          entries={props.file}
         />
         <IconButton
           label={props.starred ? "Take it out of your favorites" : "Add it to your favorites"}

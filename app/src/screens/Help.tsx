@@ -48,7 +48,7 @@ function wordArt(word: string): [IconType, Tone] {
 const STARTS: { title: string; say: string; art: ReactNode }[] = [
   {
     title: "Say what you want",
-    say: "Open Flow. On the empty canvas, write what should happen and press Build it with AI.",
+    say: "Open Playground. On the empty canvas, write what should happen and press Build it with AI.",
     art: <SayArt />,
   },
   {

@@ -6,6 +6,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import {
   api,
   type AccountView,
+  type Favorite,
   type InstallKind,
   type ProviderAccountsView,
   type ProviderStatus,
@@ -91,6 +92,7 @@ import { FlowGuide } from "./ui/FlowGuide";
 import { Header } from "./ui/Header";
 import { IconButton } from "./ui/kit/IconButton";
 import type { MenuEntry } from "./ui/kit/Menu";
+import type { BarMenu } from "./ui/kit/MenuBar";
 import { showToast } from "./ui/kit/toasts";
 import { Palette } from "./ui/Palette";
 import { Rail, type View } from "./ui/Rail";
@@ -117,6 +119,7 @@ import { SkillReview } from "./ui/SkillReview";
 import { useSkillSearch } from "./useSkillSearch";
 import { useRun } from "./useRun";
 import { useChat } from "./useChat";
+import { useRecentRuns } from "./useRecentRuns";
 import { useSettings } from "./useSettings";
 import { useStoredFlag } from "./stored";
 import { useFavorites } from "./useFavorites";
@@ -131,6 +134,7 @@ import {
   FlowPicker,
   FlowSettings,
   Help,
+  Flows,
   History,
   ImportDialog,
   InstallDialog,
@@ -223,6 +227,8 @@ export function App() {
     );
   }, [view]);
   const [shown, setShown] = useState<Shown>("canvas");
+  /** A run the sidebar asked for: the Runs screen opens on it. `n` tells a second press on one run from the first. */
+  const [focusRun, setFocusRun] = useState<{ id: string; n: number } | null>(null);
   /** Beside a flow the sidebar gives up its words sooner. */
   const narrow = useNarrow(view === "canvas" ? 1500 : 1180);
   /** The menu at the side: it follows the window until the person folds or opens it. */
@@ -267,6 +273,7 @@ export function App() {
   const [reviewing, setReviewing] = useState<Suggestion | null>(null);
   const [installs, setInstalls] = useState(0);
   const { run, running, start: startRun, answer, chooseLimit, stop, close: closeRun } = useRun(say);
+  const recentRuns = useRecentRuns(`${view}/${running}`);
   /** The steps as they were when the run started, whatever is edited since. */
   const [ran, setRan] = useState<Graph | null>(null);
 
@@ -863,6 +870,16 @@ export function App() {
     );
   };
 
+  /** Takes a flow out of the favorites, from Home or from Flows. */
+  const removeFavorite = (favorite: Favorite) =>
+    void api.favoriteRemove(favorite.id).then(
+      () => {
+        showToast({ kind: "info", text: `${favorite.name} is no longer a favorite.` });
+        return favorites.refresh();
+      },
+      say,
+    );
+
   const mine = favoriteFor(favorites.list, flow.meta.name);
   /** Keeps the flow as a favorite, or takes it out. */
   const toggleStar = async () => {
@@ -1199,12 +1216,6 @@ export function App() {
       icon: <Sparkles size={16} />,
       run: () => free() && setAsk({ kind: "describe" }),
     },
-    {
-      label: "Ask Claude about this flow",
-      keys: "Ctrl+E",
-      icon: <WandSparkles size={16} />,
-      run: askClaude,
-    },
     null,
     { label: "Save", keys: "Ctrl+S", icon: <Save size={16} />, disabled: empty, run: () => void save() },
     { label: "Save as…", icon: <SaveAll size={16} />, disabled: empty, run: () => void save(true) },
@@ -1219,6 +1230,8 @@ export function App() {
       disabled: empty || blocking.length > 0,
       run: () => setAsk({ kind: "schedule" }),
     },
+    null,
+    { label: "Settings", keys: "Ctrl+,", run: () => setView("settings") },
   ];
   const latestKeys = useRef<(event: KeyboardEvent) => void>(() => {});
   latestKeys.current = (event) => {
@@ -1268,6 +1281,86 @@ export function App() {
     { label: "Save as a file…", icon: <Download size={16} />, run: exportFile },
   ];
 
+  /** The menus along the top of the window: the same actions as the buttons, in one place. */
+  const onPlayground = view === "canvas";
+  const editing = onPlayground && !running;
+  const viewEntry = (name: string, to: View): MenuEntry => ({
+    label: name,
+    id: `go ${to}`,
+    hint: view === to ? "You are here" : undefined,
+    run: () => setView(to),
+  });
+  const menus: BarMenu[] = [
+    { name: "File", entries: fileMenu },
+    {
+      name: "Edit",
+      entries: [
+        { label: "Undo", keys: "Ctrl+Z", disabled: !editing || !doc.canUndo, run: doc.undo },
+        { label: "Redo", keys: "Ctrl+Y", disabled: !editing || !doc.canRedo, run: doc.redo },
+        null,
+        {
+          label: "Select every step",
+          keys: "Ctrl+A",
+          disabled: !onPlayground || shown !== "canvas",
+          run: () => setEverything((n) => n + 1),
+        },
+        {
+          label: "Find a step to add",
+          keys: "Ctrl+K",
+          run: () => {
+            setView("canvas");
+            setPalette(true);
+            focusField("Search steps");
+          },
+        },
+        null,
+        {
+          label: "Ask Claude about this flow",
+          keys: "Ctrl+E",
+          icon: <WandSparkles size={16} />,
+          disabled: !onPlayground,
+          run: askClaude,
+        },
+      ],
+    },
+    {
+      name: "View",
+      entries: [
+        viewEntry("Home", "home"),
+        viewEntry("Playground", "canvas"),
+        viewEntry("Skills", "skills"),
+        viewEntry("Flows", "flows"),
+        viewEntry("Runs", "history"),
+        viewEntry("Schedules", "schedules"),
+        viewEntry("Settings", "settings"),
+        null,
+        { label: "Show the steps as a canvas", id: "canvas", disabled: !onPlayground, run: () => setShown("canvas") },
+        { label: "Show the steps as a list", id: "list", disabled: !onPlayground, run: () => setShown("list") },
+        null,
+        { label: compact ? "Open the sidebar" : "Fold the sidebar", run: toggleRail },
+        {
+          label: dark ? "Use the light theme" : "Use the dark theme",
+          run: () => updateSettings({ theme: dark ? "light" : "dark" }),
+        },
+      ],
+    },
+    {
+      name: "Run",
+      entries: [
+        { label: "Run flow", keys: "Ctrl+Enter", disabled: !onPlayground || !canRun, run: askToRun },
+        { label: "Stop the run", disabled: !running, run: stop },
+      ],
+    },
+    {
+      name: "Help",
+      entries: [
+        { label: "How the Playground works", keys: "F1", run: () => (onPlayground ? setGuide(true) : setView("help")) },
+        { label: "Help and tour", run: () => setView("help") },
+        { label: "Home", id: "help home", run: () => setView("home") },
+      ],
+    },
+  ];
+
   return (
     <Developer.Provider value={settings.developerMode}>
       <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
@@ -1276,7 +1369,7 @@ export function App() {
       <Workdir.Provider value={folder}>
       <OtherModelsLink.Provider value={openOtherModels}>
     <div className="shell">
-    <TitleBar github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
+    <TitleBar menus={menus} github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
     <div className="app">
       <Rail
         view={view}
@@ -1287,6 +1380,11 @@ export function App() {
         compact={compact}
         onToggle={toggleRail}
         onView={setView}
+        recent={recentRuns}
+        onRun={(id) => {
+          setFocusRun({ id, n: Date.now() });
+          setView("history");
+        }}
       />
       <div className="main">
         <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
@@ -1302,15 +1400,7 @@ export function App() {
             onConnectGithub={() => setAsk({ kind: "connect" })}
             favorites={favorites.list}
             onFavorite={openFavorite}
-            onRemoveFavorite={(favorite) =>
-              void api.favoriteRemove(favorite.id).then(
-                () => {
-                  showToast({ kind: "info", text: `${favorite.name} is no longer a favorite.` });
-                  return favorites.refresh();
-                },
-                say,
-              )
-            }
+            onRemoveFavorite={removeFavorite}
             onOpenFile={openFile}
             onExample={openExample}
             onCreate={(description) =>
@@ -1350,7 +1440,6 @@ export function App() {
               onPickFolder={pickFolder}
               dark={dark}
               onToggleTheme={() => updateSettings({ theme: dark ? "light" : "dark" })}
-              file={fileMenu}
               share={shareMenu}
               canShare={!empty}
               canRun={canRun}
@@ -1662,8 +1751,19 @@ export function App() {
             onChanged={() => setInstalls((n) => n + 1)}
             onAddToken={addToken}
           />
+        ) : view === "flows" ? (
+          <Flows
+            onOpen={(path) => void openPath(path)}
+            favorites={favorites.list}
+            onFavorite={openFavorite}
+            onRemoveFavorite={removeFavorite}
+            onNew={startEmpty}
+            onOpenFile={() => void openFile()}
+            saves={doc.savedAt ?? 0}
+          />
         ) : view === "history" ? (
           <History
+            focus={focusRun}
             onOpen={(from) => void openRan(from)}
             onRunAgain={(from, inputs, resume) => void openRan(from, inputs, resume)}
           />
@@ -1877,6 +1977,8 @@ export function App() {
           folder={folder}
           discards={doc.dirty}
           start={ask.start}
+          cost={settings.modelCost}
+          onCost={(modelCost) => updateSettings({ modelCost })}
           onCancel={() => setAsk(null)}
           onFlow={(planned, notes) => {
             // A plan without a limit gets the one for new flows.

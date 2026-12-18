@@ -1,11 +1,11 @@
-The flow file:
+The flow file. Write it exactly in this shape: the first line is `---`, the front matter ends with a second `---` line, then the text for people, then one ```flow block. Nothing comes before the first `---` line.
 
 ---
 flowagent: 1
 name: <short name>
 description: <one sentence>
 inputs:              # values the person gives before a run; leave out if none
-  topic: { type: text, label: "Topic", required: true }   # type: text, url or path
+  topic: { type: text, label: "Topic", required: true }   # type: text, url, file, image, pdf, folder or path (path = file or folder). A file input is dropped or chosen in the run window; use image or pdf when the flow reads one, folder when it works on a folder
 permissions: []      # tools the steps need: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, "Bash(git log *)"
 ---
 # <name>

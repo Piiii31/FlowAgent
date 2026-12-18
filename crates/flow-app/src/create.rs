@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::ModelCost;
 use flow_core::{parse, to_markdown, Flow, Graph, McpServer, Node, NodeKind};
 use flow_runner::{
     check, describe, Browser, ClaudeEvent, ClaudeRequest, Engine, NodeResult, Session,
@@ -83,6 +84,9 @@ pub struct ProviderNote {
     /// name only one of these. Empty when the list is not known, and then a model's
     /// name is not checked.
     pub catalog: Vec<String>,
+    /// What the person allows a step to cost: free models only, paid ones only, or any. It is
+    /// the same on every note, set from their settings, so that the menu can say it.
+    pub cost: ModelCost,
 }
 
 /// A step that would do better with a skill, and where to look for one.
@@ -311,7 +315,7 @@ fn read(result: &NodeResult, request: &ProposeRequest) -> Result<Read, String> {
         .or_else(|| serde_json::from_str(&result.text).ok())
         .ok_or("the answer was not in the asked format")?;
     let answer: Answer = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    let markdown = file_in(&answer.flow);
+    let markdown = file_in(&answer.flow, None);
     let flow = usable(&markdown, &Allowed::new_flow(request))?;
     let needs = answer
         .needs
@@ -551,8 +555,28 @@ fn unlisted_prompt(unlisted: &[Unlisted]) -> String {
 }
 
 /// The flow file inside an answer that may have talk or a code fence around it.
-fn file_in(answer: &str) -> String {
-    let text = answer.replace("\r\n", "\n");
+///
+/// A file that reads as it is stays as it is. A file that does not is mended, because
+/// the models that do not write the file as often as Claude leave out a `---` line, the
+/// whole front matter block, or put it in a fence of its own, and the person should not
+/// see a refusal for what a program can put right. `base` is the flow the file changes.
+fn file_in(answer: &str, base: Option<&Flow>) -> String {
+    let text = answer.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let plain = plain_file_in(&text);
+    let Err(error) = parse(&plain) else {
+        return plain;
+    };
+    match mended_file_in(&text, base) {
+        Some(mended) if parse(&mended).is_ok() => mended,
+        // Mended and still wrong: the mended file says what is wrong more exactly than
+        // a plain file that has no front matter to read.
+        Some(mended) if matches!(error, flow_core::ParseError::MissingFrontMatter) => mended,
+        _ => plain,
+    }
+}
+
+/// From the first `---` line on, without the fence that closes a wrapping fence.
+fn plain_file_in(text: &str) -> String {
     let mut lines: Vec<&str> = text.lines().collect();
     if let Some(start) = lines.iter().position(|line| line.trim_end() == "---") {
         lines.drain(..start);
@@ -567,6 +591,183 @@ fn file_in(answer: &str) -> String {
     let mut file = lines.join("\n").trim_end().to_string();
     file.push('\n');
     file
+}
+
+/// A line of three or more dashes and nothing else.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.len() >= 3 && line.bytes().all(|b| b == b'-')
+}
+
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+/// The name before the colon of a `key: value` line, if it is one.
+fn key_of(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once(':')?;
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    let plain = (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    plain.then_some(key)
+}
+
+/// Keys that only a flow's front matter has.
+fn is_meta_key(key: &str) -> bool {
+    matches!(
+        key,
+        "flowagent" | "name" | "description" | "inputs" | "requires" | "permissions" | "budget_usd"
+    )
+}
+
+/// A line that may sit inside a block of front matter.
+fn continues_front(line: &str) -> bool {
+    let line = line.trim_end();
+    line.starts_with([' ', '\t', '#']) || line.starts_with("- ") || key_of(line).is_some()
+}
+
+/// The text of a title or a name as one line of YAML.
+fn yaml_line(text: &str) -> String {
+    serde_yaml_ng::to_string(text)
+        .map(|line| line.trim_end().to_string())
+        .unwrap_or_else(|_| format!("\"{}\"", text.replace('"', "'")))
+}
+
+/// Where the front matter of this talk-free head lies: its lines, and where the readable
+/// text after it begins.
+fn front_in(head: &[&str]) -> Option<(Vec<String>, usize)> {
+    let has_meta = |lines: &[&str]| {
+        lines
+            .iter()
+            .any(|line| key_of(line.trim_end()).is_some_and(is_meta_key))
+    };
+    // Two dash lines with nothing but front matter between them.
+    let rules: Vec<usize> = (0..head.len()).filter(|&at| is_rule(head[at])).collect();
+    for pair in rules.windows(2) {
+        let between = &head[pair[0] + 1..pair[1]];
+        if has_meta(between)
+            && between
+                .iter()
+                .all(|line| line.trim().is_empty() || continues_front(line))
+        {
+            let front = between.iter().map(|line| line.trim_end().to_string());
+            return Some((front.collect(), pair[1] + 1));
+        }
+    }
+    // No pair: a run of front matter lines, closed by a dash line or by the text after it.
+    let start = (0..head.len()).find(|&at| key_of(head[at].trim_end()).is_some_and(is_meta_key))?;
+    let mut end = start;
+    while end < head.len() && !is_rule(head[end]) {
+        let line = head[end].trim_end();
+        let next_real = head[end..].iter().find(|line| !line.trim().is_empty());
+        let goes_on = if line.trim().is_empty() {
+            // A blank line inside the block, before more of it, and not before a heading.
+            next_real.is_some_and(|next| !next.starts_with('#') && continues_front(next))
+        } else {
+            continues_front(line)
+        };
+        if !goes_on {
+            break;
+        }
+        end += 1;
+    }
+    let front: Vec<String> = head[start..end]
+        .iter()
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    let after = if head.get(end).is_some_and(|line| is_rule(line)) {
+        end + 1
+    } else {
+        end
+    };
+    Some((front, after))
+}
+
+/// The file made whole: a front matter block that reads, the text, and the flow block, with
+/// the talk and the fences around them left out. `None` where there is no flow block.
+fn mended_file_in(text: &str, base: Option<&Flow>) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let opens = |line: &str| {
+        let line = line.trim();
+        is_fence(line) && line.trim_start_matches(['`', '~']).trim() == "flow"
+    };
+    let flow_at = lines.iter().position(|line| opens(line))?;
+    // The flow block ends at the first plain fence of at least as many ticks.
+    let ticks = lines[flow_at]
+        .trim()
+        .chars()
+        .take_while(|c| matches!(c, '`' | '~'))
+        .count();
+    let closes = |line: &str| {
+        let line = line.trim();
+        line.len() >= ticks && line.chars().all(|c| matches!(c, '`' | '~'))
+    };
+    let flow_end = (flow_at + 1..lines.len()).find(|&at| closes(lines[at]))?;
+    let block = &lines[flow_at..=flow_end];
+
+    let head: Vec<&str> = lines[..flow_at]
+        .iter()
+        .copied()
+        .filter(|line| !is_fence(line))
+        .collect();
+    let (mut front, readable): (Vec<String>, Vec<&str>) = match front_in(&head) {
+        Some((front, from)) => {
+            let text = head[from.min(head.len())..].iter().copied();
+            (
+                front,
+                text.skip_while(|line| line.trim().is_empty()).collect(),
+            )
+        }
+        // No front matter at all: a change keeps what the open flow says about itself, and
+        // talk before the file is not part of its text.
+        None => match base {
+            Some(base) => (
+                serde_yaml_ng::to_string(&base.meta)
+                    .map(|yaml| yaml.lines().map(str::to_string).collect())
+                    .unwrap_or_default(),
+                base.body.lines().collect(),
+            ),
+            None => (
+                Vec::new(),
+                // From the first heading on.
+                head.iter()
+                    .copied()
+                    .skip_while(|line| !line.starts_with('#'))
+                    .collect(),
+            ),
+        },
+    };
+
+    let has =
+        |front: &[String], wanted: &str| front.iter().any(|line| key_of(line) == Some(wanted));
+    if !has(&front, "flowagent") {
+        front.insert(0, "flowagent: 1".into());
+    }
+    if !has(&front, "name") {
+        let title = base
+            .map(|base| base.meta.name.clone())
+            .or_else(|| {
+                readable
+                    .iter()
+                    .find_map(|line| line.strip_prefix('#'))
+                    .map(|title| title.trim_start_matches('#').trim().to_string())
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "New flow".into());
+        front.insert(1.min(front.len()), format!("name: {}", yaml_line(&title)));
+    }
+
+    let mut file = format!("---\n{}\n---\n", front.join("\n").trim_end());
+    let body = readable.join("\n");
+    if !body.trim().is_empty() {
+        file.push_str(body.trim_end());
+        file.push_str("\n\n");
+    }
+    file.push_str(&block.join("\n"));
+    file.push('\n');
+    Some(file)
 }
 
 /// What a flow Claude wrote may hold. A change keeps what the open flow already
@@ -607,7 +808,7 @@ pub fn changed_flow(
         connectors: &[],
         chrome: browser,
     };
-    usable(&file_in(file), &allowed)
+    usable(&file_in(file, Some(base)), &allowed)
 }
 
 /// The open flow as Claude is shown it: what only the person decides is left out.
@@ -805,6 +1006,23 @@ pub fn model_menu(providers: &[ProviderNote]) -> String {
          long input or careful reasoning a stronger one, from any provider above. Use a \
          provider where the person asks for it. Do not use Claude by habit.",
     );
+    said.push_str(match providers.first().map(|p| p.cost).unwrap_or_default() {
+        ModelCost::Any => "",
+        ModelCost::Free => {
+            "\nThe person chose FREE models only. Give every step a model that costs nothing: one \
+             on this computer, or a listed one that ends in `:free`. The models above are the \
+             best that fit, strongest first. Never pick a paid model, and do not use Claude by \
+             habit. Free models are often slow and many cannot use tools, so a step that needs \
+             tools goes to a listed model that takes them. If none does, say so in the summary \
+             instead of choosing a paid one."
+        }
+        ModelCost::Paid => {
+            "\nThe person chose PAID models. Give each step a paid model from the lists above, \
+             strongest first, by the job: a cheaper one for a plain step and a stronger one for \
+             tools, long inputs or careful reasoning. Do not pick a model that ends in `:free`: \
+             they are slowed down and often fail on tools."
+        }
+    });
     said
 }
 
@@ -878,3 +1096,70 @@ description in words."#;
 
 /// What a flow file is made of, the same words the `flows` skill carries.
 pub(crate) const FILE_FORMAT: &str = include_str!("../builtin/flows/file-format.md");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: &str =
+        "```flow\nnodes:\n  - { id: a, type: agent, prompt: write }\nedges: []\n```\n";
+
+    fn read_new(answer: &str) -> Flow {
+        parse(&file_in(answer, None)).unwrap()
+    }
+
+    #[test]
+    fn a_new_flow_with_no_front_matter_is_named_after_its_heading() {
+        let flow = read_new(&format!(
+            "Here is a flow.\n\n# Weekly report\nIt writes one.\n\n{BLOCK}"
+        ));
+
+        assert_eq!(flow.meta.name, "Weekly report");
+        assert_eq!(flow.meta.flowagent, 1);
+        assert!(flow.body.contains("It writes one."), "{}", flow.body);
+        assert!(!flow.body.contains("Here is a flow"), "{}", flow.body);
+    }
+
+    #[test]
+    fn a_new_flow_with_only_the_block_gets_a_plain_name() {
+        let flow = read_new(BLOCK);
+
+        assert_eq!(flow.meta.name, "New flow");
+    }
+
+    #[test]
+    fn a_heading_with_a_colon_becomes_a_name_that_reads_back() {
+        let flow = read_new(&format!("# Step: one\n\n{BLOCK}"));
+
+        assert_eq!(flow.meta.name, "Step: one");
+    }
+
+    #[test]
+    fn a_front_matter_that_is_never_closed_still_keeps_its_inputs() {
+        let file = format!(
+            "---\nflowagent: 1\nname: Mail\ninputs:\n  topic: {{ type: text, required: true }}\n\n# Mail\n\n{BLOCK}"
+        );
+
+        let flow = read_new(&file);
+
+        assert!(flow.meta.inputs.contains_key("topic"));
+        assert_eq!(flow.body, "# Mail");
+    }
+
+    #[test]
+    fn a_file_that_is_already_right_is_not_touched() {
+        let file =
+            format!("---\nflowagent: 1\nname: Mail\n---\n# Mail\n\n```bash\nls\n```\n\n{BLOCK}");
+
+        assert_eq!(file_in(&file, None), file);
+    }
+
+    #[test]
+    fn talk_after_the_flow_block_is_not_kept_in_a_mended_file() {
+        let file = format!("flowagent: 1\nname: Mail\n---\n{BLOCK}\nHope this helps!\n");
+
+        let flow = read_new(&file);
+
+        assert!(!flow.body.contains("Hope"), "{}", flow.body);
+    }
+}

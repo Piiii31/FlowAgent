@@ -12,11 +12,11 @@
 <h3 align="center">Say what you want. See it as a flow. Run it on any AI. Share it as one file.</h3>
 
 <p align="center">
-  <img src="docs/images/tour.gif" alt="A 75-second tour of Noon: the first-run Connect a model card, a flow on the canvas, a run, a limit that waits instead of losing work, an n8n file opened as a flow, settings with accounts and spending stops, and the other tabs" width="100%">
+  <img src="docs/images/tour.gif" alt="A 77-second tour of Noon: the first-run Connect a model card, a flow on the canvas, a run, a limit that waits instead of losing work, an n8n file opened as a flow, settings with accounts and spending stops, and the other tabs" width="100%">
 </p>
 
 <p align="center">
-  <sub>The whole tour, with captions (1 min 55 s):
+  <sub>The whole tour, with captions (1 min 57 s):
   <a href="https://github.com/Piiii31/FlowAgent/releases/download/v0.3.0/Noon-tour.mp4">Noon-tour.mp4</a>.
   Recorded on Windows. Every screen is the real app; the runs use a stand-in program in place of Claude, so they cost nothing.</sub>
 </p>
@@ -72,8 +72,10 @@ and the `~/FlowAgent` folder keep that name, so nothing you saved is lost.
 2. **Say what you want.** Type it in the box on Home, or start from a template
    or a file. Noon plans the steps; nothing runs yet.
 3. **Check, then run.** Press **Check my setup**, tick **Try it small first** for
-   a cheap copy, then press **Run flow**. The answers and their cost are kept
-   under **Runs**.
+   a cheap copy, then press **Run flow**. When a flow needs a picture, a PDF or a
+   file, you drop it on the box instead of typing a path. The answers and their
+   cost are kept: your latest runs show in the sidebar under **Recent**, and the
+   flows you saved wait under **Flows**.
 
 Press F1 in the app for a short guide to the screen you are on.
 
@@ -84,7 +86,10 @@ Press F1 in the app for a short guide to the screen you are on.
 **Make flows**
 
 - **Visual flows.** Join steps on a canvas, or say what you want and let an AI plan them.
-- **One file per flow.** Plain markdown: easy to read, review and share.
+- **One file per flow.** Plain markdown: easy to read, review and share. Every
+  flow you save or open is listed under **Flows**.
+- **A familiar top bar.** File, Edit, View, Run and Help sit at the top of the
+  window, as in a code editor, and the sidebar folds with one button beside the name.
 - **Templates and a chat panel.** Ask Claude to explain a flow or change it, and
   see exactly what it would add or remove before you press **Apply changes**.
 - **Bring in n8n workflows.** Drop an n8n `.json` file and it opens as a flow, with
@@ -95,6 +100,9 @@ Press F1 in the app for a short guide to the screen you are on.
 - **Any model, any step.** Claude Code, Gemini CLI, Codex CLI, OpenCode, Ollama,
   LM Studio, or a key for OpenAI, Anthropic, OpenRouter, DeepSeek, Groq or
   Mistral. Give each step the model that suits it, with prices shown.
+- **Free or paid, your choice.** Say once that steps may use only free models,
+  only paid ones, or any. When a plan or the chat picks a model for a step, it
+  looks through the models you connected and picks the best one that fits.
 - **Several accounts.** More than one key for a company? Switch when one hits its limit.
 - **Connectors and skills.** Add MCP servers (GitHub, Linear, Stripe…) and skills
   to a step. A flow can also name a public program from GitHub for a job; you see

@@ -399,6 +399,102 @@ fn a_changed_flow_may_come_with_talk_around_it() {
     assert!(changed(&file, BASE).is_ok());
 }
 
+/// The flow block every file below ends with.
+const BLOCK: &str =
+    "```flow\nnodes:\n  - { id: a, type: agent, prompt: write more }\nedges: []\n```\n";
+
+#[test]
+fn a_file_whose_front_matter_is_never_closed_is_still_read() {
+    // Free models often forget the second `---`.
+    let file = format!(
+        "---\nflowagent: 1\nname: News\ndescription: Daily\n\n# News\nIt writes.\n\n{BLOCK}"
+    );
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "News");
+    assert_eq!(flow.meta.description, "Daily");
+    assert!(flow.body.contains("It writes."), "{}", flow.body);
+}
+
+#[test]
+fn a_file_that_starts_without_its_first_dashes_is_still_read() {
+    let file = format!("flowagent: 1\nname: Mail\n---\n# Mail\n\n{BLOCK}");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "Mail");
+}
+
+#[test]
+fn a_whole_file_in_a_markdown_fence_with_talk_around_it_is_still_read() {
+    let file = format!(
+        "Sure, here you go:\n\n```markdown\n---\nflowagent: 1\nname: Mail\n---\n# Mail\n\n{BLOCK}```\n\nTell me if you want more."
+    );
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "Mail");
+    assert!(!flow.body.contains("Tell me"), "{}", flow.body);
+}
+
+#[test]
+fn front_matter_in_its_own_yaml_fence_is_still_read() {
+    let file = format!("```yaml\nflowagent: 1\nname: Mail\n```\n\n{BLOCK}");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "Mail");
+}
+
+#[test]
+fn dashes_with_spaces_after_them_or_more_than_three_still_close_the_front_matter() {
+    let file = format!("--- \nflowagent: 1\nname: Mail\n-----  \n# Mail\n\n{BLOCK}");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "Mail");
+}
+
+#[test]
+fn a_change_with_only_the_flow_block_keeps_the_open_flows_own_details() {
+    let file = format!("I made the step longer.\n\n{BLOCK}");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "News");
+    assert_eq!(flow.meta.description, "Old words");
+    assert_eq!(flow.meta.budget_usd, Some(2.5));
+}
+
+#[test]
+fn front_matter_without_a_name_or_version_gets_them_from_the_open_flow() {
+    let file = format!("---\ndescription: New words\n---\n# News\n\n{BLOCK}");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.meta.name, "News");
+    assert_eq!(flow.meta.description, "New words");
+}
+
+#[test]
+fn a_file_with_nothing_wrong_is_left_exactly_as_it_was() {
+    let file = flow_file("", "id: a, type: agent, prompt: write");
+
+    let flow = changed(&file, BASE).unwrap();
+
+    assert_eq!(flow.body, "# News");
+}
+
+#[test]
+fn a_flow_block_that_never_closes_is_still_reported() {
+    let file = "---\nflowagent: 1\nname: News\n---\n# News\n\n```flow\nnodes:\n  - { id: a, type: agent, prompt: write }\n";
+
+    let error = changed(file, BASE).unwrap_err();
+
+    assert!(error.contains("flow"), "{error}");
+}
+
 #[test]
 fn a_change_cannot_add_servers_or_say_where_skills_come_from() {
     let with_server = flow_file(
@@ -900,4 +996,36 @@ fn a_change_is_only_blamed_for_the_models_it_adds() {
         said.contains("`a`") && said.contains("openrouter:new/gone"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn a_plan_is_told_when_the_person_wants_only_free_or_only_paid_models() {
+    for (cost, said, not_said) in [
+        (flow_app::ModelCost::Free, "FREE models only", "PAID models"),
+        (flow_app::ModelCost::Paid, "PAID models", "FREE models only"),
+    ] {
+        let mut chosen = request("write a post");
+        chosen.providers = vec![ProviderNote {
+            id: "openrouter".into(),
+            models: vec!["google/gemma-3:free".into()],
+            cost,
+            ..Default::default()
+        }];
+        let engine = scripted(&[answer(GOOD)]);
+        ask(&chosen, &engine).await.unwrap();
+        let prompt = &engine.asked()[0].prompt;
+        assert!(prompt.contains(said), "{cost:?}: {prompt}");
+        assert!(!prompt.contains(not_said), "{cost:?}");
+    }
+
+    // With no choice the plan is not pushed either way.
+    let mut chosen = request("write a post");
+    chosen.providers = vec![ProviderNote {
+        id: "openrouter".into(),
+        ..Default::default()
+    }];
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&chosen, &engine).await.unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    assert!(!prompt.contains("FREE models only") && !prompt.contains("PAID models"));
 }

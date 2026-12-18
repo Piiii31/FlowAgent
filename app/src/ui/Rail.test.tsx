@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import type { ProviderStatus } from "../api";
+import type { ProviderStatus, RunRecord } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { Rail } from "./Rail";
 
@@ -34,9 +34,77 @@ describe("the menu at the side", () => {
 
   test("still names every place for a screen reader when short", () => {
     const html = shown(true);
-    for (const name of ["Home", "Flow", "Skills", "Runs", "Schedules", "Settings", "Help"]) {
+    for (const name of ["Home", "Playground", "Skills", "Flows", "Schedules", "Settings", "Help"]) {
       expect(html).toContain(`>${name}</span>`);
     }
+  });
+
+  test("has no tab for the runs, which are listed under Recent, and none called Flow", () => {
+    const html = shown(false);
+    expect(html).not.toContain(">Runs</span>");
+    expect(html).not.toContain(">Flow</span>");
+  });
+
+  test("puts the button that folds it by the name, above the places, where it is always seen", () => {
+    const html = shown(false);
+    const fold = html.indexOf("side-fold");
+    expect(fold).toBeGreaterThan(html.indexOf("brand-text"));
+    expect(fold).toBeLessThan(html.indexOf("Playground"));
+  });
+});
+
+describe("the runs under Recent", () => {
+  const run = (id: string, status: RunRecord["status"], title: string | null = null): RunRecord =>
+    ({
+      id,
+      flow: `Flow ${id}`,
+      title,
+      started: Math.floor(Date.now() / 1000) - 120,
+      finished: null,
+      status,
+      trigger: "manual",
+      workdir: "C:\\work",
+      inputs: {},
+      cost_usd: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      error: null,
+      nodes: [],
+    }) as unknown as RunRecord;
+  const withRuns = (recent: RunRecord[], compact = false) =>
+    renderToStaticMarkup(
+      <Rail
+        view="home"
+        waiting={false}
+        claude={null}
+        claudeChosen={null}
+        compact={compact}
+        onToggle={() => {}}
+        onView={() => {}}
+        recent={recent}
+        onRun={() => {}}
+      />,
+    );
+
+  test("lists each run by its name, with what became of it and when", () => {
+    const html = withRuns([run("a", "succeeded"), run("b", "failed", "Morning mail")]);
+    expect(html).toContain("Recent");
+    expect(html).toContain("Flow a");
+    expect(html).toContain("Morning mail");
+    expect(html).toContain(", finished");
+    expect(html).toContain(", failed");
+    expect(html).toContain("2 minutes ago");
+  });
+
+  test("shows only the latest eight, and a way to see them all", () => {
+    const many = Array.from({ length: 12 }, (_, at) => run(String(at), "succeeded"));
+    const html = withRuns(many);
+    expect(html.match(/class="side-run"/g)).toHaveLength(8);
+    expect(html).toContain("See all");
+  });
+
+  test("leaves the heading out when nothing has run yet", () => {
+    expect(withRuns([])).not.toContain("Recent");
   });
 });
 

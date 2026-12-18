@@ -143,6 +143,24 @@ pub fn resolve(folder: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// Copies a file a flow made to where the person chose, which they picked in the system's own
+/// save window. Only a file inside the folder the flow worked in is copied, and nothing is
+/// ever moved or deleted. Gives back the file's name for a message.
+pub fn save_copy(folder: &Path, path: &str, to: &Path) -> Result<String, String> {
+    let real = resolve(folder, path)?;
+    if to.as_os_str().is_empty() || to.is_dir() {
+        return Err("Choose a file name to save the copy under.".into());
+    }
+    if fs::canonicalize(to).is_ok_and(|there| there == real) {
+        return Err("That is the same file, so nothing was copied.".into());
+    }
+    fs::copy(&real, to).map_err(|e| format!("Could not save the copy: {e}"))?;
+    Ok(real
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
 fn limit_of(kind: Kind) -> Option<u64> {
     match kind {
         Kind::Image => Some(MOST_IMAGE),

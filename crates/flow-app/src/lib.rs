@@ -16,6 +16,7 @@ mod github;
 mod history;
 mod hub;
 pub mod install;
+mod library;
 mod links;
 mod models;
 pub mod n8n;
@@ -66,6 +67,7 @@ pub use history::{
     KEPT_RUNS,
 };
 pub use hub::{global_skills, project_skills, web_hub};
+pub use library::{Library, SavedFlow};
 pub use links::is_claude_link;
 pub use models::{
     reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices,
@@ -77,7 +79,7 @@ pub use run::{run_recorded, run_scheduled, run_scheduled_with, Outcome, CALL_TIM
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};
 pub use schedule::{NewSchedule, Schedule, ScheduleError, Schedules, When};
-pub use settings::{Settings, Spacing, TextSize, Theme};
+pub use settings::{ModelCost, Settings, Spacing, TextSize, Theme};
 pub use skills::available_skills;
 pub use store::{install_reviewed, list_repo, review, ListedSkill, Listing, Review, ReviewedSkill};
 pub use system::{

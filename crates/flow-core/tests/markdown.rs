@@ -215,3 +215,32 @@ fn step_limits_are_kept_when_a_flow_is_saved_and_read_again() {
         "{json}"
     );
 }
+
+#[test]
+fn file_inputs_are_kept_and_round_trip() {
+    let text = FLOW.replace(
+        "  topic: { type: text, required: true }",
+        "  topic: { type: text, required: true }\n  photo: { type: image, label: \"Photo\" }\n  paper: { type: pdf }\n  notes: { type: file }\n  where: { type: folder }\n  either: { type: path }",
+    );
+    let f = parse(&text).unwrap();
+    let kind = |name: &str| f.meta.inputs[name].kind;
+    assert_eq!(kind("photo"), InputKind::Image);
+    assert_eq!(kind("paper"), InputKind::Pdf);
+    assert_eq!(kind("notes"), InputKind::File);
+    assert_eq!(kind("where"), InputKind::Folder);
+    assert_eq!(kind("either"), InputKind::Path);
+    assert!(!InputKind::Text.is_local() && !InputKind::Url.is_local());
+    for name in ["photo", "paper", "notes", "where", "either"] {
+        assert!(
+            kind(name).is_local(),
+            "{name} is answered by dropping or choosing"
+        );
+    }
+    assert_eq!(parse(&to_markdown(&f).unwrap()).unwrap(), f);
+}
+
+#[test]
+fn an_unknown_input_kind_is_still_an_error() {
+    let text = FLOW.replace("type: text, required: true", "type: video");
+    assert!(parse(&text).is_err());
+}

@@ -403,7 +403,99 @@ dialog[open] {
   display: flex;
   align-items: center;
   gap: 0.65rem;
-  padding: 0.25rem 0.5rem 1.1rem;
+  padding: 0.25rem 0.25rem 1.1rem 0.5rem;
+}
+/* The button that folds the menu sits by the name, where it can always be seen. */
+.side-fold {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--sidebar-muted);
+  cursor: pointer;
+}
+.side-fold:hover {
+  background: var(--sidebar-raised);
+  color: var(--sidebar-text);
+}
+/* The latest runs, like the chats in a chat app: they are what you come back to. */
+.side-recent {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-height: 3rem;
+  margin-top: 0.85rem;
+  overflow: hidden;
+}
+.side-recent-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 0.75rem;
+}
+.side-recent h2 {
+  margin: 0;
+  color: var(--sidebar-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.side-link {
+  border: 0;
+  background: transparent;
+  color: var(--sidebar-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.side-link:hover {
+  color: var(--sidebar-text);
+  text-decoration: underline;
+}
+.side-recent ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.side-run {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--sidebar-text);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  padding: 0.4rem 0.75rem;
+  cursor: pointer;
+}
+.side-run:hover {
+  background: var(--sidebar-raised);
+}
+.side-run-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-run-when {
+  flex-shrink: 0;
+  color: var(--sidebar-muted);
+  font-size: 0.6875rem;
 }
 .brand svg {
   flex-shrink: 0;
@@ -3210,9 +3302,28 @@ kbd {
   width: 4.5rem;
   padding-inline: 0.6rem;
 }
-.side[data-compact] :is(.side-item, .side-status, .brand) {
+.side[data-compact] :is(.side-item, .side-status) {
   justify-content: center;
   padding-inline: 0;
+}
+/* Short, the logo has the fold button under it, and the list of runs is left out. */
+.side[data-compact] .brand {
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-inline: 0;
+}
+.side[data-compact] .side-fold {
+  margin-left: 0;
+}
+.side[data-compact] .side-recent {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.side[data-compact] .side-status {
+  margin-top: auto;
 }
 .side[data-compact] :is(.side-label, .brand-text) {
   position: absolute;
@@ -4114,6 +4225,41 @@ kbd {
   font-weight: 700;
   color: var(--sidebar-muted);
   pointer-events: none;
+}
+/* The menus, as in a code editor */
+.menubar {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 0.1rem;
+  margin-left: 0.35rem;
+}
+.menubar-item {
+  display: inline-flex;
+  align-items: center;
+  height: 1.7rem;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--sidebar-text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: default;
+}
+.menubar-item:hover,
+.menubar-item[data-popup-open],
+.menubar-item[aria-expanded="true"] {
+  background: rgb(255 255 255 / 0.12);
+}
+.menubar-item:focus-visible {
+  outline: 2px solid var(--brand-lime);
+  outline-offset: -2px;
+}
+.menubar-menu {
+  min-width: 15rem;
+  /* A top-bar menu shows all of itself, as in a code editor. */
+  max-height: min(36rem, var(--available-height, 90vh));
 }
 .gh-btn {
   display: inline-flex;
@@ -5799,4 +5945,73 @@ button.status-chip:hover {
 }
 .account[data-state="idle"] > svg {
   color: var(--text-muted);
+}
+
+/* A question answered with a file: drop it on the box or choose it. */
+.drop-field {
+  display: block;
+  margin-top: 0.6rem;
+}
+.drop-box {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.8rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+.drop-box.has {
+  border-style: solid;
+  background: var(--surface);
+}
+.drop-box.ready {
+  border-color: var(--wire);
+}
+.drop-box.over {
+  border-color: var(--brand-lime);
+  background: var(--lime-wash);
+}
+.drop-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--secondary-ink);
+}
+.drop-box.over .drop-mark {
+  color: var(--success-ink);
+}
+.drop-name {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.drop-name strong {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drop-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+}
+.drop-typed {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .drop-box {
+    transition: none;
+  }
 }

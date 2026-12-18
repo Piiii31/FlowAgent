@@ -7,8 +7,11 @@ import { smallWords, trySmall } from "../flow/small";
 import type { Flow } from "../flow/types";
 import type { Allowances } from "../flow/spending";
 import { Dialog } from "./Dialog";
+import { isLocal } from "../flow/files";
 import { Check, Field } from "./fields";
+import { FileDrop } from "./FileDrop";
 import { useForecast } from "./Forecast";
+import { useFileDrops } from "./useFileDrops";
 
 export interface RunChoices {
   inputs: Record<string, string>;
@@ -42,6 +45,7 @@ function useRunChoices(
   const [autoApprove, setAutoApprove] = useState(false);
   const [userSettings, setUserSettings] = useState(ownSettings);
   const [agreed, setAgreed] = useState(false);
+  const drag = useFileDrops(found?.inputs ?? [], setValues);
 
   useEffect(() => {
     let live = true;
@@ -70,7 +74,20 @@ function useRunChoices(
 
   const form = found && (
     <>
-      {found.inputs.map((input) => (
+      {found.inputs.map((input) =>
+        isLocal(input.kind) ? (
+          <FileDrop
+            key={input.name}
+            name={input.name}
+            label={input.label}
+            kind={input.kind}
+            value={values[input.name] ?? ""}
+            folder={folder}
+            dragging={drag !== null}
+            over={drag?.over === input.name}
+            onChange={(value) => setValues((now) => ({ ...now, [input.name]: value }))}
+          />
+        ) : (
         <Field key={input.name} label={input.label}>
           <input
             className="field"
@@ -79,7 +96,8 @@ function useRunChoices(
             onChange={(e) => setValues({ ...values, [input.name]: e.target.value })}
           />
         </Field>
-      ))}
+        ),
+      )}
       <p className="hint mt-3">
         Works in <span className="mono">{folder}</span>.{" "}
         {permissionSentence(found.permissions, warnings.length > 0)}{" "}

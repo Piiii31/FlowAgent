@@ -447,6 +447,18 @@ export interface Favorite {
   saved: number;
 }
 
+/** A flow the person saved or opened, as the list of their flows shows it. */
+export interface SavedFlow {
+  path: string;
+  name: string;
+  description: string;
+  steps: number;
+  /** When the file was last written, in seconds since 1970. */
+  saved: number;
+  /** The file is gone, or is no longer a flow. */
+  missing: boolean;
+}
+
 /** Whose token it is. `can_publish` is `null` when GitHub does not say. */
 export interface GithubAccount {
   login: string;
@@ -525,6 +537,11 @@ export const api = {
     invoke<RunRecord>("history_edit", { id, title, note }),
   openDataFolder: () => invoke<void>("open_data_folder"),
   /** Reads a file a step said it made. It must be inside the folder the flow worked in. */
+  /** Asks where to save, then copies the file there. Gives back null when nothing was chosen. */
+  artifactSaveCopy: async (folder: string, path: string, suggested: string) => {
+    const to = await save({ defaultPath: suggested });
+    return to ? invoke<string>("artifact_save_copy", { folder, path, to }) : null;
+  },
   artifactRead: (folder: string, path: string) => invoke<ArtifactFile>("artifact_read", { folder, path }),
   artifactOpen: (folder: string, path: string, reveal: boolean) =>
     invoke<void>("artifact_open", { folder, path, reveal }),
@@ -541,6 +558,10 @@ export const api = {
   favoriteAdd: (flow: Flow, folder: string) => invoke<Favorite>("favorite_add", { flow, folder }),
   favoriteOpen: (id: string) => invoke<Flow>("favorite_open", { id }),
   favoriteRemove: (id: string) => invoke<void>("favorite_remove", { id }),
+  /** The flows the person saved or opened, most recently written first. */
+  libraryList: () => invoke<SavedFlow[]>("library_list"),
+  /** Takes a flow off that list. Its file stays where it is. */
+  libraryForget: (path: string) => invoke<void>("library_forget", { path }),
 
   githubToken: () => invoke<TokenState>("github_token_state"),
   saveGithubToken: (token: string | null) => invoke<void>("save_github_token", { token }),
@@ -691,6 +712,11 @@ export const api = {
     invoke<Flow>("flow_from_answer", { file, base, folder, browser }),
   openClaudeLink: (url: string) => invoke<void>("open_claude_link", { url }),
   pickFile: (from: string) => open({ multiple: false, defaultPath: from }),
+  /** Choose a file or a folder to answer a question of a flow; null when nothing is chosen. */
+  pickPath: (
+    from: string,
+    options: { directory?: boolean; filters?: { name: string; extensions: string[] }[] } = {},
+  ) => open({ multiple: false, defaultPath: from, ...options }),
   onChatUpdate: (handle: (update: ChatUpdate) => void) =>
     listen<ChatUpdate>("chat", (event) => handle(event.payload)),
   folderList: (folder: string, path: string) =>

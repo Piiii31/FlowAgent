@@ -120,8 +120,15 @@ In the app you can:
   twice. Changing an input, a permission, a connector or the folder runs every
   step again, and changes to the files in the folder are not noticed, so use
   **Run again** when they matter;
-- on **Runs**, search and filter every past run, give one a name and a note, and
-  delete one, several or all of them;
+- see your latest runs in the sidebar under **Recent**, and press **See all** (or
+  View, then Runs) to search and filter every past run, give one a name and a
+  note, and delete one, several or all of them;
+- find the flows you saved or opened under **Flows**: open one, search them, or
+  take one off the list (the file stays on disk);
+- answer a question that wants a picture, a PDF, a file or a folder by dropping it
+  on the box in the run window, or pressing **Choose**; typing a path is still
+  there behind the pencil. Files a flow makes can be saved elsewhere with **Save a
+  copy**;
 - be told when a run ends: a message slides in from the top of the window, and
   the system shows one too when Noon is not in front;
 - connect GitHub once (make a token there, paste it in Settings) and publish a
@@ -138,7 +145,7 @@ ones.
 Code, GitHub and a developer mode that adds the technical settings of a flow,
 in sections you can jump between. **Help** is a page you can search: how
 to start, answers to "How do I…", the words the app uses and the keys. On the
-Flow tab, the **?** above the canvas (or F1) opens a short guide to that screen
+Playground, the **?** above the canvas (or F1) opens a short guide to that screen
 first, with a button on to the full Help. To add another Claude account, type a
 name or press a suggestion (Work, Personal) under Accounts on Settings, and the
 app starts the sign-in for you and notices when you are done. The companies you

@@ -2,7 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { WAIT_CHOICES } from "../flow/limits";
-import { DEFAULTS, type Settings as Chosen } from "../flow/settings";
+import { COSTS, DEFAULTS, type Settings as Chosen } from "../flow/settings";
 import { Accounts } from "../ui/Accounts";
 import { ProviderAccountsPanel } from "../ui/ProviderAccounts";
 import { Dialog } from "../ui/Dialog";
@@ -250,6 +250,17 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
                 unset="Automatic (the cheapest one that is ready)"
                 value={settings.readingModel ?? ""}
                 onChange={(readingModel) => onChange({ readingModel: readingModel || null })}
+              />
+            </SettingRow>
+            <SettingRow
+              label="Which models steps may use"
+              hint="When a plan or the chat picks a model for a step, it looks through the models you connected, such as OpenRouter's, for the best one that fits the job. Free models cost nothing but are slower and often cannot use tools. Paid ones are more reliable."
+            >
+              <Segmented
+                label="Which models steps may use"
+                value={settings.modelCost}
+                options={COSTS}
+                onChange={(modelCost) => onChange({ modelCost })}
               />
             </SettingRow>
           </SectionCard>

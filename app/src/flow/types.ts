@@ -1,7 +1,7 @@
 // The shape of a flow as Rust sends and receives it. Rust is the only judge of
 // whether one is valid, so nothing here checks more than the screens need.
 
-export type InputKind = "text" | "url" | "path";
+export type InputKind = "text" | "url" | "path" | "file" | "image" | "pdf" | "folder";
 
 export interface InputSpec {
   type: InputKind;

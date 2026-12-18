@@ -14,6 +14,12 @@ export interface PickerOption {
   groupArt?: ReactNode;
 }
 
+/**
+ * What a choice in the list says. The list reports null when nothing is chosen, and turning that
+ * into text would write the word "null" into a step as its model. Nothing chosen is no change.
+ */
+export const picked = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
 /** One of several, from a list that has room for a picture and a line of words.
  *  `nokey` keeps the canvas from taking Delete and Backspace typed into it. */
 export function Picker(props: {
@@ -28,7 +34,13 @@ export function Picker(props: {
   const groups = [...new Set(props.options.map((option) => option.group))];
 
   return (
-    <Select.Root value={props.value} onValueChange={(value) => props.onChange(String(value))}>
+    <Select.Root
+      value={props.value}
+      onValueChange={(value) => {
+        const next = picked(value);
+        if (next !== null) props.onChange(next);
+      }}
+    >
       <Select.Trigger className="picker nokey" aria-label={props.label}>
         {chosen?.art}
         <Select.Value className="picker-value">{() => `${props.prefix ?? ""}${chosen?.label ?? props.value}`}</Select.Value>

@@ -22,9 +22,10 @@ use flow_app::{
     make_folder, newly_unlisted, parse_connector, pin_skills, problems, project_skills,
     providers_named, read_claude_servers, read_flow, readiness, review, set_token, stored_token,
     templates, web_hub, write_flow, Account, Api, Approved, Chat, ChatMessage, ChatUpdate,
-    ClaudeStatus, CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Listing,
-    NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs,
-    Schedule, Schedules, Settings, Sink, StartRun, SystemScheduler, Trusted, Unlisted, When,
+    ClaudeStatus, CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Library,
+    Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord,
+    Runs, SavedFlow, Schedule, Schedules, Settings, Sink, StartRun, SystemScheduler, Trusted,
+    Unlisted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
 use flow_app::{find_python, AnyEngine, Saver};
@@ -287,8 +288,24 @@ pub fn examples() -> Vec<Example> {
 }
 
 #[tauri::command]
-pub fn open_flow(path: String) -> Answer<Flow> {
-    read_flow(&PathBuf::from(path))
+pub fn open_flow(state: State<'_, App>, path: String) -> Answer<Flow> {
+    let path = PathBuf::from(path);
+    let flow = read_flow(&path)?;
+    // A flow the person opened is one of their flows, like one they saved.
+    let _ = Library::new(&state.data).record(&path);
+    Ok(flow)
+}
+
+/// The flows the person saved or opened, most recently written first.
+#[tauri::command]
+pub fn library_list(state: State<'_, App>) -> Vec<SavedFlow> {
+    Library::new(&state.data).list()
+}
+
+/// Takes a flow off the list of the person's flows. The file stays where it is.
+#[tauri::command]
+pub fn library_forget(state: State<'_, App>, path: String) -> Answer<()> {
+    Library::new(&state.data).forget(&path)
 }
 
 #[tauri::command]
@@ -360,9 +377,16 @@ pub fn favorite_remove(state: State<'_, App>, id: String) -> Answer<()> {
 }
 
 #[tauri::command]
-pub fn save_flow(path: String, flow: Flow, folder: String) -> Answer<Shared> {
+pub fn save_flow(
+    state: State<'_, App>,
+    path: String,
+    flow: Flow,
+    folder: String,
+) -> Answer<Shared> {
     let shared = share_ready(flow, &folder)?;
-    write_flow(&PathBuf::from(path), &shared.flow)?;
+    let path = PathBuf::from(path);
+    write_flow(&path, &shared.flow)?;
+    let _ = Library::new(&state.data).record(&path);
     Ok(shared)
 }
 
@@ -639,6 +663,17 @@ pub fn artifact_open(app: AppHandle, folder: String, path: String, reveal: bool)
         return app.opener().reveal_item_in_dir(&real).map_err(say);
     }
     app.opener().open_path(shown, None::<&str>).map_err(say)
+}
+
+/// Saves a copy of a file a step made where the person chose in the save window. The file is
+/// only read from inside the folder the flow worked in.
+#[tauri::command]
+pub async fn artifact_save_copy(folder: String, path: String, to: String) -> Answer<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        flow_app::artifact::save_copy(Path::new(&folder), &path, Path::new(&to))
+    })
+    .await
+    .map_err(say)?
 }
 
 #[derive(Serialize)]

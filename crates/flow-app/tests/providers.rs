@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flow_app::providers::{
-    catalog_with, clean_address, clear_key, find_key_with, keys_with, parse_program_models,
-    program_signed_in, ready_for_plans, save_key, statuses, with_catalogs, KeySource, ModelInfo,
-    ProviderStatus,
+    best_models, catalog_with, clean_address, clear_key, find_key_with, keys_with,
+    parse_program_models, program_signed_in, ready_for_plans, save_key, statuses, with_catalogs,
+    KeySource, ModelInfo, ProviderStatus,
 };
-use flow_app::{Settings, Vault};
+use flow_app::{ModelCost, Settings, Vault};
 use flow_runner::Provider;
 
 #[derive(Default)]
@@ -470,7 +470,7 @@ fn a_plan_is_given_each_providers_whole_list_to_check_names_against() {
         flow_app::ProviderNote {
             id: "openrouter".into(),
             models: vec!["a/b".into()],
-            catalog: Vec::new(),
+            ..Default::default()
         },
         flow_app::ProviderNote {
             id: "ollama".into(),
@@ -519,4 +519,109 @@ fn a_programs_model_list_is_read_one_name_a_line() {
         ]
     );
     assert!(parse_program_models("").is_empty());
+}
+
+fn model(id: &str, free: bool, tools: Option<bool>, context: Option<u64>) -> ModelInfo {
+    ModelInfo {
+        free,
+        tools,
+        context,
+        ..listed(id)
+    }
+}
+
+fn openrouter_list() -> Vec<ModelInfo> {
+    vec![
+        model("tiny/chat:free", true, Some(false), Some(8_000)),
+        model("meta/llama-small:free", true, None, Some(32_000)),
+        model("qwen/qwen3-coder:free", true, Some(true), Some(262_000)),
+        model("google/gemma-3:free", true, Some(true), Some(128_000)),
+        model(
+            "google/gemini-2.5-flash",
+            false,
+            Some(true),
+            Some(1_000_000),
+        ),
+        model("anthropic/claude-sonnet", false, Some(true), Some(200_000)),
+        model("old/paid-no-tools", false, Some(false), Some(2_000_000)),
+        model("mid/paid", false, None, Some(64_000)),
+    ]
+}
+
+#[test]
+fn the_best_free_models_take_tools_first_and_read_the_most() {
+    let best = best_models(&openrouter_list(), ModelCost::Free);
+    // The one that takes no tools is left out; the two that say they do come first,
+    // the larger reader before the smaller; the one that does not say follows.
+    assert_eq!(
+        best,
+        [
+            "qwen/qwen3-coder:free",
+            "google/gemma-3:free",
+            "meta/llama-small:free"
+        ]
+    );
+}
+
+#[test]
+fn the_best_paid_models_are_the_ones_that_cost_something() {
+    let best = best_models(&openrouter_list(), ModelCost::Paid);
+    assert_eq!(
+        best,
+        [
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet",
+            "mid/paid"
+        ]
+    );
+}
+
+#[test]
+fn with_no_choice_nothing_is_picked_for_the_person() {
+    assert!(best_models(&openrouter_list(), ModelCost::Any).is_empty());
+    assert!(best_models(&[], ModelCost::Free).is_empty());
+}
+
+#[test]
+fn a_list_with_nothing_free_leaves_the_models_found_by_hand() {
+    let paid = vec![model("a/b", false, Some(true), Some(1_000))];
+    assert!(best_models(&paid, ModelCost::Free).is_empty());
+}
+
+#[test]
+fn a_plan_is_told_the_best_models_for_what_the_person_allows() {
+    let note = |cost| flow_app::ProviderNote {
+        id: "openrouter".into(),
+        models: vec!["by/hand".into()],
+        cost,
+        ..Default::default()
+    };
+    let list = |_: Provider| Ok(openrouter_list());
+
+    let free = with_catalogs(vec![note(ModelCost::Free)], list);
+    assert_eq!(free[0].models[0], "qwen/qwen3-coder:free");
+    assert_eq!(
+        free[0].catalog.len(),
+        8,
+        "every model stays checkable, free or not"
+    );
+
+    let any = with_catalogs(vec![note(ModelCost::Any)], list);
+    assert_eq!(any[0].models, ["by/hand"]);
+}
+
+#[test]
+fn what_the_person_allows_reaches_every_provider_a_plan_may_use() {
+    let settings = Settings {
+        model_cost: ModelCost::Free,
+        ..Settings::default()
+    };
+    let mut settings = settings;
+    settings
+        .provider_models
+        .insert("ollama".into(), vec!["llama3.1:8b".into()]);
+    let statuses = statuses(&settings, &flow_app::Keychain, |_| None);
+    let notes = ready_for_plans(&settings, &statuses);
+    assert!(!notes.is_empty());
+    assert!(notes.iter().all(|note| note.cost == ModelCost::Free));
 }

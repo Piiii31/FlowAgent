@@ -69,7 +69,6 @@ describe("the question mark in the header", () => {
         onPickFolder={() => {}}
         dark={false}
         onToggleTheme={() => {}}
-        file={[]}
         share={[]}
         canShare
         canRun

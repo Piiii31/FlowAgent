@@ -9,6 +9,7 @@ import { permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
 import { defaultToolTicks, tickedTools, toolKey, unusualTicked } from "../flow/tools";
 import type { Flow, McpServer } from "../flow/types";
+import { COSTS, type ModelCost } from "../flow/settings";
 import { NameArt } from "./art";
 import { ConnectorChips } from "./ConnectorChips";
 import { Dialog } from "./Dialog";
@@ -65,6 +66,9 @@ export function CreateDialog(props: {
   discards: boolean;
   /** Already described and chosen elsewhere: the words wait here, with the model, until it is started. */
   start?: { description: string; connectors: McpServer[]; n8n?: N8nJob };
+  /** What the steps may cost, from Settings, and how to change it. */
+  cost?: ModelCost;
+  onCost?: (cost: ModelCost) => void;
   onCancel: () => void;
   onFlow: (flow: Flow, notes: string[]) => void;
 }) {
@@ -228,6 +232,23 @@ export function CreateDialog(props: {
             : "The plan is made and built at once when it needs nothing from you. If it uses Auto mode, your browser or something risky, it stops so you can read it first."}
         </p>
       </div>
+      {props.onCost && (
+        <div className="mt-3">
+          <Segmented
+            label="Models for the steps"
+            value={props.cost ?? "any"}
+            options={COSTS}
+            onChange={props.onCost}
+          />
+          <p className="hint mt-1">
+            {props.cost === "free"
+              ? "Steps get free models only: ones on this computer, or OpenRouter's that end in :free. They are slower and some cannot use tools."
+              : props.cost === "paid"
+                ? "Steps get paid models, the best that fit each job. Free ones are left out."
+                : "Each step gets the best model for its job, free or paid, from the ones you connected."}
+          </p>
+        </div>
+      )}
       {byClaude ? (
         <>
           <Switch

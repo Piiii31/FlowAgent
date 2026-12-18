@@ -77,7 +77,7 @@ export const TOPICS: Topic[] = [
   {
     id: "flow",
     name: "Build a flow",
-    place: { view: "canvas", name: "Flow" },
+    place: { view: "canvas", name: "Playground" },
     items: [
       q("Where is a short guide to this screen?", "Press the ? above the canvas, or F1. It lists the five things to do here, and the keys that save time. The full Help is one press further."),
       q("How do I start from a sentence?", "On an empty canvas, say what it should do, pick the connectors it may use, and press Build it with AI."),
@@ -87,17 +87,20 @@ export const TOPICS: Topic[] = [
       q("How do I select several steps?", "Press Ctrl+A, or Ctrl+click them, or hold Shift and drag a box over them. Then drag one to move them all, or press Delete."),
       q("How do I draw a box without Shift?", "Press the Select button, then drag. Move the view with the middle or right mouse button."),
       q("How do I join several answers into one?", "Select the steps, then press Merge."),
-      q("How do I bring in another flow?", "Press File, then Add a flow to this one."),
-      q("How do I use a whole flow as one step?", "Press Advanced, then Flow. Or File, then Add a flow as one step."),
+      q("Where is the File menu?", "In the bar at the very top of the window, beside the name Noon, with Edit, View, Run and Help. It opens, saves and imports flows, and adds one flow to another."),
+      q("How do I bring in another flow?", "Press File at the top of the window, then Add a flow to this one."),
+      q("How do I use a whole flow as one step?", "Press Advanced, then Flow. Or press File at the top, then Add a flow as one step."),
       q("How do I see the steps inside a card?", "Double-click it, and use the names above the canvas to go back."),
+      q("Where are the flows I made?", "Under Flows in the sidebar. Every flow you save or open is listed there, newest first, so you can open it again with one press."),
       q("How do I keep a flow to use again?", "Press the star beside its name. It waits on Home and under Templates."),
+      q("How do I fold the sidebar?", "Press the small button right next to the name Noon at the top of the sidebar. Press it again to open it. The View menu at the top has the same choice."),
       q("How do I get more room?", "Use the buttons at the two ends of the toolbar to hide the lists. Drag the left edge of the right panel to size it, and double-click the edge for the usual width."),
     ],
   },
   {
     id: "claude",
     name: "Get help from the chat",
-    place: { view: "canvas", name: "Flow" },
+    place: { view: "canvas", name: "Playground" },
     items: [
       q("How do I change the open flow with words?", "Say what to change on the Agent tab at the right. Nothing applies until you press Apply changes."),
       q("Which model answers me in the chat?", "The one on the model button under the box. Claude Code and any model Noon runs itself (OpenRouter, OpenAI, a local one) can read your folder and, after you say yes, change it. Gemini, Codex and OpenCode only look and answer: a change they suggest comes as a flow for you to review."),
@@ -118,6 +121,7 @@ export const TOPICS: Topic[] = [
       q("How do I use Gemini, Codex or OpenCode?", "Install their program, sign in to it once, then use a name such as gemini:gemini-2.5-pro, or opencode:anthropic/claude-sonnet-4-5 for OpenCode, which names the company and the model. Settings, under Other models, says whether the program is found and can install it for you."),
       q("What is a key, and how do I get one?", "A key (also called a token or an API key) is a long password from a company such as OpenRouter or OpenAI. You make it on their website, in the part called API keys or Keys, and paste it on that company's card in Settings, under Other models, then press Test. Ask the chat how to get one and it will say where to click."),
       q("How do I use my own API key?", "Open the card of OpenAI, OpenRouter or another company on Settings, under Other models, and paste the key. It is kept in this computer's keychain and is never shown again."),
+      q("Can I use only free models, or only paid ones?", "Yes. In Settings, under Models, choose Free only, Paid or Any for which models steps may use. Build with AI has the same choice. When a plan or the chat picks a model for a step, it looks through the models you connected and picks the best one that fits the job and your choice."),
       q("Is there a free way to start?", "Yes. OpenRouter has free models, with names ending in :free, and Ollama runs models on your own computer. Free ones are slower and stop after a few requests, and some cannot use tools, so a flow that has to change files or use the web may need a paid model."),
       q("How do I use a model on this computer?", "Start Ollama or LM Studio, then press Find models on its card. A model on your computer costs nothing."),
       q("Can any model do things on my computer?", "Press Test this model on its card. It asks the model to use a small tool and says how it went. Small models often only answer questions."),
@@ -129,9 +133,10 @@ export const TOPICS: Topic[] = [
     name: "Run and read results",
     place: { view: "history", name: "Runs" },
     items: [
-      q("How do I run a flow?", "Press Run, or Ctrl+Enter. The answers show under Results, and every run is kept under Runs."),
+      q("How do I run a flow?", "Press Run, or Ctrl+Enter. The answers show under Results. Your latest runs are listed in the sidebar under Recent, and See all opens every run."),
       q("How do I see what a step was asked?", "Under Logs, press a line about the step, then open What it was given."),
-      q("How do I name, note or delete past runs?", "On Runs, open a run to name it, or tick several and press Delete."),
+      q("How do I name, note or delete past runs?", "Press See all under Recent in the sidebar, open a run to name it, or tick several and press Delete."),
+      q("How do I give a flow a picture, a PDF or a file?", "When a flow asks for one, the box that opens when you press Run has a place to drop it, or a button to choose it. You do not type a path. Drop it on the right box when there are several."),
       q("How do I run a flow at set times?", "Open the flow and choose Schedule, or press Run every morning under Results after a run that worked. Schedules lists what runs on its own."),
       q("My flow makes a picture, a video or a file. Where is it?", "A step that makes one saves it in the working folder and ends its answer with where. Under Results and on Runs, a picture shows as a picture, a video or a sound in a player and a table as a table, with buttons to open it or show its folder. Only files inside the working folder are shown. If nothing shows, the step did not say where it saved the file: ask it to end with the path."),
       q("How do I let a step use helper agents?", "Turn it on in the step's settings. They show under it while it runs. Press one to read its task and answer."),
@@ -157,7 +162,7 @@ export const TOPICS: Topic[] = [
   {
     id: "n8n",
     name: "Bring in n8n workflows",
-    place: { view: "canvas", name: "Flow" },
+    place: { view: "canvas", name: "Playground" },
     items: [
       q("How do I open a workflow from n8n?", "Drop its .json file on the window, or copy the workflow in n8n and press Ctrl+V on Home. You read what became of every node before anything opens, and nothing runs."),
       q("Does Noon run the n8n workflow?", "No. Noon does not run n8n's nodes. It reads the file and writes each step in words, so that Claude can do the job. Read the steps before you run them."),

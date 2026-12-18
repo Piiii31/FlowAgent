@@ -91,7 +91,8 @@ export function modelAbout(id: string | undefined): string {
 }
 
 export function modelName(id: string | undefined): string {
-  if (!id) return "Default model";
+  // A flow written by something that turned an empty choice into text has the word itself.
+  if (!id || id === "null" || id === "undefined") return "Default model";
   const { provider, model } = splitModel(id);
   if (provider === "claude") return known(id)?.name ?? id;
   return model || `${providerInfo(provider).label}'s own default`;

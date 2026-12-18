@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { api, type ArtifactFile } from "../api";
 import { artifactsIn, parseTable, sizeText, type Mention } from "../flow/artifacts";
-import { ExternalLink, FolderOpen, LoaderCircle } from "./icons";
+import { ExternalLink, FolderOpen, LoaderCircle, Save } from "./icons";
 import { Workdir } from "./workdir";
 
 type Reading = { state: "loading" } | { state: "failed"; why: string } | { state: "ready"; file: ArtifactFile };
@@ -82,6 +82,11 @@ function ArtifactCard({ mention, folder }: { mention: Mention; folder: string })
     api.artifactOpen(folder, mention.path, reveal).catch((error: unknown) => setFailed(String(error)));
   };
 
+  const saveCopy = (name: string) => {
+    setFailed(null);
+    api.artifactSaveCopy(folder, mention.path, name).catch((error: unknown) => setFailed(String(error)));
+  };
+
   if (reading.state === "loading") {
     return (
       <p className="hint artifact-wait" role="status">
@@ -105,6 +110,9 @@ function ArtifactCard({ mention, folder }: { mention: Mention; folder: string })
             <ExternalLink size={14} aria-hidden="true" /> Open
           </button>
         )}
+        <button type="button" className="btn btn-small btn-quiet" onClick={() => saveCopy(file.name)}>
+          <Save size={14} aria-hidden="true" /> Save a copy
+        </button>
         <button type="button" className="btn btn-small btn-quiet" onClick={() => act(true)}>
           <FolderOpen size={14} aria-hidden="true" /> Show in folder
         </button>

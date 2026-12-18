@@ -11,7 +11,7 @@ const ART: Record<GuideArt, [IconType, "lime" | "rose" | "amber"]> = {
   run: [Play, "lime"],
 };
 
-/** A short walk through the Flow tab, opened from the question mark above it. */
+/** A short walk through the Playground, opened from the question mark above it. */
 export function FlowGuide(props: { onClose: () => void; onFullHelp: () => void }) {
   const keys = GUIDE_KEYS.flatMap((name) => SHORTCUTS.filter((each) => each.name === name));
   return (

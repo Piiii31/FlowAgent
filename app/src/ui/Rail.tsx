@@ -1,12 +1,14 @@
 import { Tooltip } from "@base-ui/react/tooltip";
-import type { ProviderStatus } from "../api";
+import type { ProviderStatus, RunRecord } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { connectedTools } from "../flow/connected";
+import { ago } from "../flow/form";
+import { runLabel } from "../flow/runs";
 import { ProviderArt } from "./brand";
 import {
   CalendarClockDuo as CalendarClock,
   CircleHelpDuo as CircleHelp,
-  HistoryDuo as History,
+  FolderDuo as Folder,
   HouseDuo as House,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,6 +23,7 @@ export type View =
   | "home"
   | "canvas"
   | "skills"
+  | "flows"
   | "history"
   | "schedules"
   | "settings"
@@ -28,12 +31,23 @@ export type View =
 
 const PLACES = [
   { view: "home", name: "Home", icon: House },
-  { view: "canvas", name: "Flow", icon: Workflow },
+  { view: "canvas", name: "Playground", icon: Workflow },
   { view: "skills", name: "Skills", icon: Puzzle },
-  { view: "history", name: "Runs", icon: History },
+  { view: "flows", name: "Flows", icon: Folder },
   { view: "schedules", name: "Schedules", icon: CalendarClock },
   { view: "settings", name: "Settings", icon: Settings },
 ] as const;
+
+/** How many runs the sidebar lists. The rest are one press away. */
+export const RECENT_SHOWN = 8;
+
+const STATUS_WORD: Record<RunRecord["status"], string> = {
+  running: "running",
+  succeeded: "finished",
+  failed: "failed",
+  cancelled: "stopped",
+  paused: "paused at a limit",
+};
 
 /** The same places, in the same order, wherever you are. */
 export function Rail(props: {
@@ -50,8 +64,15 @@ export function Rail(props: {
   /** Opens the menu if only the pictures show, and shortens it if not. */
   onToggle: () => void;
   onView: (view: View) => void;
+  /** The latest runs, newest first, as a list to go back to, like the chats in a chat app. */
+  recent?: RunRecord[];
+  /** Opens one of them. */
+  onRun?: (id: string) => void;
 }) {
   const connected = connectedTools(props.claude, props.claudeChosen, props.providers ?? []);
+  const recent = (props.recent ?? []).slice(0, RECENT_SHOWN);
+  const now = Date.now();
+  const foldLabel = props.compact ? "Open the menu" : "Fold the menu";
 
   return (
     <nav className="side" aria-label="Sections" data-compact={props.compact || undefined}>
@@ -63,6 +84,20 @@ export function Rail(props: {
           <Wordmark height={28} />
           <span className="brand-line">Build. Automate. Flow.</span>
         </span>
+        <button
+          type="button"
+          className="side-fold"
+          title={foldLabel}
+          aria-label={foldLabel}
+          aria-expanded={!props.compact}
+          onClick={props.onToggle}
+        >
+          {props.compact ? (
+            <PanelLeftOpen size={19} aria-hidden="true" />
+          ) : (
+            <PanelLeftClose size={19} aria-hidden="true" />
+          )}
+        </button>
       </div>
       {PLACES.map(({ view, name, icon: Icon }) => (
         <button
@@ -93,21 +128,35 @@ export function Rail(props: {
         <span className="side-label">Help</span>
       </button>
 
-      <span className="mt-auto" />
-      <button
-        type="button"
-        className="side-item side-fold"
-        title={props.compact ? "Open the menu" : "Fold the menu"}
-        aria-expanded={!props.compact}
-        onClick={props.onToggle}
-      >
-        {props.compact ? (
-          <PanelLeftOpen size={19} aria-hidden="true" />
-        ) : (
-          <PanelLeftClose size={19} aria-hidden="true" />
-        )}
-        <span className="side-label">{props.compact ? "Open the menu" : "Fold the menu"}</span>
-      </button>
+      {recent.length > 0 ? (
+        <section className="side-recent" aria-labelledby="side-recent-title">
+          <div className="side-recent-head">
+            <h2 id="side-recent-title">Recent</h2>
+            <button type="button" className="side-link" onClick={() => props.onView("history")}>
+              See all
+            </button>
+          </div>
+          <ul>
+            {recent.map((run) => (
+              <li key={run.id}>
+                <button
+                  type="button"
+                  className="side-run"
+                  title={`${runLabel(run)}, ${STATUS_WORD[run.status]}`}
+                  onClick={() => props.onRun?.(run.id)}
+                >
+                  <span className="recent-dot" data-status={run.status} aria-hidden="true" />
+                  <span className="side-run-name">{runLabel(run)}</span>
+                  <span className="side-run-when">{ago(run.started, now)}</span>
+                  <span className="sr-only">, {STATUS_WORD[run.status]}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : (
+        <span className="mt-auto" />
+      )}
       <Tooltip.Root>
         <Tooltip.Trigger
           delay={150}

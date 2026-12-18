@@ -47,7 +47,27 @@ pub enum InputKind {
     #[default]
     Text,
     Url,
+    /// A file or a folder, whichever the person gives.
     Path,
+    /// Any one file. The run window lets the person drop it or choose it.
+    File,
+    /// One picture: png, jpg, gif, webp and the like.
+    Image,
+    /// One PDF document.
+    Pdf,
+    /// One folder.
+    Folder,
+}
+
+impl InputKind {
+    /// The kinds the person answers by dropping or choosing something on this
+    /// computer, not by typing.
+    pub fn is_local(self) -> bool {
+        matches!(
+            self,
+            Self::Path | Self::File | Self::Image | Self::Pdf | Self::Folder
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

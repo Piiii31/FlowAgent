@@ -27,6 +27,20 @@ pub enum TextSize {
     Large,
 }
 
+/// What a model may cost when a plan or the chat picks one for a step. The person chooses it
+/// once, and it holds for every flow written for them until they change it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelCost {
+    /// Whatever fits the step best.
+    #[default]
+    Any,
+    /// Only models that cost nothing: on this computer, or given away.
+    Free,
+    /// Models that are paid by use, which take tools and long inputs more reliably.
+    Paid,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Spacing {
@@ -65,6 +79,8 @@ pub struct Settings {
     pub claude_path: Option<String>,
     /// Which model reads skills. `None` is the cheapest Claude Code offers.
     pub reading_model: Option<String>,
+    /// Whether a plan or the chat may pick only free models, only paid ones, or any.
+    pub model_cost: ModelCost,
     /// Runs Microsoft's TokenEconomizer with chats and runs; see `saver.rs`.
     pub token_saver: bool,
     /// How long, in all, a run nobody watches waits for a limit to lift before
@@ -102,6 +118,7 @@ impl Default for Settings {
             monthly_limit_usd: None,
             claude_path: None,
             reading_model: None,
+            model_cost: ModelCost::default(),
             token_saver: false,
             unattended_wait_minutes: 180,
             provider_addresses: BTreeMap::new(),

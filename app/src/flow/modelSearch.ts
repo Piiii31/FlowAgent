@@ -64,7 +64,7 @@ const dollars = (n: number) => `$${n < 0.1 ? n.toFixed(3).replace(/0$/, "") : n.
 /** What using a model costs, in words. */
 export function priceWords(model: ModelInfo): string {
   if (model.free) return "Free";
-  if (model.inputPrice === null || model.outputPrice === null) return "Paid, price not listed";
+  if (typeof model.inputPrice !== "number" || typeof model.outputPrice !== "number") return "Paid, price not listed";
   return `${dollars(model.inputPrice)} in, ${dollars(model.outputPrice)} out per million tokens`;
 }
 
@@ -76,8 +76,8 @@ export function toolsWords(model: ModelInfo): { label: string; tone: "good" | "w
 }
 
 /** How much a model can read, short: 131k, 1M. */
-export function contextWords(tokens: number | null): string | null {
-  if (tokens === null) return null;
+export function contextWords(tokens: number | null | undefined): string | null {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens)) return null;
   if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
   return `${Math.round(tokens / 1000)}k`;
 }
@@ -168,7 +168,7 @@ export function shortName(model: ModelInfo): string {
 export function aboutWords(model: ModelInfo): string {
   const price = model.free
     ? "Free"
-    : model.inputPrice === null || model.outputPrice === null
+    : typeof model.inputPrice !== "number" || typeof model.outputPrice !== "number"
       ? "Paid, price not listed"
       : `${dollars(model.inputPrice)} in, ${dollars(model.outputPrice)} out`;
   const parts = [price, toolsWords(model)?.label, contextWords(model.context)];

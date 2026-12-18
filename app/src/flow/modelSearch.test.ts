@@ -308,3 +308,13 @@ describe("looking through a long list by who made the models", () => {
     expect(searchModels(list, { ...base, maker: null })).toHaveLength(7);
   });
 });
+
+describe("a list that leaves out what it does not know", () => {
+  const bare = { id: "a/b", name: "B", free: false, tools: null } as unknown as ModelInfo;
+  it("never prints NaN, null or undefined", () => {
+    expect(priceWords(bare)).toBe("Paid, price not listed");
+    expect(aboutWords(bare)).toBe("Paid, price not listed");
+    expect(contextWords(undefined)).toBeNull();
+    expect(contextWords(Number.NaN)).toBeNull();
+  });
+});

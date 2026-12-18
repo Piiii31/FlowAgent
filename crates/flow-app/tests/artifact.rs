@@ -184,3 +184,50 @@ fn only_the_files_that_are_safe_to_open_are_opened_by_the_system() {
         assert!(!artifact::may_open(name), "{name}");
     }
 }
+
+#[test]
+fn a_file_the_flow_made_can_be_saved_as_a_copy_elsewhere() {
+    let dir = folder();
+    let elsewhere = folder();
+    fs::write(dir.path().join("report.pdf"), b"%PDF-1").unwrap();
+    let to = elsewhere.path().join("mine.pdf");
+
+    let name = artifact::save_copy(dir.path(), "report.pdf", &to).unwrap();
+
+    assert_eq!(name, "report.pdf");
+    assert_eq!(fs::read(&to).unwrap(), b"%PDF-1");
+    assert!(
+        dir.path().join("report.pdf").exists(),
+        "the original stays where it was made"
+    );
+}
+
+#[test]
+fn saving_a_copy_never_takes_a_file_from_outside_the_folder() {
+    let dir = folder();
+    let outside = folder();
+    fs::write(outside.path().join("secret.txt"), b"no").unwrap();
+    let to = dir.path().join("copy.txt");
+
+    let said = artifact::save_copy(
+        dir.path(),
+        &outside.path().join("secret.txt").to_string_lossy(),
+        &to,
+    );
+
+    assert!(said.unwrap_err().contains("outside"));
+    assert!(!to.exists());
+}
+
+#[test]
+fn saving_a_copy_needs_a_file_name_and_is_not_onto_itself() {
+    let dir = folder();
+    fs::write(dir.path().join("a.txt"), b"a").unwrap();
+
+    let said = artifact::save_copy(dir.path(), "a.txt", dir.path());
+    assert!(said.unwrap_err().contains("file name"));
+
+    let same = artifact::save_copy(dir.path(), "a.txt", &dir.path().join("a.txt"));
+    assert!(same.unwrap_err().contains("same file"));
+    assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"a");
+}

@@ -23,6 +23,38 @@ interface Props {
   entries: (MenuEntry | null)[];
 }
 
+/** The lines of a menu, as a menu draws them: in a button's menu and in the menu bar. */
+export function MenuLines({ entries }: { entries: (MenuEntry | null)[] }) {
+  return (
+    <>
+      {entries.map((entry, at) =>
+        entry ? (
+          <Base.Item
+            key={entry.id ?? entry.label}
+            className="menu-item"
+            disabled={entry.disabled || entry.head}
+            data-head={entry.head || undefined}
+            onClick={entry.run}
+          >
+            <span className="menu-icon">{entry.icon}</span>
+            {entry.hint ? (
+              <span className="menu-words">
+                {entry.label}
+                <span className="hint">{entry.hint}</span>
+              </span>
+            ) : (
+              entry.label
+            )}
+            {entry.keys && <kbd>{entry.keys}</kbd>}
+          </Base.Item>
+        ) : (
+          <Base.Separator key={`line-${at}`} className="menu-line" />
+        ),
+      )}
+    </>
+  );
+}
+
 export function Menu({ trigger, entries }: Props) {
   return (
     <Base.Root>
@@ -30,30 +62,7 @@ export function Menu({ trigger, entries }: Props) {
       <Base.Portal>
         <Base.Positioner sideOffset={4} align="start" className="layer">
           <Base.Popup className="menu">
-            {entries.map((entry, at) =>
-              entry ? (
-                <Base.Item
-                  key={entry.id ?? entry.label}
-                  className="menu-item"
-                  disabled={entry.disabled || entry.head}
-                  data-head={entry.head || undefined}
-                  onClick={entry.run}
-                >
-                  <span className="menu-icon">{entry.icon}</span>
-                  {entry.hint ? (
-                    <span className="menu-words">
-                      {entry.label}
-                      <span className="hint">{entry.hint}</span>
-                    </span>
-                  ) : (
-                    entry.label
-                  )}
-                  {entry.keys && <kbd>{entry.keys}</kbd>}
-                </Base.Item>
-              ) : (
-                <Base.Separator key={`line-${at}`} className="menu-line" />
-              ),
-            )}
+            <MenuLines entries={entries} />
           </Base.Popup>
         </Base.Positioner>
       </Base.Portal>

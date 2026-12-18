@@ -1,4 +1,4 @@
-// What the Flow tab's own guide says. The full Help says more; this is the short walk
+// What the Playground's own guide says. The full Help says more; this is the short walk
 // through the one screen a new person lands on.
 
 import type { Shortcut } from "./shortcuts";

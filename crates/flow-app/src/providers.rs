@@ -14,7 +14,7 @@ use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices};
 use flow_runner::{ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
-use crate::{Keychain, ProviderNote, Settings, Vault};
+use crate::{Keychain, ModelCost, ProviderNote, Settings, Vault};
 
 /// Where a key was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -308,7 +308,35 @@ pub fn ready_for_plans(settings: &Settings, statuses: &[ProviderStatus]) -> Vec<
                 .map(|models| models.iter().take(MODELS_IN_A_PLAN).cloned().collect())
                 .unwrap_or_default(),
             catalog: Vec::new(),
+            cost: settings.model_cost,
         })
+        .collect()
+}
+
+/// The models of one provider that fit what the person allows, best first: those that take
+/// tools before those not known to, and the ones that read the most at once before the rest.
+/// The provider's own order breaks ties, so the same list gives the same answer.
+pub fn best_models(list: &[ModelInfo], cost: ModelCost) -> Vec<String> {
+    let wanted = |model: &&ModelInfo| match cost {
+        ModelCost::Any => false,
+        ModelCost::Free => model.free,
+        ModelCost::Paid => !model.free,
+    };
+    let mut fits: Vec<&ModelInfo> = list
+        .iter()
+        .filter(wanted)
+        .filter(|model| model.tools != Some(false))
+        .collect();
+    // Stable, so the provider's order holds among equals.
+    fits.sort_by_key(|model| {
+        (
+            std::cmp::Reverse(model.tools == Some(true)),
+            std::cmp::Reverse(model.context.unwrap_or(0)),
+        )
+    });
+    fits.into_iter()
+        .take(MODELS_IN_A_PLAN)
+        .map(|model| model.id.clone())
         .collect()
 }
 
@@ -323,6 +351,12 @@ pub fn with_catalogs(
             continue;
         };
         if let Ok(list) = fetch(provider) {
+            // Where the person wants only free models, or only paid ones, the plan is
+            // told the best of those, which is better than the few found by hand.
+            let best = best_models(&list, note.cost);
+            if !best.is_empty() {
+                note.models = best;
+            }
             note.catalog = list.into_iter().map(|model| model.id).collect();
         }
     }

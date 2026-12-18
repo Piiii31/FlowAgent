@@ -15,6 +15,7 @@ function named<M extends Record<string, unknown>, K extends keyof M>(
 
 export const Skills = named(() => import("./screens/Skills"), "Skills");
 export const History = named(() => import("./screens/History"), "History");
+export const Flows = named(() => import("./screens/Flows"), "Flows");
 export const Schedules = named(() => import("./screens/Schedules"), "Schedules");
 export const Settings = named(() => import("./screens/Settings"), "Settings");
 
