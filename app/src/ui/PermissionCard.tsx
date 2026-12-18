@@ -60,14 +60,18 @@ function Detail({ ask }: { ask: Ask }) {
   return block(JSON.stringify(ask.input, null, 2), "What it will be given");
 }
 
-/** A question from Claude, and afterwards what was answered. */
+/** A question from whoever answers in the chat, and afterwards what was answered. */
 export function PermissionCard(props: {
   ask: Ask;
+  /** Who is asking: "Claude", "OpenRouter" and so on. */
+  who?: string;
+  /** What happens once a plan is approved, in a line. */
+  goesOn?: string;
   onAnswer: (id: string, allowed: boolean, always?: boolean) => void;
 }) {
-  const { ask } = props;
+  const { ask, who = "Claude", goesOn = "" } = props;
   const plan = ask.tool === "ExitPlanMode";
-  const wants = plan ? "Claude has a plan" : `Claude wants to ${askWords(ask.tool)}`;
+  const wants = plan ? `${who} has a plan` : `${who} wants to ${askWords(ask.tool)}`;
 
   if (ask.answer) {
     return (
@@ -95,16 +99,22 @@ export function PermissionCard(props: {
       {COMMANDS.includes(ask.tool) && (
         <p className="hint">A command can do anything you can do on this computer. Read it first.</p>
       )}
+      {plan && (
+        <p className="hint">
+          {goesOn ? `${goesOn} ` : ""}To change the plan, press Change the plan and write what to change in the box
+          below.
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"
           className={`btn ${ask.risky ? "btn-danger" : "btn-primary"}`}
           onClick={() => props.onAnswer(ask.id, true)}
         >
-          {plan ? "Approve the plan" : "Allow"}
+          {plan ? "Approve and go ahead" : "Allow"}
         </button>
         <button type="button" className="btn" onClick={() => props.onAnswer(ask.id, false)}>
-          {plan ? "Not yet" : "Deny"}
+          {plan ? "Change the plan" : "Deny"}
         </button>
         {EDITS.includes(ask.tool) && !ask.risky && (
           <button type="button" className="btn btn-quiet" onClick={() => props.onAnswer(ask.id, true, true)}>

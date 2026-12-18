@@ -4,35 +4,47 @@
 //! tool results taken as information and never as orders.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flow_core::StepMode;
 use flow_runner::{
-    split_model, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider, RateLimit,
-    Reach, Session, NODE_ROLE,
+    split_model, ChatMode, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
+    RateLimit, Reach, Reply, Session, NODE_ROLE,
 };
 use serde_json::{json, Value};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+use crate::args;
+use crate::chat::{rights, Talk, CHAT_ROLE};
 use crate::mcp::Pool;
 use crate::memory::Memory;
 use crate::permit::{Rules, Verdict};
 use crate::price::Prices;
+use crate::probe::{explain_model, tools_refused};
 use crate::repair::{repair_json, written_calls};
+use crate::skills;
 use crate::tools::{self, BUILT_IN};
 use crate::wire::{self, Ask, Call, Turn, Usage, WireError};
 
 /// The most turns a step takes when nothing says fewer.
 const MOST_TURNS: u32 = 100;
 /// Characters a token is counted as, when the server does not say.
-const CHARS_PER_TOKEN: usize = 4;
+pub(crate) const CHARS_PER_TOKEN: usize = 4;
 /// What is left of an old tool result.
 const REMOVED: &str = "[an earlier result was removed to save space]";
 /// How many of the latest messages keep their tool results whole.
 const KEEP_WHOLE: usize = 8;
+/// How many turns a helper takes, and how much of its report is kept.
+const HELPER_TURNS: u32 = 20;
+const HELPER_REPORT: usize = 12_000;
+/// What a model is told when its server will not take tools: it can still ask
+/// for one in words, which is read the same way.
+const CALL_IN_WORDS: &str = "\nThere is no tool interface here. To use a tool, write one call as <tool_call>{\"name\": \"Read\", \"arguments\": {\"file_path\": \"a.txt\"}}</tool_call> and wait for the result.";
 
 /// Looks up the key a provider needs. The key is never kept here.
 pub type Keys = Arc<dyn Fn(Provider) -> Option<String> + Send + Sync>;
@@ -102,7 +114,7 @@ impl Engine for AgentEngine {
         events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
         let limit = req.timeout;
-        let work = self.work(req, events);
+        let work = self.work(req, events, None);
         match limit {
             Some(limit) => tokio::time::timeout(limit, work)
                 .await
@@ -126,7 +138,7 @@ impl AgentEngine {
         let provider = target.provider;
         if provider.reach() != Reach::Server {
             return Err(format!(
-                "{} is not a server FlowAgent can talk to by itself",
+                "{} is not a server Noon can talk to by itself",
                 provider.id()
             ));
         }
@@ -155,10 +167,11 @@ impl AgentEngine {
         })
     }
 
-    async fn work(
+    pub(crate) async fn work(
         &self,
         req: ClaudeRequest,
         events: UnboundedSender<ClaudeEvent>,
+        talk: Option<&Talk>,
     ) -> Result<NodeResult, EngineError> {
         let setup = match self.setup(&req) {
             Ok(setup) => setup,
@@ -171,7 +184,7 @@ impl AgentEngine {
             .into_iter()
             .filter(|name| req.mcp_allow.contains(name))
             .collect();
-        let rules = Rules::new(
+        let mut rules = Rules::new(
             &req.permissions,
             req.mode,
             req.restricted,
@@ -183,16 +196,10 @@ impl AgentEngine {
         } else {
             Pool::start(req.mcp_config.as_deref(), &req.cwd).await
         };
-        let mut definitions = if req.json_schema.is_some() {
-            Vec::new()
-        } else {
-            tools::definitions(&rules)
-        };
-        definitions.extend(pool.definitions(&rules));
-        let known: Vec<String> = definitions
-            .iter()
-            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
-            .collect();
+        let mut definitions = tools_offered(&rules, &pool, &req, talk);
+        // What each tool takes, to put a call right by and to say what is missing.
+        let mut schemas = schemas_of(&definitions);
+        let mut known = names_of(&definitions);
 
         let session = match &req.session {
             Session::New(id) | Session::Resume(id) => Some(id.clone()),
@@ -202,7 +209,7 @@ impl AgentEngine {
             (Session::Resume(_), Some(memory), Some(id)) => memory.load(id),
             _ => None,
         }
-        .unwrap_or_else(|| vec![json!({ "role": "system", "content": self.system(&req, &setup, &known, &problems) })]);
+        .unwrap_or_else(|| vec![json!({ "role": "system", "content": self.system(&req, &setup, &known, &problems, talk) })]);
         messages.push(json!({ "role": "user", "content": req.prompt }));
         if let Some(id) = &session {
             let _ = events.send(ClaudeEvent::Init {
@@ -215,13 +222,30 @@ impl AgentEngine {
         let mut cost = 0.0;
         let mut denials = Vec::new();
         let mut mended = false;
+        // Whether the server takes tools. Many free models do not.
+        let mut native_tools = true;
         for _ in 0..max_turns {
             shrink(&mut messages, self.context_tokens * CHARS_PER_TOKEN);
             let sent: usize = messages.iter().map(|m| m.to_string().len()).sum();
-            let answer = ask_model(&setup, &messages, &definitions, &events, &stop).await;
-            let turn = match answer {
-                Ok(turn) => turn,
-                Err(done) => return Ok(with_costs(*done, total, cost, denials)),
+            let turn = loop {
+                let offered: &[Value] = if native_tools { &definitions } else { &[] };
+                match ask_model(&setup, &messages, offered, &events, &stop).await {
+                    Ok(turn) => break turn,
+                    // The server would not take tools: ask again without them and
+                    // let the model call a tool in words, which is read the same way.
+                    Err(WireError::Status {
+                        code: 400 | 404 | 422,
+                        ref body,
+                        ..
+                    }) if native_tools && !definitions.is_empty() && tools_refused(body) => {
+                        native_tools = false;
+                        call_in_words(&mut messages);
+                    }
+                    Err(error) => {
+                        let done = report(&setup, &events, error);
+                        return Ok(with_costs(done, total, cost, denials));
+                    }
+                }
             };
             let usage = turn.usage.unwrap_or(Usage {
                 prompt: (sent / CHARS_PER_TOKEN) as u64,
@@ -286,11 +310,38 @@ impl AgentEngine {
                     name: call.name.clone(),
                     input: input.clone(),
                 });
-                let result = self
-                    .use_tool(&rules, &pool, call, &input, &events, &mut denials)
-                    .await;
+                let result = match mend(&schemas, &call.name, input) {
+                    Err(refusal) => refusal,
+                    Ok((input, found)) => {
+                        let answer = if call.name == "Task" && talk.is_some() {
+                            let (report, used, price) = self.delegate(&req, &input, cost).await;
+                            total.prompt += used.prompt;
+                            total.completion += used.completion;
+                            cost += price;
+                            report
+                        } else {
+                            self.use_tool(&rules, &pool, call, &input, &events, &mut denials, talk)
+                                .await
+                        };
+                        args::note_unknown(answer, &call.name, &found.unknown, &found.valid)
+                    }
+                };
                 messages
                     .push(json!({ "role": "tool", "tool_call_id": call.id, "content": result }));
+                // A plan the person approved gives the model its tools, for the rest of
+                // this turn: it was only looking until now.
+                if talk.is_some_and(Talk::take_unlocked) {
+                    rules = Rules::new(
+                        &rights(ChatMode::Auto).0,
+                        StepMode::Safe,
+                        req.restricted,
+                        &req.cwd,
+                        &allowed,
+                    );
+                    definitions = tools_offered(&rules, &pool, &req, talk);
+                    schemas = schemas_of(&definitions);
+                    known = names_of(&definitions);
+                }
             }
             if let Some(id) = &session {
                 if let Some(memory) = &self.memory {
@@ -315,6 +366,7 @@ impl AgentEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn use_tool(
         &self,
         rules: &Rules,
@@ -323,12 +375,26 @@ impl AgentEngine {
         input: &Value,
         events: &UnboundedSender<ClaudeEvent>,
         denials: &mut Vec<String>,
+        talk: Option<&Talk>,
     ) -> String {
         if input.is_null() {
             return format!(
                 "Error: the arguments of {} were not valid JSON. Call it again with a JSON object.",
                 call.name
             );
+        }
+        // The tools only a conversation has. None changes anything by itself.
+        if let Some(talk) = talk {
+            if call.name == "ExitPlanMode" && talk.planning() {
+                return self.plan_for_approval(talk, input, events).await;
+            }
+            match call.name.as_str() {
+                "TodoWrite" => return tools::todo_write(input),
+                "Skill" => {
+                    return skills::load(&talk.skills, input["name"].as_str().unwrap_or_default())
+                }
+                _ => {}
+            }
         }
         if let Some((server, tool)) = pool.find(&call.name) {
             if !rules.mcp_allowed(server, tool) {
@@ -345,9 +411,106 @@ impl AgentEngine {
             return format!("Error: there is no tool called {}.", call.name);
         }
         match rules.check(&call.name, input) {
-            Verdict::Allow => tools::run(rules, &call.name, input).await,
+            Verdict::Allow => {
+                // In a chat, what is not free is the person's to allow.
+                if let Some(talk) = talk.filter(|t| !t.is_free(&call.name, input)) {
+                    if let Reply::Deny(why) = talk.ask(&call.name, input, events).await {
+                        let why = why.trim().trim_end_matches('.').to_string();
+                        return self.denied(&call.name, why, events, denials);
+                    }
+                }
+                tools::run(rules, &call.name, input).await
+            }
             Verdict::Deny(why) => self.denied(&call.name, why, events, denials),
         }
+    }
+
+    /// Puts the plan to the person. If they approve it, the model may act.
+    async fn plan_for_approval(
+        &self,
+        talk: &Talk,
+        input: &Value,
+        events: &UnboundedSender<ClaudeEvent>,
+    ) -> String {
+        if input["plan"]
+            .as_str()
+            .is_none_or(|plan| plan.trim().is_empty())
+        {
+            return "Error: `plan` is needed: write the whole plan.".into();
+        }
+        match talk.ask("ExitPlanMode", input, events).await {
+            Reply::Allow => {
+                talk.approve();
+                "The person approved the plan. You can now change files and run commands: Write, Edit and Bash are available. Edits in the folder and commands that only look or check go ahead without asking; anything that installs, deletes or leaves the folder is asked about first. Do the plan now.".into()
+            }
+            Reply::Deny(why) => {
+                let why = why.trim().trim_end_matches('.');
+                let why = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {why}")
+                };
+                format!("The person did not approve the plan{why}. You can still only look. Change the plan as they ask, and call ExitPlanMode again when it is ready.")
+            }
+        }
+    }
+
+    /// Hands a job to a helper: the same model, in a fresh conversation that can only
+    /// look through the folder. Only its report comes back, so a wide search does not
+    /// fill the conversation. What it costs is the conversation's too.
+    fn delegate<'a>(
+        &'a self,
+        req: &'a ClaudeRequest,
+        input: &'a Value,
+        spent: f64,
+    ) -> Pin<Box<dyn Future<Output = (String, Usage, f64)> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(job) = input["prompt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|job| !job.is_empty())
+            else {
+                let text = "Error: `prompt` is needed: say what the helper should find out.";
+                return (text.into(), Usage::default(), 0.0);
+            };
+            let helper = ClaudeRequest {
+                prompt: job.to_string(),
+                model: req.model.clone(),
+                effort: req.effort.clone(),
+                cwd: req.cwd.clone(),
+                permissions: ["Read", "Glob", "Grep"].map(String::from).to_vec(),
+                mode: StepMode::Safe,
+                restricted: true,
+                max_turns: Some(HELPER_TURNS),
+                max_budget_usd: req.max_budget_usd.map(|cap| (cap - spent).max(0.0)),
+                ..Default::default()
+            };
+            // What the helper does is not shown. Its report is the answer.
+            let (told, _unheard) = unbounded_channel();
+            match self.work(helper, told, None).await {
+                Ok(done) if done.is_error => (
+                    format!("The helper could not finish: {}", done.text),
+                    Usage {
+                        prompt: done.input_tokens,
+                        completion: done.output_tokens,
+                    },
+                    done.cost_usd,
+                ),
+                Ok(done) => (
+                    tools::clip(&done.text, HELPER_REPORT),
+                    Usage {
+                        prompt: done.input_tokens,
+                        completion: done.output_tokens,
+                    },
+                    done.cost_usd,
+                ),
+                Err(error) => (
+                    format!("The helper stopped: {error}"),
+                    Usage::default(),
+                    0.0,
+                ),
+            }
+        })
     }
 
     fn denied(
@@ -368,8 +531,9 @@ impl AgentEngine {
         setup: &Setup,
         known: &[String],
         problems: &[String],
+        talk: Option<&Talk>,
     ) -> String {
-        let mut text = String::from(NODE_ROLE);
+        let mut text = String::from(if talk.is_some() { CHAT_ROLE } else { NODE_ROLE });
         text.push_str(&format!(
             "\n\nThe working folder is {}. The operating system is {}. Commands run in {}.",
             req.cwd.display(),
@@ -377,7 +541,10 @@ impl AgentEngine {
             tools::shell_name()
         ));
         if req.mode == StepMode::Plan {
-            text.push_str("\nYou are only planning: look at what you need, change nothing, and answer with the plan.");
+            text.push_str(match talk {
+                Some(_) => "\nYou are only planning: look at what you need and change nothing. When the plan is ready, call ExitPlanMode with the whole plan, and wait: the person approves it or asks for a change. Do not write the plan as a message instead.",
+                None => "\nYou are only planning: look at what you need, change nothing, and answer with the plan.",
+            });
         }
         if !known.is_empty() && setup.provider.is_local() {
             // Small models need telling how to call a tool when the server cannot.
@@ -392,7 +559,71 @@ impl AgentEngine {
             text.push_str(&format!("\n{problem} Its tools are not available."));
         }
         text.push_str(&skills_text(req));
+        if let Some(talk) = talk {
+            text.push_str(&skills::describe(&talk.skills));
+        }
         text
+    }
+}
+
+/// The tools offered now: the built-in ones the rules allow, what only a conversation
+/// has, and the connectors'.
+fn tools_offered(
+    rules: &Rules,
+    pool: &Pool,
+    req: &ClaudeRequest,
+    talk: Option<&Talk>,
+) -> Vec<Value> {
+    let mut definitions = if req.json_schema.is_some() {
+        Vec::new()
+    } else {
+        tools::definitions(rules)
+    };
+    // A conversation also has a list to keep, a helper, the person's skills, and in
+    // Plan mode the plan to put to the person.
+    if let (Some(talk), None) = (talk, &req.json_schema) {
+        definitions.extend(tools::chat_definitions(
+            !skills::list(&talk.skills).is_empty(),
+            talk.planning(),
+        ));
+    }
+    definitions.extend(pool.definitions(rules));
+    definitions
+}
+
+fn schemas_of(definitions: &[Value]) -> HashMap<String, Value> {
+    definitions
+        .iter()
+        .filter_map(|tool| {
+            Some((
+                tool["function"]["name"].as_str()?.to_string(),
+                tool["function"]["parameters"].clone(),
+            ))
+        })
+        .collect()
+}
+
+fn names_of(definitions: &[Value]) -> Vec<String> {
+    definitions
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Puts a call right by what its tool takes, or says why it cannot be run.
+fn mend(
+    schemas: &HashMap<String, Value>,
+    name: &str,
+    mut input: Value,
+) -> Result<(Value, args::Finding), String> {
+    let Some(schema) = schemas.get(name) else {
+        return Ok((input, args::Finding::default()));
+    };
+    args::coerce(&mut input, schema);
+    let found = args::check(name, &input, schema);
+    match found.refusal {
+        Some(text) => Err(text),
+        None => Ok((input, found)),
     }
 }
 
@@ -492,22 +723,22 @@ fn with_costs(mut result: NodeResult, usage: Usage, cost: f64, denials: Vec<Stri
 }
 
 /// One question to the model, on a thread of its own so that waiting for words
-/// holds nothing up. An `Err` is a finished step: the server could not be used.
+/// holds nothing up.
 async fn ask_model(
     setup: &Setup,
     messages: &[Value],
     tools: &[Value],
     events: &UnboundedSender<ClaudeEvent>,
     stop: &Arc<AtomicBool>,
-) -> Result<Turn, Box<NodeResult>> {
+) -> Result<Turn, WireError> {
     let (address, key, model) = (
         setup.address.clone(),
         setup.key.clone(),
         setup.model.clone(),
     );
     let (messages, tools) = (messages.to_vec(), tools.to_vec());
-    let (blocking_events, stop) = (events.clone(), stop.clone());
-    let answer = tokio::task::spawn_blocking(move || {
+    let (events, stop) = (events.clone(), stop.clone());
+    tokio::task::spawn_blocking(move || {
         wire::chat(
             &Ask {
                 address: &address,
@@ -517,60 +748,47 @@ async fn ask_model(
                 tools: &tools,
             },
             |piece| {
-                let _ = blocking_events.send(ClaudeEvent::TextDelta(piece.into()));
+                let _ = events.send(ClaudeEvent::TextDelta(piece.into()));
                 !stop.load(Ordering::Relaxed)
             },
         )
     })
     .await
-    .map_err(|e| Box::new(failed("error_during_execution", e.to_string())))?;
-    answer.map_err(|error| {
-        // A limit is told to the run as one, with when it lifts if the server said.
-        if let WireError::Status {
-            code: 429 | 503 | 529,
-            retry_after,
-            ..
-        } = &error
-        {
-            let _ = events.send(ClaudeEvent::RateLimit(RateLimit {
-                rejected: true,
-                resets_at: retry_after.map(|seconds| now() + seconds),
-            }));
-        }
-        Box::new(explain(setup, error))
-    })
+    .map_err(|e| WireError::Read(e.to_string()))?
 }
 
-fn explain(setup: &Setup, error: WireError) -> NodeResult {
-    let name = setup.provider.id();
-    let said = |text: String| failed("error_during_execution", text);
-    match error {
-        WireError::Reach(why) if setup.provider.is_local() => said(format!(
-            "Could not reach {name} at {}. Is it running? ({why})",
-            setup.address
-        )),
-        WireError::Reach(why) => said(format!("Could not reach {name}: {why}")),
-        WireError::Status {
-            code: 401 | 403, ..
-        } => said(format!(
-            "{name} refused the key. Check it in Settings, under Other models."
-        )),
-        WireError::Status {
-            code: 404, body, ..
-        } => said(format!(
-            "{name} has no model called {}. ({body})",
-            setup.model
-        )),
-        WireError::Status {
-            code: 429, body, ..
-        } => said(format!("{name} rate limit reached (429): {body}")),
-        WireError::Status {
-            code: 503 | 529,
-            body,
-            ..
-        } => said(format!("{name} is overloaded: {body}")),
-        WireError::Status { code, body, .. } => said(format!("{name} answered {code}: {body}")),
-        other => said(other.to_string()),
+/// A step that could not be answered, in words for the person. A limit is told
+/// to the run as one, with when it lifts if the server said.
+fn report(setup: &Setup, events: &UnboundedSender<ClaudeEvent>, error: WireError) -> NodeResult {
+    if let WireError::Status {
+        code: 429 | 503 | 529,
+        retry_after,
+        ..
+    } = &error
+    {
+        let _ = events.send(ClaudeEvent::RateLimit(RateLimit {
+            rejected: true,
+            resets_at: retry_after.map(|seconds| now() + seconds),
+        }));
+    }
+    failed(
+        "error_during_execution",
+        explain_model(setup.provider, &setup.address, Some(&setup.model), &error),
+    )
+}
+
+/// Tells the model that it has no tool interface, once, in its first message.
+fn call_in_words(messages: &mut [Value]) {
+    let Some(first) = messages.first_mut() else {
+        return;
+    };
+    if first["role"] != "system" {
+        return;
+    }
+    if let Some(text) = first["content"].as_str() {
+        if !text.contains("<tool_call>") {
+            first["content"] = Value::String(format!("{text}{CALL_IN_WORDS}"));
+        }
     }
 }
 

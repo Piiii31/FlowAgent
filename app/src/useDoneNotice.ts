@@ -14,7 +14,7 @@ export async function notifyTheSystem(body: string) {
   // Someone looking at the window can see that it ended, and has the notice there.
   if (await getCurrentWindow().isFocused()) return;
   if (!(await isPermissionGranted()) && (await requestPermission()) !== "granted") return;
-  sendNotification({ title: "FlowAgent", body });
+  sendNotification({ title: "Noon", body });
 }
 
 /**

@@ -9,6 +9,10 @@ const ID = /^[A-Za-z0-9_-]+$/;
 /** A box and the gap after it, which has room for the buttons on a line. */
 export const COLUMN = 288;
 export const ROW = 190;
+/** How many columns a row holds before the flow goes on in the next one. */
+export const PER_ROW = 5;
+/** The room between one row of the flow and the next. */
+const BAND_GAP = 70;
 /** What the cards of a step's helpers take up under it. */
 const HELPER_ROOM = 130;
 /** One card of a connector or model under a step, with the gap after it. */
@@ -306,7 +310,11 @@ export function updateNode(
   }));
 }
 
-/** Steps left to right: a node sits one column after the furthest node feeding it. */
+/**
+ * Steps left to right: a node sits one column after the furthest node feeding it. A flow
+ * that is longer than a row holds goes on in the next row, as a line of text does, so
+ * that a long chain can be read and does not have to be scrolled along.
+ */
 export function layout(graph: Graph): Record<string, { x: number; y: number }> {
   const ids = graph.nodes.map((n) => n.id);
   const column = new Map(ids.map((id) => [id, 0]));
@@ -320,14 +328,31 @@ export function layout(graph: Graph): Record<string, { x: number; y: number }> {
   const rows = new Map(
     graph.nodes.map((node) => [node.id, ROW + cardRoom(node) + (mayHaveHelpers(node) ? HELPER_ROOM : 0)]),
   );
+  const sum = (heights: number[]) => heights.reduce((total, height) => total + height, 0);
+  const last = Math.max(0, ...column.values());
+  // How tall each column is, and so how tall a row of columns is.
+  const columnHeight = Array.from({ length: last + 1 }, (_, at) =>
+    sum(ids.filter((id) => column.get(id) === at).map((id) => rows.get(id)!)),
+  );
+  const bands = Math.floor(last / PER_ROW) + 1;
+  const bandHeight = Array.from({ length: bands }, (_, band) =>
+    Math.max(ROW, ...columnHeight.slice(band * PER_ROW, (band + 1) * PER_ROW)),
+  );
+  // The first row is centred on zero, as a flow in one row always was; each next row below.
+  const bandCentre: number[] = [];
+  bandHeight.forEach((height, band) => {
+    bandCentre.push(band === 0 ? 0 : bandCentre[band - 1] + bandHeight[band - 1] / 2 + BAND_GAP + height / 2);
+  });
   const places: Record<string, { x: number; y: number }> = {};
   for (const id of ids) {
     const at = column.get(id)!;
     const peers = ids.filter((other) => column.get(other) === at);
     const tall = peers.map((other) => rows.get(other)!);
-    const sum = (heights: number[]) => heights.reduce((total, height) => total + height, 0);
-    // The column is centred, each step a row below the room the ones above it need.
-    places[id] = { x: at * COLUMN, y: sum(tall.slice(0, peers.indexOf(id))) - sum(tall) / 2 + ROW / 2 };
+    // The column is centred in its row, each step a row below the room the ones above it need.
+    places[id] = {
+      x: (at % PER_ROW) * COLUMN,
+      y: bandCentre[Math.floor(at / PER_ROW)] + sum(tall.slice(0, peers.indexOf(id))) - sum(tall) / 2 + ROW / 2,
+    };
   }
   return places;
 }

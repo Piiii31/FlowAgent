@@ -1,4 +1,4 @@
-//! FlowAgent's own instructions, written as skills. The Agent panel loads them
+//! Noon's own instructions, written as skills. The Agent panel loads them
 //! as a plugin of their own, so Claude reads one only when it needs it. They are
 //! kept nowhere the person's skills are, so no list shows them and no step is
 //! offered them.
@@ -8,7 +8,11 @@ use std::io;
 
 const PLUGIN: &str = "flowagent";
 
-const BUILTIN: [(&str, &str); 4] = [
+const BUILTIN: [(&str, &str); 8] = [
+    ("connect", include_str!("../builtin/connect/SKILL.md")),
+    ("handbook", include_str!("../builtin/handbook/SKILL.md")),
+    ("keys", include_str!("../builtin/keys/SKILL.md")),
+    ("outputs", include_str!("../builtin/outputs/SKILL.md")),
     (
         "find-skills",
         include_str!("../builtin/find-skills/SKILL.md"),
@@ -38,7 +42,7 @@ pub fn builtin_plugin() -> io::Result<tempfile::TempDir> {
     fs::create_dir_all(&manifest)?;
     fs::write(
         manifest.join("plugin.json"),
-        format!(r#"{{"name":"{PLUGIN}","version":"0.0.1","description":"How FlowAgent works"}}"#),
+        format!(r#"{{"name":"{PLUGIN}","version":"0.0.1","description":"How Noon works"}}"#),
     )?;
     for (name, text) in BUILTIN {
         let dir = plugin.path().join("skills").join(name);
@@ -56,6 +60,11 @@ pub(crate) fn guidance(name: &str) -> &'static str {
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"));
     body.map_or(text, |(_, body)| body).trim()
+}
+
+/// What every model is told about Noon at the start of a conversation.
+pub fn handbook() -> &'static str {
+    guidance("handbook")
 }
 
 /// Whether the name, as Claude calls it, is one of these.

@@ -31,8 +31,37 @@ describe("the list of accounts", () => {
     expect(html).not.toContain("Remove Your Claude Code");
   });
 
-  test("lets another be added by name", () => {
-    expect(shown(rows)).toContain("Add account");
+  test("lets another be added by name, and signed in to in the same press", () => {
+    const html = shown(rows);
+    expect(html).toContain("Add and sign in");
+    expect(html).not.toContain("Add account");
+  });
+
+  test("says what to do next for an account that is not signed in", () => {
+    expect(shown(rows)).toContain("Not signed in yet");
+  });
+
+  test("says it is waiting while the person signs in in the browser, and offers to check at once", () => {
+    const html = shown([{ id: "work", name: "Work", own: false, state: "waiting" }]);
+    expect(html).toContain("Waiting for you to finish in your browser");
+    expect(html).toContain("I have finished signing in to Work");
+    // It is not asked to sign in a second time while it waits.
+    expect(html).not.toContain("Sign in to Work");
+  });
+
+  test("offers names to add in one press, except the ones already used", () => {
+    const html = shown([{ id: "own", name: "Your Claude Code", own: true, state: "ready" }]);
+    for (const name of ["Work", "Personal", "Team"]) expect(html).toContain(`Add ${name}`);
+    const used = shown([
+      { id: "own", name: "Your Claude Code", own: true, state: "ready" },
+      { id: "w", name: "work", own: false, state: "ready" },
+    ]);
+    expect(used).not.toContain("Add Work");
+    expect(used).toContain("Add Personal");
+  });
+
+  test("explains why another account is worth having, in a line", () => {
+    expect(shown(rows)).toMatch(/limit/i);
   });
 
   test("reminds that each account is bound by its provider's own terms", () => {

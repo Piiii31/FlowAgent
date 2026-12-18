@@ -9,6 +9,8 @@ import {
   insertMention,
   nextMode,
   splitProposal,
+  splitConnectors,
+  splitKeys,
   splitSkills,
   skillRequest,
   tokens,
@@ -260,6 +262,58 @@ describe("a request for skills inside an answer", () => {
 
   it("is what the button on a step asks for", () => {
     expect(skillRequest("write")).toBe('Find a skill for the step "write".');
+  });
+});
+
+describe("a request for a connector or a key inside an answer", () => {
+  const list = JSON.stringify([{ step: "send", service: "Gmail", for: "send the report" }]);
+
+  it("takes the connectors asked for out of what is shown", () => {
+    const text = `I need a way into Gmail.\n\n<connectors-needed>\n${list}\n</connectors-needed>\n\nThen it can send.`;
+
+    expect(splitConnectors(text)).toEqual({
+      text: "I need a way into Gmail.\n\n\nThen it can send.",
+      needs: [{ step: "send", service: "Gmail", for: "send the report" }],
+      writing: false,
+    });
+  });
+
+  it("hides a connector request while it is still being written", () => {
+    expect(splitConnectors('One moment.\n<connectors-needed>\n[{"step": "se')).toEqual({
+      text: "One moment.",
+      needs: [],
+      writing: true,
+    });
+  });
+
+  it("keeps only a step and a service, and a few of them", () => {
+    const many = ["a", "b", "c", "d", "e", "f", "g"].map((step) => ({ step, service: "Slack" }));
+    const bad = [{ step: "", service: "x" }, { step: "y" }, "z"];
+    const text = `<connectors-needed>\n${JSON.stringify([...bad, ...many])}\n</connectors-needed>`;
+
+    const { needs } = splitConnectors(text);
+
+    expect(needs.map((need) => need.step)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(needs[0].for).toBe("");
+  });
+
+  it("leaves a sentence that only names the tag as it was", () => {
+    const text = "Write <connectors-needed> to ask.";
+
+    expect(splitConnectors(text)).toEqual({ text, needs: [], writing: false });
+  });
+
+  it("takes the provider asked for a key out of what is shown", () => {
+    const text = 'You need a key first.\n\n<key-needed>\n{"provider": "openrouter"}\n</key-needed>';
+
+    expect(splitKeys(text)).toEqual({ text: "You need a key first.", providers: ["openrouter"], writing: false });
+  });
+
+  it("reads a list of providers, and never anything that is not a provider name", () => {
+    const list = [{ provider: "OpenRouter" }, { provider: "https://evil.example" }, { provider: "a b" }, { provider: "" }];
+    const text = `<key-needed>\n${JSON.stringify([...list, { provider: "openrouter" }])}\n</key-needed>`;
+
+    expect(splitKeys(text).providers).toEqual(["openrouter"]);
   });
 });
 

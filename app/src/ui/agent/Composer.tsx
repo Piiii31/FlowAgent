@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { api, type Entry } from "../../api";
 import {
   commandsMatching,
@@ -14,12 +14,14 @@ import {
   type Command,
 } from "../../flow/agent";
 import type { ChatMode } from "../../flow/chat";
-import { EFFORT_NAMES, effortsFor, modelName, MODELS, supportsAuto, validEffort } from "../../flow/models";
+import { autoHint, chatAuto, chatModel, chatModelGroups } from "../../flow/chatModel";
+import { EFFORT_NAMES, effortsFor, modelName, validEffort } from "../../flow/models";
 import type { Talk } from "../../useChat";
 import {
   ArrowUp,
   AtSign,
   Check,
+  Cpu,
   FilePen,
   Folder,
   Globe,
@@ -28,14 +30,19 @@ import {
   Mic,
   Paperclip,
   Plus,
+  Search,
   Square,
   SquareSlash,
   Workflow,
   X,
   Zap,
 } from "../icons";
-import { Menu } from "../kit/Menu";
+import { ModelMark } from "../art";
+import { ProviderArt } from "../brand";
+import { Menu, type MenuEntry } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
+import { ModelFinder } from "../ModelFinder";
+import { ModelCatalog, ProviderModels } from "../providerModels";
 import type { SkillChoice } from "../Extras";
 import type { CanvasHand } from "./AgentPanel";
 
@@ -58,7 +65,7 @@ export const MODES: { id: ChatMode; name: string; hint: string; icon: typeof Han
     hint: "Looks around and proposes a plan. Changes nothing until you approve it.",
     icon: ListTodo,
   },
-  { id: "auto", name: "Auto", hint: "Claude decides what is safe to run, without asking you.", icon: Zap },
+  { id: "auto", name: "Auto", hint: "", icon: Zap },
 ];
 
 /** A line of the "/" or "@" list. */
@@ -118,12 +125,19 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const [at, setAt] = useState(0);
   const [withFlow, setWithFlow] = useState(true);
   const [files, setFiles] = useState<{ dir: string; entries: Entry[] } | null>(null);
+  const found = useContext(ProviderModels);
+  const catalogs = useContext(ModelCatalog);
+  /** The search of every model is open. */
+  const [searching, setSearching] = useState(false);
 
   const model = options.model || defaultModel;
-  const auto = supportsAuto(model);
+  const who = chatModel(model);
+  const auto = chatAuto(model);
   const mode = options.mode === "auto" && !auto ? "ask" : options.mode;
   const current = MODES.find((each) => each.id === mode)!;
   const ModeIcon = current.icon;
+  /** What a mode means for this model: Auto is Claude Code's check or Noon's own. */
+  const hintOf = (each: (typeof MODES)[number]) => (each.id === "auto" ? autoHint(model) : each.hint);
 
   const trigger = dismissed === draft ? null : triggerAt(draft, caret);
   const kind = opened ? "command" : trigger?.kind;
@@ -162,19 +176,34 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const commands: Choice[] = [
     { id: "mention", section: "Context", label: "Mention a file", words: "@", run: (rest) => write(appended(rest, "@")) },
     { id: "attach", section: "Context", label: "Attach a file…", run: attach },
-    ...["", ...MODELS.filter((each) => each.group === "newest" || each.id === options.model).map((each) => each.id)].map(
-      (id): Choice => ({
-        id: `model:${id}`,
-        section: "Model",
-        label: id ? modelName(id) : `As in Settings (${modelName(defaultModel)})`,
-        words: "switch model",
-        checked: options.model === id,
-        run: (rest) => {
-          talk.change({ model: id });
-          write(rest);
-        },
-      }),
+    // Other providers' models are found by typing a few letters of one; the one chosen is always shown.
+    ...chatModelGroups(options.model, defaultModel, found, undefined, catalogs).flatMap((group, at) =>
+      group.models
+        .filter((each) => at === 0 || query.trim() !== "" || each.checked)
+        .map(
+          (each): Choice => ({
+            id: `model:${each.id}`,
+            section: at === 0 ? "Model" : `Model · ${group.name}`,
+            label: each.label,
+            words: `switch model ${group.name} ${each.about ?? ""}`,
+            checked: each.checked,
+            run: (rest) => {
+              talk.change({ model: each.id });
+              write(rest);
+            },
+          }),
+        ),
     ),
+    {
+      id: "model:search",
+      section: "Model",
+      label: "Search all models…",
+      words: "switch model find free paid openrouter gemini ollama",
+      run: (rest) => {
+        write(rest);
+        setSearching(true);
+      },
+    },
     ...effortsFor(model).map((effort): Choice => ({
       id: `effort:${effort}`,
       section: "Thinking",
@@ -186,7 +215,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         write(rest);
       },
     })),
-    ...MODES.filter((each) => auto || each.id !== "auto").map((each): Choice => ({
+    // Gemini, Codex and OpenCode only look from here, so there is no mode to choose.
+    ...(who.looksOnly ? [] : MODES.filter((each) => auto || each.id !== "auto")).map((each): Choice => ({
       id: `mode:${each.id}`,
       section: "Mode",
       label: each.name,
@@ -207,39 +237,44 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         write(rest);
       },
     },
-    {
-      id: "remote-control",
-      section: "Conversation",
-      label: "Remote Control",
-      words: "remote-control phone claude.ai",
-      checked: chat.remote.state !== "off",
-      run: (rest) => {
-        write(rest);
-        onRemote();
-      },
-    },
-    {
-      id: "chrome",
-      section: "Setup",
-      label: "Use my Chrome",
-      words: "browser",
-      checked: options.browser,
-      run: (rest) => {
-        talk.change({ browser: !options.browser });
-        write(rest);
-      },
-    },
-    {
-      id: "claude-setup",
-      section: "Setup",
-      label: "Use my Claude Code setup",
-      words: "settings CLAUDE.md skills",
-      checked: options.userSettings,
-      run: (rest) => {
-        talk.change({ userSettings: !options.userSettings });
-        write(rest);
-      },
-    },
+    // What Claude Code brings: no other model has these.
+    ...(who.byClaude
+      ? [
+          {
+            id: "remote-control",
+            section: "Conversation",
+            label: "Remote Control",
+            words: "remote-control phone claude.ai",
+            checked: chat.remote.state !== "off",
+            run: (rest: string) => {
+              write(rest);
+              onRemote();
+            },
+          },
+          {
+            id: "chrome",
+            section: "Setup",
+            label: "Use my Chrome",
+            words: "browser",
+            checked: options.browser,
+            run: (rest: string) => {
+              talk.change({ browser: !options.browser });
+              write(rest);
+            },
+          },
+          {
+            id: "claude-setup",
+            section: "Setup",
+            label: "Use my Claude Code setup",
+            words: "settings CLAUDE.md skills",
+            checked: options.userSettings,
+            run: (rest: string) => {
+              talk.change({ userSettings: !options.userSettings });
+              write(rest);
+            },
+          },
+        ]
+      : []),
     ...skills.map((skill): Choice => ({
       id: `skill:${skill.name}`,
       section: "Skills",
@@ -271,6 +306,25 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
           }))
         : [];
   const chosen = Math.min(at, listed.length - 1);
+
+  /** The models in the footer's list: a few of each provider's, then the way to search them all. */
+  const modelEntries: (MenuEntry | null)[] = [
+    ...chatModelGroups(options.model, defaultModel, found, undefined, catalogs).flatMap((group, index): (MenuEntry | null)[] => [
+      ...(index ? [null] : []),
+      { label: group.name, head: true, icon: <ProviderArt provider={group.provider} />, run: () => {} },
+      ...group.models.map(
+        (each): MenuEntry => ({
+          id: each.id || "settings",
+          label: each.label,
+          hint: each.about,
+          icon: each.checked ? <Check size={16} /> : group.provider === "claude" ? undefined : <ModelMark model={each.id} />,
+          run: () => talk.change({ model: each.id }),
+        }),
+      ),
+    ]),
+    null,
+    { label: "Search all models…", icon: <Search size={16} />, run: () => setSearching(true) },
+  ];
 
   useEffect(() => setAt(0), [kind, query]);
   useEffect(() => {
@@ -392,16 +446,22 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         </ul>
       )}
 
+      {who.note && (
+        <p className="hint agent-note" role="note">
+          {who.note}
+        </p>
+      )}
+
       <div className="agent-box">
         <textarea
           ref={box}
-          aria-label="Message to Claude"
+          aria-label={`Message to ${who.name}`}
           aria-controls={kind ? "agent-choices" : undefined}
           aria-activedescendant={kind && listed.length ? `agent-choice-${chosen}` : undefined}
           placeholder={
             chat.busy
-              ? "Write the next message. It is sent when Claude is done."
-              : "Ask Claude… / for commands, @ for files"
+              ? `Write the next message. It is sent when ${who.name} is done.`
+              : `Ask ${who.name}… / for commands, @ for files`
           }
           rows={2}
           value={draft}
@@ -426,11 +486,15 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
             entries={[
               { label: "Mention a file", icon: <AtSign size={16} />, run: () => write(appended(draft, "@")) },
               { label: "Attach a file…", icon: <Paperclip size={16} />, run: () => attach(draft) },
-              {
-                label: options.browser ? "Stop using my Chrome" : "Use my Chrome",
-                icon: <Globe size={16} />,
-                run: () => talk.change({ browser: !options.browser }),
-              },
+              ...(who.byClaude
+                ? [
+                    {
+                      label: options.browser ? "Stop using my Chrome" : "Use my Chrome",
+                      icon: <Globe size={16} />,
+                      run: () => talk.change({ browser: !options.browser }),
+                    },
+                  ]
+                : []),
             ]}
           />
           <button
@@ -452,7 +516,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
             (withFlow ? (
               <span
                 className="agent-chip"
-                title={`Claude is told about ${canvas.flow.meta.name}${canvas.step ? ` and that ${canvas.step} is chosen` : ""}`}
+                title={`${who.name} is told about ${canvas.flow.meta.name}${canvas.step ? ` and that ${canvas.step} is chosen` : ""}`}
               >
                 <Workflow size={13} aria-hidden="true" />
                 <span>
@@ -469,7 +533,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
               </button>
             ))}
           <span className="grow" />
-          {options.browser && (
+          {who.byClaude && options.browser && (
             <span className="foot-note" title="Claude may use your Chrome. It asks before each thing it does there.">
               <Globe size={14} aria-hidden="true" />
               <span className="sr-only">Claude may use your Chrome</span>
@@ -479,22 +543,38 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
             trigger={
               <button
                 type="button"
-                className="foot-mode"
-                aria-label={`Mode: ${current.name}`}
-                title={`${current.hint} Shift+Tab changes it.`}
+                className="foot-mode foot-model"
+                aria-label={`Model: ${modelName(model)}`}
+                title={`${who.name}: ${modelName(model)}. Switch to another model.`}
               >
-                <ModeIcon size={15} aria-hidden="true" />
-                <span>{current.name}</span>
+                <Cpu size={15} aria-hidden="true" />
+                <span>{modelName(model)}</span>
               </button>
             }
-            entries={MODES.map((each) => ({
-              label: each.name,
-              hint: each.hint,
-              icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
-              disabled: each.id === "auto" && !auto,
-              run: () => talk.change({ mode: each.id }),
-            }))}
+            entries={modelEntries}
           />
+          {!who.looksOnly && (
+            <Menu
+              trigger={
+                <button
+                  type="button"
+                  className="foot-mode"
+                  aria-label={`Mode: ${current.name}`}
+                  title={`${hintOf(current)} Shift+Tab changes it.`}
+                >
+                  <ModeIcon size={15} aria-hidden="true" />
+                  <span>{current.name}</span>
+                </button>
+              }
+              entries={MODES.map((each) => ({
+                label: each.name,
+                hint: hintOf(each),
+                icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
+                disabled: each.id === "auto" && !auto,
+                run: () => talk.change({ mode: each.id }),
+              }))}
+            />
+          )}
           {voiceTypingHere(navigator.userAgent) && (
             <button
               type="button"
@@ -514,8 +594,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
             <button
               type="button"
               className="foot-send"
-              aria-label={chat.busy ? "Send when Claude is done" : "Send"}
-              title={chat.busy ? "Send when Claude is done" : "Send (Enter)"}
+              aria-label={chat.busy ? `Send when ${who.name} is done` : "Send"}
+              title={chat.busy ? `Send when ${who.name} is done` : "Send (Enter)"}
               disabled={!draft.trim() || !folder}
               onClick={send}
             >
@@ -524,6 +604,16 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
           )}
         </div>
       </div>
+      {searching && (
+        <ModelFinder
+          current={model}
+          onClose={() => setSearching(false)}
+          onPick={(next) => {
+            setSearching(false);
+            talk.change({ model: next });
+          }}
+        />
+      )}
     </div>
   );
 }

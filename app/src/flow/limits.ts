@@ -47,10 +47,10 @@ export function inWords(seconds: number): string {
 }
 
 /** `now` is in seconds, like `resetsAt`. */
-export function resetWords(resetsAt: number | null, now: number): string {
-  if (resetsAt === null) return "Claude did not say when it lifts.";
+export function resetWords(resetsAt: number | null, now: number, who = "Claude"): string {
+  if (resetsAt === null) return `${who} did not say when it lifts.`;
   if (resetsAt <= now) return "It should have lifted already.";
-  return `Claude says it lifts in ${inWords(resetsAt - now)}.`;
+  return `${who} says it lifts in ${inWords(resetsAt - now)}.`;
 }
 
 export function waitingWords(until: number, now: number): string {

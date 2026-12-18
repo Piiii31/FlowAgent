@@ -3,6 +3,8 @@ import { bodyOf } from "./graph";
 
 import type { PlanView } from "../api";
 import { EFFORT_NAMES, modelName, type Effort } from "./models";
+import { risks } from "./risks";
+import { defaultToolTicks } from "./tools";
 import type { FlowNode, Graph, NodeType, StepMode } from "./types";
 
 export interface PlanStep {
@@ -90,3 +92,17 @@ export const ticked = (view: PlanView, ticks: ReadonlySet<string>) =>
 
 export const riskyTicked = (view: PlanView, ticks: ReadonlySet<string>) =>
   ticked(view, ticks).some((pick) => isRisky(view, pick.id));
+
+/**
+ * Why a plan has to be read before it is built, in a few words, or `null` when nothing in
+ * it asks for a yes. "Build it now" goes ahead only on `null`: a problem, Auto mode, the
+ * person's browser, a skill that runs commands or a program with an unusual setup line is
+ * theirs to decide, so the plan stops on screen instead.
+ */
+export function needsReading(view: PlanView): string | null {
+  if (view.problems.length > 0) return "The plan lists problems to read.";
+  if (risks(view.description).length > 0) return "It uses Auto mode or your browser.";
+  if (defaultTicks(view).size < view.picks.length) return "A skill that runs commands was found, and the choice is yours.";
+  if (defaultToolTicks(view).size < view.tools.length) return "A program with an unusual setup line was found, and the choice is yours.";
+  return null;
+}

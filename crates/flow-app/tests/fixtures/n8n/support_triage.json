@@ -1,0 +1,19 @@
+{
+  "name": "Support triage",
+  "nodes": [
+    {"id": "a", "name": "New ticket", "type": "n8n-nodes-base.webhook", "typeVersion": 2, "position": [0, 0],
+     "parameters": {"httpMethod": "POST", "path": "ticket"}},
+    {"id": "b", "name": "Is urgent?", "type": "n8n-nodes-base.if", "typeVersion": 2, "position": [220, 0],
+     "parameters": {"conditions": {"conditions": [{"leftValue": "={{ $json.body.priority }}", "rightValue": "high", "operator": {"type": "string", "operation": "equals"}}]}}},
+    {"id": "c", "name": "Post to Slack", "type": "n8n-nodes-base.slack", "typeVersion": 2.2, "position": [440, -80],
+     "parameters": {"resource": "message", "operation": "post", "channel": "#support", "text": "=Urgent: {{ $json.body.title }}"},
+     "credentials": {"slackApi": {"id": "5", "name": "Team Slack"}}},
+    {"id": "d", "name": "Log in sheet", "type": "n8n-nodes-base.googleSheets", "typeVersion": 4.5, "position": [440, 80],
+     "parameters": {"operation": "append", "documentId": "sheet-id", "sheetName": "Tickets"},
+     "credentials": {"googleSheetsOAuth2Api": {"id": "6", "name": "Sheets"}}}
+  ],
+  "connections": {
+    "New ticket": {"main": [[{"node": "Is urgent?", "type": "main", "index": 0}]]},
+    "Is urgent?": {"main": [[{"node": "Post to Slack", "type": "main", "index": 0}], [{"node": "Log in sheet", "type": "main", "index": 0}]]}
+  }
+}

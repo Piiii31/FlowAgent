@@ -4,6 +4,8 @@
 
 use keyring::{Entry, Error};
 
+/// The name the keychain entry was saved under, from before the app was called Noon.
+/// Changing it would lose every saved token.
 const SERVICE: &str = "FlowAgent";
 const ACCOUNT: &str = "github-token";
 

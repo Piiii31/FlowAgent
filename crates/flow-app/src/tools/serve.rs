@@ -1,4 +1,4 @@
-//! A tool as a connector for the steps of a flow. FlowAgent answers over the
+//! A tool as a connector for the steps of a flow. Noon answers over the
 //! pipes of the program Claude Code starts. A step can read the tool's README
 //! and start the tool with a list of arguments, and nothing else: it never
 //! gets a shell, and the tool never leaves its own folder.

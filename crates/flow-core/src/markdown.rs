@@ -17,7 +17,7 @@ pub enum ParseError {
         section: &'static str,
         message: String,
     },
-    #[error("flow format version {0} is not supported by this FlowAgent (it reads version 1)")]
+    #[error("flow format version {0} is not supported by this Noon (it reads version 1)")]
     UnsupportedVersion(u32),
     #[error("{0}")]
     BadEdge(String),

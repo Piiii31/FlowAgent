@@ -11,7 +11,7 @@ budget_usd: 1.00
 One model proposes, another challenges, and a cheap judge stops the talk as soon
 as they agree.
 
-Without FlowAgent, you can paste this into Claude Code: "Answer my question,
+Without Noon, you can paste this into Claude Code: "Answer my question,
 then argue against your own answer, then give your final view."
 
 ```flow

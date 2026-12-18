@@ -16,13 +16,13 @@ A writer with the `internal-comms` skill drafts the update. You read it and chan
 what you like. A second, cheaper step then makes it shorter.
 
 The skill is pinned to one commit, so you get the version this flow was written
-with. FlowAgent shows what is in it before installing:
+with. Noon shows what is in it before installing:
 
 ```
 flowagent skills install --flow weekly-update.md
 ```
 
-Without FlowAgent, you can paste this into Claude Code with the `internal-comms`
+Without Noon, you can paste this into Claude Code with the `internal-comms`
 skill installed: "Write my team's weekly update from these notes, then cut it to
 the points a busy reader needs."
 

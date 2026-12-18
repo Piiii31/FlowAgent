@@ -69,6 +69,16 @@ impl Converse for Fake {
         events: UnboundedSender<ChatEvent>,
     ) -> Result<NodeResult, EngineError> {
         self.requests.lock().unwrap().push(req.clone());
+        // What comes before the person's own words (the app's notes) is not what it answers to.
+        let req = ChatRequest {
+            message: req
+                .message
+                .rsplit("\n\n---\n\n")
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            ..req
+        };
         if let Some(plugin) = &req.plugin_dir {
             let found = std::fs::read_dir(plugin.join("skills")).unwrap();
             let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
@@ -94,6 +104,12 @@ impl Converse for Fake {
                     json!({ "file_path": req.cwd.join(what), "content": "x" }),
                 ),
                 "guide" => ("Skill", json!({ "skill": what })),
+                // The skill and helper of a model Noon runs itself.
+                "load" => ("Skill", json!({ "name": what })),
+                "task" => (
+                    "Task",
+                    json!({ "description": what, "prompt": "a long job that is not a summary" }),
+                ),
                 _ => ("PowerShell", json!({ "command": what })),
             };
             let _ = events.send(ChatEvent::Tool {
@@ -314,6 +330,28 @@ async fn a_question_reaches_the_person_and_their_answer_reaches_claude() {
         [Reply::Deny("The person said no.".into()), Reply::Allow]
     );
     assert!(!chat.answer("cargo test", true, false), "already answered");
+}
+
+#[tokio::test]
+async fn a_skill_or_a_helper_is_named_by_what_it_is_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let skill = turn(&chat, &claude, message(dir.path(), "load:pdf"), NO).await;
+    let helper = turn(
+        &chat,
+        &claude,
+        message(dir.path(), "task:find the fruit"),
+        NO,
+    )
+    .await;
+    let summary = |updates: &[ChatUpdate], tool: &str| {
+        updates.iter().find_map(|u| match u {
+            ChatUpdate::Tool { name, summary, .. } if name == tool => Some(summary.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(summary(&skill, "Skill").as_deref(), Some("pdf"));
+    assert_eq!(summary(&helper, "Task").as_deref(), Some("find the fruit"));
 }
 
 #[tokio::test]
@@ -546,6 +584,125 @@ async fn the_flow_is_told_without_what_only_the_person_decides() {
     assert!(!said.contains("budget_usd: 7.5"), "{said}");
 }
 
+#[tokio::test]
+async fn a_model_with_no_skill_tool_gets_the_guide_in_the_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let about = |text: &str| ChatMessage {
+        model: Some("ollama:llama3.1".into()),
+        ..about_flow(dir.path(), text, OPEN)
+    };
+
+    turn(&chat, &claude, about("what is this?"), NO).await;
+    turn(&chat, &claude, about("and?"), NO).await;
+
+    let requests = claude.requests.lock().unwrap();
+    let said = |at: usize| requests[at].message.as_str();
+    // It has no tool to load a skill with, so the guide comes with the message.
+    assert!(said(0).contains("Step types:"), "{}", said(0));
+    assert!(!said(0).contains("load the skill"), "{}", said(0));
+    assert!(said(0).contains("name: Morning news"));
+    assert!(said(0).ends_with("what is this?"));
+    assert_eq!(said(1), "and?");
+}
+
+#[tokio::test]
+async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
+    for model in [
+        "sonnet",
+        "ollama:llama3.1",
+        "openrouter:qwen/qwen3-coder:free",
+        "opencode:anthropic/claude-sonnet-4-5",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let about = |text: &str| ChatMessage {
+            model: Some(model.into()),
+            ..about_flow(dir.path(), text, OPEN)
+        };
+
+        turn(&chat, &claude, about("what is this?"), NO).await;
+        turn(&chat, &claude, about("and?"), NO).await;
+
+        let requests = claude.requests.lock().unwrap();
+        let said = |at: usize| requests[at].message.as_str();
+        assert!(
+            said(0).contains("Never say \"I cannot do that\" before you have looked"),
+            "{model}: {}",
+            said(0)
+        );
+        assert!(said(0).contains("name: Morning news"), "{model}");
+        assert!(said(0).ends_with("what is this?"), "{model}");
+        assert_eq!(said(1), "and?", "{model}");
+    }
+}
+
+#[tokio::test]
+async fn the_chat_is_told_which_models_are_connected_whoever_it_talks_to() {
+    for model in ["sonnet", "openrouter:qwen/qwen3-coder:free"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let message = ChatMessage {
+            model: Some(model.into()),
+            providers: vec![
+                flow_app::ProviderNote {
+                    id: "opencode".into(),
+                    ..Default::default()
+                },
+                flow_app::ProviderNote {
+                    id: "ollama".into(),
+                    models: vec!["llama3.1:8b".into()],
+                    ..Default::default()
+                },
+            ],
+            ..about_flow(dir.path(), "make it cheaper", OPEN)
+        };
+
+        turn(&chat, &claude, message, NO).await;
+
+        let said = claude.requests.lock().unwrap()[0].message.clone();
+        assert!(
+            said.contains("opencode: a coding program"),
+            "{model}: {said}"
+        );
+        assert!(said.contains("llama3.1:8b"), "{model}: {said}");
+        assert!(
+            said.contains("Choose each step's model by its job"),
+            "{model}: {said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_claude_model_is_still_pointed_to_the_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let message = ChatMessage {
+        model: Some("claude:sonnet".into()),
+        ..about_flow(dir.path(), "what is this?", OPEN)
+    };
+
+    turn(&chat, &claude, message, NO).await;
+
+    let said = claude.requests.lock().unwrap()[0].message.clone();
+    assert!(said.contains("`flowagent:flows`"), "{said}");
+    assert!(!said.contains("Step types:"), "{said}");
+}
+
+#[tokio::test]
+async fn a_turn_is_told_what_the_conversation_has_cost_so_far() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "one"), NO).await;
+    turn(&chat, &claude, message(dir.path(), "two"), NO).await;
+
+    // A model Noon runs itself reports a turn only, and adds this to be a total.
+    let requests = claude.requests.lock().unwrap();
+    assert_eq!(requests[0].spent, 0.0);
+    assert_eq!(requests[1].spent, 0.25);
+}
+
 /// Keeps a conversation with Remote Control on, and hands over what it says.
 struct Remote {
     chat: Arc<Chat>,
@@ -743,6 +900,32 @@ async fn another_folder_turns_remote_control_off() {
 }
 
 #[tokio::test]
+async fn another_model_turns_remote_control_off_and_answers_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut remote = remote(dir.path(), Fake::default());
+    remote.next().await;
+
+    // Remote Control is Claude's: a message for another model must not reach the kept Claude.
+    let other = ChatMessage {
+        model: Some("ollama:llama3.1".into()),
+        ..message(dir.path(), "hi")
+    };
+    let updates = turn(&remote.chat, &remote.claude, other, NO).await;
+    let off = remote.next().await;
+    remote.run.await.unwrap().unwrap();
+
+    assert_eq!(switched(&off).map(|s| s.0), Some(false));
+    assert_eq!(remote.claude.told.lock().unwrap().last(), Some(&Told::Off));
+    assert_eq!(done(&updates).1, None);
+    // It had a conversation of its own.
+    assert_eq!(remote.claude.sessions().len(), 1);
+    assert_eq!(
+        remote.claude.requests.lock().unwrap()[0].model.as_deref(),
+        Some("ollama:llama3.1")
+    );
+}
+
+#[tokio::test]
 async fn closing_the_app_ends_a_kept_claude() {
     let dir = tempfile::tempdir().unwrap();
     let mut remote = remote(dir.path(), Fake::default());
@@ -828,7 +1011,7 @@ async fn the_apps_own_skills_are_there_and_are_read_without_asking() {
         updates.contains(&ChatUpdate::Tool {
             id: "flowagent:flows".into(),
             name: "Read".into(),
-            summary: "FlowAgent's guide".into(),
+            summary: "Noon's guide".into(),
         }),
         "{updates:?}"
     );

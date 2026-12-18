@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { ProviderStatus } from "../api";
 import { providerInfo } from "./providers";
-import { costWord, describeProvider, INSTALL, PROVIDER_GROUPS, readiness, toolWords } from "./providerState";
+import { claudeReadiness, costWord, describeProvider, INSTALL, PROVIDER_GROUPS, readiness, SIGN_IN_WITH, toolWords, withPrograms } from "./providerState";
 
 const status = (patch: Partial<ProviderStatus>): ProviderStatus => ({
   id: "openai",
@@ -26,6 +26,9 @@ describe("what a card says about a provider", () => {
     expect(state).toEqual({ tone: "warn", word: "Not installed" });
     expect(INSTALL.gemini).toContain("npm install -g @google/gemini-cli");
     expect(INSTALL.codex).toContain("npm install -g @openai/codex");
+    expect(INSTALL.opencode).toBe("npm install -g opencode-ai");
+    // Its sign-in is a command of its own, not the program started plainly.
+    expect(SIGN_IN_WITH.opencode).toBe("opencode auth login");
   });
 
   test("an installed program that looks signed out says so", () => {
@@ -81,6 +84,10 @@ describe("how a model did with a tool", () => {
     expect(toolWords("written").text).toMatch(/text/);
     expect(toolWords("none").good).toBe(false);
     expect(toolWords("none").text).toMatch(/answer/);
+    // The server turned the tool away: the model may be fine for steps that only write.
+    expect(toolWords("refused").good).toBe(false);
+    expect(toolWords("refused").text).toMatch(/turned/);
+    expect(toolWords("refused").text).toMatch(/write|words/);
   });
 });
 
@@ -114,7 +121,7 @@ describe("how the Other models page sorts the providers", () => {
 
   test("programs, then models on this computer, then a company with a key", () => {
     expect(PROVIDER_GROUPS.map((one) => one.id)).toEqual(["program", "local", "cloud"]);
-    expect(ids("program")).toEqual(["gemini", "codex"]);
+    expect(ids("program")).toEqual(["gemini", "codex", "opencode"]);
     expect(ids("local")).toEqual(["ollama", "lmstudio", "local"]);
     expect(ids("cloud")).toEqual(["openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]);
   });
@@ -128,5 +135,37 @@ describe("how the Other models page sorts the providers", () => {
       expect(group.title.length).toBeGreaterThan(3);
       expect(group.about.length).toBeLessThan(70);
     }
+  });
+});
+
+describe("a program the person installed is always one to choose", () => {
+  const program = (id: string, patch: Partial<ProviderStatus> = {}) =>
+    status({ id, reach: "program", needsKey: false, installed: true, signedIn: null, ...patch });
+
+  test("is offered with its own choice of model, even when nothing was looked up", () => {
+    expect(withPrograms({}, [program("opencode")])).toEqual({ opencode: [""] });
+  });
+
+  test("keeps the models that were found, after its own choice", () => {
+    expect(withPrograms({ opencode: ["a/b", ""] }, [program("opencode")])).toEqual({ opencode: ["", "a/b"] });
+  });
+
+  test("is offered even when its sign-in could not be told, because the program knows best", () => {
+    expect(withPrograms({}, [program("codex", { signedIn: false })])).toEqual({ codex: [""] });
+  });
+
+  test("leaves out a program that is not installed, and servers, and Claude", () => {
+    const found = { openai: ["gpt-5"] };
+    expect(withPrograms(found, [program("gemini", { installed: false }), status({ id: "openai" }), program("claude")])).toEqual(found);
+  });
+});
+
+describe("Claude Code, as a tile among the providers", () => {
+  test("says in a few words whether it can be used", () => {
+    expect(claudeReadiness(null)).toEqual({ tone: "idle", word: "Checking…" });
+    expect(claudeReadiness({ state: "ready", version: "2.1.0" })).toEqual({ tone: "good", word: "Ready" });
+    expect(claudeReadiness({ state: "signedOut", version: "2.1.0" })).toEqual({ tone: "warn", word: "Not signed in yet" });
+    expect(claudeReadiness({ state: "notFound" })).toEqual({ tone: "warn", word: "Not installed" });
+    expect(claudeReadiness({ state: "broken", message: "x" })).toEqual({ tone: "warn", word: "Did not answer" });
   });
 });

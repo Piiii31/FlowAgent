@@ -8,6 +8,10 @@ interface Props {
   onCheck: () => void;
   onChoose: () => void;
   onFindAutomatically: () => void;
+  /** Installs Claude Code for the person. */
+  onInstall?: () => void;
+  /** Opens the browser to sign in. */
+  onSignIn?: () => void;
 }
 
 /** Whether runs can work, and what to do when they cannot. */
@@ -35,6 +39,16 @@ export function ClaudeBanner(props: Props) {
       </p>
       <p className="selectable mt-1">{notice.help}</p>
       <div className="mt-2 flex flex-wrap gap-2">
+        {props.status.state === "notFound" && !props.chosen && props.onInstall && (
+          <button type="button" className="btn btn-small btn-primary" onClick={props.onInstall}>
+            Install Claude Code
+          </button>
+        )}
+        {props.status.state === "signedOut" && props.onSignIn && (
+          <button type="button" className="btn btn-small btn-primary" onClick={props.onSignIn}>
+            Sign in
+          </button>
+        )}
         <button type="button" className="btn btn-small" onClick={props.onCheck}>
           Check again
         </button>

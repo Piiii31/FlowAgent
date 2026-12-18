@@ -33,8 +33,8 @@ export function TitleBar({ github }: Props) {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <span className="titlebar-brand">
-        <Logo width={20} />
-        <span>FlowAgent</span>
+        <Logo width={26} />
+        <span>Noon</span>
       </span>
       <span className="grow" />
       <button
@@ -74,7 +74,7 @@ export function TitleBar({ github }: Props) {
           <button
             type="button"
             className="win-btn win-close"
-            aria-label="Close FlowAgent"
+            aria-label="Close Noon"
             onClick={() => void win().close()}
           >
             <X size={17} aria-hidden="true" />

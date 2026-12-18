@@ -7,6 +7,7 @@ export type ProviderId =
   | "claude"
   | "gemini"
   | "codex"
+  | "opencode"
   | "ollama"
   | "lmstudio"
   | "local"
@@ -20,7 +21,7 @@ export type ProviderId =
 export interface ProviderInfo {
   id: ProviderId;
   label: string;
-  /** A program on this computer with its own sign-in, or a server FlowAgent talks to. */
+  /** A program on this computer with its own sign-in, or a server Noon talks to. */
   reach: "program" | "server";
   /** Runs on this computer, so a step costs nothing. */
   local: boolean;
@@ -59,6 +60,15 @@ export const PROVIDERS: ProviderInfo[] = [
     needsKey: false,
     about: "OpenAI's Codex CLI, with your own sign-in",
     example: "gpt-5-codex",
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    reach: "program",
+    local: false,
+    needsKey: false,
+    about: "OpenCode, which works with a key of almost any company",
+    example: "anthropic/claude-sonnet-4-5",
   },
   {
     id: "ollama",

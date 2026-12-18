@@ -1,13 +1,13 @@
-// What a new person has to do before FlowAgent is useful, as a short list.
+// What a new person has to do before Noon is useful, as a short list.
 
 import type { ClaudeStatus } from "./claude";
 
-export type SetupId = "claude" | "folder" | "run" | "github";
+export type SetupId = "model" | "folder" | "run" | "github";
 
 export interface SetupInput {
   /** `null` while Claude Code is being checked. */
   claude: ClaudeStatus | null;
-  /** Whether a model from another provider (Gemini, Codex, a key, a local one) is ready. */
+  /** Whether a model from another provider (Gemini, Codex, OpenCode, a key, a local one) is ready. */
   otherModel?: boolean;
   /** Whether a working folder was chosen, rather than the one made for them. */
   folderChosen: boolean;
@@ -28,18 +28,23 @@ export interface SetupStep {
   action: string;
 }
 
-const WHERE = "Or set up another model in Settings, under Other models.";
+/** What is wrong with Claude Code, said so that the next move is to pick a model, not only to fix it. */
+const WHY = {
+  notFound: "Claude Code is not on this computer. Install it, or connect another model.",
+  signedOut: "Claude Code is installed but not signed in. Sign in, or connect another model.",
+  broken: "Claude Code did not answer. Update it, or connect another model.",
+} as const;
 
-function claudeStep(claude: SetupInput["claude"], otherModel = false): SetupStep {
+function modelStep(claude: SetupInput["claude"], otherModel = false): SetupStep {
   const step = (done: boolean, title: string, about: string, action = ""): SetupStep => ({
-    id: "claude",
+    id: "model",
     done,
     optional: false,
     title,
     about,
     action,
   });
-  if (!claude) return step(false, "Checking Claude Code…", "It does the work in every step.");
+  if (!claude) return step(false, "Checking your models…", "Looking for Claude Code and any other model you set up.");
   if (claude.state === "ready") {
     return step(true, "Claude Code is ready", `Version ${claude.version}, signed in.`);
   }
@@ -51,19 +56,17 @@ function claudeStep(claude: SetupInput["claude"], otherModel = false): SetupStep
       "Claude Code is not set up. The examples use Claude Code, so give their steps your other model.",
     );
   }
-  switch (claude.state) {
-    case "signedOut":
-      return step(false, "Sign in to Claude Code", `Run claude auth login in a terminal. ${WHERE}`, "Open Settings");
-    case "notFound":
-      return step(false, "Install Claude Code", `It does the work in every step. ${WHERE}`, "Open Settings");
-    case "broken":
-      return step(false, "Claude Code did not answer", `Update it, or choose another file. ${WHERE}`, "Open Settings");
-  }
+  return step(
+    false,
+    "Connect a model",
+    `${WHY[claude.state]} Choose Claude Code, Gemini, Codex, OpenCode, a model on this computer or a key. There are free ways to start.`,
+    "Choose a model",
+  );
 }
 
 export function setupSteps(input: SetupInput): SetupStep[] {
   return [
-    claudeStep(input.claude, input.otherModel),
+    modelStep(input.claude, input.otherModel),
     {
       id: "folder",
       done: input.folderChosen,
@@ -89,6 +92,23 @@ export function setupSteps(input: SetupInput): SetupStep[] {
       action: input.github === true ? "" : "Connect",
     },
   ];
+}
+
+/**
+ * Whether Home shows the card that connects a model. A new person always sees the choices,
+ * even when Claude Code already works, so they know it is not the only way. It goes when a model
+ * works and a flow has run, or when they send it away. Until what is ready is known, it waits.
+ */
+export function connectShown(o: {
+  hidden: boolean;
+  /** The runs have been read. */
+  known: boolean;
+  /** Claude Code has been looked at. */
+  checked: boolean;
+  modelReady: boolean;
+  ran: boolean;
+}): boolean {
+  return !o.hidden && o.known && o.checked && (!o.modelReady || !o.ran);
 }
 
 /** How far along, and whether everything that is needed is done. */

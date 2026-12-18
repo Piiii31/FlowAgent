@@ -1,0 +1,18 @@
+{
+  "name": "Compare two sources",
+  "nodes": [
+    {"id": "1", "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}},
+    {"id": "2", "name": "Fetch A", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [200, -80], "parameters": {"url": "https://a.example.com/data", "method": "GET"}},
+    {"id": "3", "name": "Fetch B", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [200, 80], "parameters": {"url": "https://b.example.com/data", "method": "GET"}},
+    {"id": "4", "name": "Combine", "type": "n8n-nodes-base.merge", "typeVersion": 3, "position": [400, 0], "parameters": {"mode": "append"}},
+    {"id": "5", "name": "Save to Notion", "type": "n8n-nodes-base.notion", "typeVersion": 2.2, "position": [600, 0],
+     "parameters": {"resource": "databasePage", "operation": "create", "databaseId": "db"}, "credentials": {"notionApi": {"id": "3", "name": "Notion"}}},
+    {"id": "6", "name": "Look at both", "type": "n8n-nodes-base.set", "typeVersion": 3.4, "position": [400, 160], "parameters": {}}
+  ],
+  "connections": {
+    "Start": {"main": [[{"node": "Fetch A", "type": "main", "index": 0}, {"node": "Fetch B", "type": "main", "index": 0}]]},
+    "Fetch A": {"main": [[{"node": "Combine", "type": "main", "index": 0}]]},
+    "Fetch B": {"main": [[{"node": "Combine", "type": "main", "index": 1}]]},
+    "Combine": {"main": [[{"node": "Save to Notion", "type": "main", "index": 0}]]}
+  }
+}

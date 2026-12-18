@@ -2,6 +2,7 @@ import type { SkillNeed } from "../../flow/agent";
 import { money } from "../../flow/form";
 import type { Finding, Suggestion } from "../../flow/skills";
 import { Check, LoaderCircle, Plus } from "../icons";
+import { ModelPicker } from "../pickers";
 
 /** The search for skills, as the panel shows it beside the flow. */
 export interface SkillHand {
@@ -10,12 +11,14 @@ export interface SkillHand {
   has: (step: string) => string[];
   onLook: (needs: SkillNeed[]) => void;
   onChoose: (suggestion: Suggestion) => void;
+  /** Who reads and judges the skills found. Left out where the panel cannot change it. */
+  reading?: { model: string; onChange: (model: string) => void };
 }
 
-/** What Claude asked skills for, and what reading them found. */
+/** What the model asked skills for, and what reading them found. */
 export function SkillCard({ needs, hand }: { needs: SkillNeed[]; hand: SkillHand | null }) {
   if (!hand) {
-    return <p className="hint">Claude asked for skills for another flow. Open that flow to look for them.</p>;
+    return <p className="hint">Skills were asked for for another flow. Open that flow to look for them.</p>;
   }
   const { search } = hand;
   return (
@@ -73,6 +76,17 @@ export function SkillCard({ needs, hand }: { needs: SkillNeed[]; hand: SkillHand
         </p>
       ))}
       {search.cost > 0 && <p className="hint">Reading these cost {money(search.cost)}.</p>}
+      {hand.reading && (
+        <div className="skill-reader">
+          <span className="hint">Reads skills with</span>
+          <ModelPicker
+            label="Model for reading skills"
+            unset="Automatic (the cheapest one that is ready)"
+            value={hand.reading.model}
+            onChange={hand.reading.onChange}
+          />
+        </div>
+      )}
     </section>
   );
 }

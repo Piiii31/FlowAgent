@@ -30,11 +30,13 @@ export const CreateDialog = named(() => import("./ui/CreateDialog"), "CreateDial
 export const FlowPicker = named(() => import("./ui/FlowPicker"), "FlowPicker");
 export const Help = named(() => import("./screens/Help"), "Help");
 export const ImportDialog = named(() => import("./ui/ImportDialog"), "ImportDialog");
+export const N8nDialog = named(() => import("./ui/N8nDialog"), "N8nDialog");
 export const RunDialog = named(() => import("./ui/RunDialog"), "RunDialog");
 export const ScheduleDialog = named(() => import("./ui/RunDialog"), "ScheduleDialog");
 export const AllowDialog = named(() => import("./ui/AllowDialog"), "AllowDialog");
 export const LimitDialog = named(() => import("./ui/LimitDialog"), "LimitDialog");
 export const ConnectDialog = named(() => import("./ui/ConnectDialog"), "ConnectDialog");
+export const InstallDialog = named(() => import("./ui/InstallDialog"), "InstallDialog");
 export const PublishDialog = named(() => import("./ui/PublishDialog"), "PublishDialog");
 
 /** Fetches the parts of the app that come next, while nobody is waiting for them. */

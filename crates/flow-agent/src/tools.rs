@@ -43,6 +43,103 @@ fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value 
     })
 }
 
+/// What a conversation has besides the built-in tools. None of them changes
+/// anything or reaches outside the folder, so none is ever asked about: a list the
+/// model keeps, a helper that looks through files, and the person's skills.
+pub fn chat_definitions(skills: bool, planning: bool) -> Vec<Value> {
+    let mut tools = vec![
+        tool(
+            "TodoWrite",
+            "Keeps your list of steps for a job with several parts. Send the whole list every time. Keep one item in_progress while you work on it, and mark it completed as soon as it is done.",
+            json!({
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": { "type": "string", "description": "The step, in a few words" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+                        },
+                        "required": ["content", "status"],
+                    },
+                },
+            }),
+            &["todos"],
+        ),
+        tool(
+            "Task",
+            "Hands a job that needs a lot of looking to a helper that starts fresh and answers with a short report. It can read, find and search files and nothing else, and it knows nothing of this conversation, so say everything it needs. Use it for wide searches, so that this conversation stays short.",
+            json!({
+                "prompt": { "type": "string", "description": "What to find out, and what to put in the report" },
+                "description": { "type": "string", "description": "The job in three or four words" },
+            }),
+            &["prompt"],
+        ),
+    ];
+    if skills {
+        tools.push(tool(
+            "Skill",
+            "Loads one of the person's skills, listed in your instructions, and answers with what it says to do. Follow it for this job.",
+            json!({ "name": { "type": "string", "description": "The skill's name" } }),
+            &["name"],
+        ));
+    }
+    if planning {
+        tools.push(tool(
+            "ExitPlanMode",
+            "Shows the person your plan and asks them to approve it. Call it when the plan is ready, with the whole plan in plain words, and not before you have looked at what you need. Until they approve it you can only look. Once they do, you can change files and run commands, and you do the plan.",
+            json!({ "plan": { "type": "string", "description": "The plan in Markdown: what you will do, step by step" } }),
+            &["plan"],
+        ));
+    }
+    tools
+}
+
+/// Keeps the model's own list of steps. The list is the call itself, which stays in
+/// the conversation, so all that is left to do is to check it and show it back.
+pub fn todo_write(input: &Value) -> String {
+    let Some(items) = input["todos"].as_array() else {
+        return "Error: `todos` is needed, as a list of items with a `content` and a `status`."
+            .into();
+    };
+    let (mut done, mut doing) = (0, 0);
+    let mut lines = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let content = item["content"]
+            .as_str()
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let mark = match item["status"].as_str() {
+            Some("pending") => "[ ]",
+            Some("in_progress") => {
+                doing += 1;
+                "[~]"
+            }
+            Some("completed") => {
+                done += 1;
+                "[x]"
+            }
+            _ => "",
+        };
+        let (Some(content), false) = (content, mark.is_empty()) else {
+            return format!(
+                "Error: item {} needs a `content` and a `status` that is pending, in_progress or completed.",
+                at + 1
+            );
+        };
+        lines.push(format!("{mark} {content}"));
+    }
+    let mut text = format!("Todo list updated ({done} of {} done):", items.len());
+    for line in lines {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    if doing > 1 {
+        text.push_str("\nOnly one item should be in progress at a time.");
+    }
+    text
+}
+
 /// The tools the model may be offered, as the server wants them described.
 pub fn definitions(rules: &Rules) -> Vec<Value> {
     BUILT_IN

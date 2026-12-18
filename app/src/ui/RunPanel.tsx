@@ -3,7 +3,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { api, type RunRecord } from "../api";
 import { ago, fileName, money, readable, shortTokens } from "../flow/form";
 import { meterOf } from "../flow/spending";
-import { continueStep, explain, finalSteps, progress, type Fix } from "../flow/result";
+import { continueStep, errorDetails, explain, finalSteps, progress, type Fix } from "../flow/result";
 import type { LogLine, NodeRun, RunState } from "../flow/runState";
 import type { Graph } from "../flow/types";
 import { Details, STATUS, type RanFlow } from "../screens/History";
@@ -280,6 +280,18 @@ function Result(props: Props & { run: RunState }) {
               <div className="run-problem selectable" role="alert">
                 <p className="font-bold">{known.fix ? known.title : readable(problem)}</p>
                 {failed && <p className="hint">The step “{failed}” failed.</p>}
+                <button
+                  type="button"
+                  className="btn btn-small btn-quiet mt-1"
+                  onClick={() => {
+                    const node = failed ? graph.nodes.find((one) => one.id === failed) : undefined;
+                    const model = node && "model" in node ? node.model : undefined;
+                    void navigator.clipboard.writeText(errorDetails({ flow: name, step: failed, model, message: problem }));
+                    showToast({ kind: "done", text: "Details copied." });
+                  }}
+                >
+                  Copy details
+                </button>
                 {known.fix && (
                   <>
                     <p className="hint">{readable(problem)}</p>
@@ -380,7 +392,7 @@ function Answers({ answers, mode }: { answers: { id: string; text: string }[]; m
   return answers.map((answer) => (
     <article key={answer.id}>
       {answers.length > 1 && <h3 className="font-extrabold">{answer.id}</h3>}
-      <Reader text={answer.text} mode={mode} />
+      <Reader text={answer.text} mode={mode} files />
     </article>
   ));
 }
@@ -514,7 +526,7 @@ function Output({ id, node }: { id: string; node: NodeRun }) {
       ))}
       {node.given && <Given text={node.given} />}
       <div ref={box} className="run-text" tabIndex={0} role="region" aria-label={`What ${id} wrote`}>
-        {text ? <Reader text={text} mode={reading} /> : <p className="hint">{node.progress ?? ""}</p>}
+        {text ? <Reader text={text} mode={reading} files={node.status !== "running"} /> : <p className="hint">{node.progress ?? ""}</p>}
       </div>
       <footer>
         <span className="hint">

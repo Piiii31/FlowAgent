@@ -617,7 +617,7 @@ impl<E: Engine> Runner<'_, E> {
                 )
             })
             .collect();
-        // A tool is served by FlowAgent itself, so a step never runs it with Bash.
+        // A tool is served by Noon itself, so a step never runs it with Bash.
         if let Some(host) = &self.opts.tools {
             for tool in &self.flow.meta.requires.tools {
                 if call.tools.contains(&tool.name) {

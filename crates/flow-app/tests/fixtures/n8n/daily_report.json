@@ -1,0 +1,21 @@
+{
+  "name": "Daily sales report",
+  "nodes": [
+    {"id": "1", "name": "Every morning", "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2, "position": [0, 0],
+     "parameters": {"rule": {"interval": [{"field": "days", "daysInterval": 1, "triggerAtHour": 9}]}}},
+    {"id": "2", "name": "Get sales", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [220, 0],
+     "parameters": {"url": "https://api.example.com/sales", "method": "GET", "options": {}}},
+    {"id": "3", "name": "Keep big sales", "type": "n8n-nodes-base.filter", "typeVersion": 2, "position": [440, 0],
+     "parameters": {"conditions": {"conditions": [{"leftValue": "={{ $json.total }}", "rightValue": 1000, "operator": {"type": "number", "operation": "gt"}}]}}},
+    {"id": "4", "name": "Email the boss", "type": "n8n-nodes-base.gmail", "typeVersion": 2.1, "position": [660, 0],
+     "parameters": {"resource": "message", "operation": "send", "sendTo": "boss@example.com", "subject": "Big sales today", "message": "=Here are the sales: {{ $json.total }}"},
+     "credentials": {"gmailOAuth2": {"id": "77", "name": "My Gmail account"}}}
+  ],
+  "connections": {
+    "Every morning": {"main": [[{"node": "Get sales", "type": "main", "index": 0}]]},
+    "Get sales": {"main": [[{"node": "Keep big sales", "type": "main", "index": 0}]]},
+    "Keep big sales": {"main": [[{"node": "Email the boss", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"},
+  "pinData": {}
+}

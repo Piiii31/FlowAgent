@@ -38,7 +38,7 @@ export function StartBox(props: {
         <ConnectorChips folder={props.folder} chosen={connectors} onChange={setConnectors} />
         <div className="empty-actions">
           <button type="button" className="btn btn-primary" disabled={!description.trim()} onClick={build}>
-            <Sparkles size={16} aria-hidden="true" /> Build it with Claude
+            <Sparkles size={16} aria-hidden="true" /> Build it with AI
           </button>
           <button type="button" className="btn" onClick={props.onOpen}>
             Open a flow file

@@ -15,6 +15,8 @@ pub enum Provider {
     Gemini,
     /// Codex CLI.
     Codex,
+    /// OpenCode, which runs on a key of any company.
+    OpenCode,
     Ollama,
     LmStudio,
     /// Any server that speaks the OpenAI way, at an address the person gives:
@@ -34,15 +36,16 @@ pub enum Provider {
 pub enum Reach {
     /// A program on this computer that has its own login and its own tools.
     Program,
-    /// A server that answers over HTTP. FlowAgent's own agent loop does the work.
+    /// A server that answers over HTTP. Noon's own agent loop does the work.
     Server,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 12] = [
+    pub const ALL: [Provider; 13] = [
         Provider::Claude,
         Provider::Gemini,
         Provider::Codex,
+        Provider::OpenCode,
         Provider::Ollama,
         Provider::LmStudio,
         Provider::Local,
@@ -60,6 +63,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Gemini => "gemini",
             Provider::Codex => "codex",
+            Provider::OpenCode => "opencode",
             Provider::Ollama => "ollama",
             Provider::LmStudio => "lmstudio",
             Provider::Local => "local",
@@ -78,7 +82,9 @@ impl Provider {
 
     pub fn reach(self) -> Reach {
         match self {
-            Provider::Claude | Provider::Gemini | Provider::Codex => Reach::Program,
+            Provider::Claude | Provider::Gemini | Provider::Codex | Provider::OpenCode => {
+                Reach::Program
+            }
             _ => Reach::Server,
         }
     }
@@ -89,6 +95,7 @@ impl Provider {
             Provider::Claude => Some("claude"),
             Provider::Gemini => Some("gemini"),
             Provider::Codex => Some("codex"),
+            Provider::OpenCode => Some("opencode"),
             _ => None,
         }
     }

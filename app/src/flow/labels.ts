@@ -1,6 +1,7 @@
 // What the canvas writes on a station, and which line colour it gets.
 
 import { modelName } from "./models";
+import { providerInfo, splitModel } from "./providers";
 import type { FlowNode, NodeType } from "./types";
 
 /** What people read. The flow file keeps its own words, so every file still opens. */
@@ -16,7 +17,7 @@ export const STEP_NAMES: Record<NodeType, string> = {
 
 /** What each kind of step is for, in a few words. */
 export const STEP_ABOUT: Record<NodeType, string> = {
-  agent: "Handles a task using Claude Code",
+  agent: "Handles a task with the model you choose",
   split: "Sends work down several branches",
   debate: "Models argue until they agree",
   merge: "Joins branches into one answer",
@@ -24,6 +25,17 @@ export const STEP_ABOUT: Record<NodeType, string> = {
   checkpoint: "Waits for your yes before going on",
   flow: "A whole flow as one step",
 };
+
+/** What one step is for. An agent names the model it has, so a step on OpenRouter does not say Claude Code. */
+export function aboutStep(node: FlowNode): string {
+  if (node.type !== "agent") return STEP_ABOUT[node.type];
+  const { provider, model } = splitModel(node.model);
+  if (provider === "claude") {
+    return node.model?.trim() ? `Handles a task using ${modelName(node.model)}` : "Handles a task using Claude Code's default model";
+  }
+  const label = providerInfo(provider).label;
+  return model ? `Handles a task using ${model} on ${label}` : `Handles a task using ${label}'s own default`;
+}
 
 /** A colour for a name's picture: the same name always gets the same one. */
 export function tileTone(name: string): "rose" | "lime" | "amber" {

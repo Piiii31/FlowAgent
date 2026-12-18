@@ -16,7 +16,7 @@ export interface Preset {
 }
 
 export const PRESETS: Preset[] = [
-  { id: "assistant", name: "AI Assistant", about: "Ask Claude to do anything", needs: [] },
+  { id: "assistant", name: "AI Assistant", about: "Ask the AI to do anything", needs: [] },
   {
     id: "code",
     name: "Write or Review Code",

@@ -73,7 +73,7 @@ impl ToolRef {
 
 /// A public GitHub repository that does a job for a step, at one commit. The
 /// person approves the setup lines before anything is installed, and a step
-/// reaches the tool through a connector FlowAgent serves, never through Bash.
+/// reaches the tool through a connector Noon serves, never through Bash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRef {
@@ -194,7 +194,7 @@ pub struct AgentNode {
     /// Names from `requires.tools` that this node may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// Flows saved when FlowAgent had apps name the apps a step may change. Apps
+    /// Flows saved when Noon had apps name the apps a step may change. Apps
     /// are gone, so the old words are read and left out when the flow is saved.
     #[serde(default, skip_serializing)]
     pub may_change: Vec<String>,

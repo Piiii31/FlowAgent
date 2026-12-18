@@ -110,6 +110,8 @@ fn run(command: &mut Command) -> io::Result<()> {
     ))
 }
 
+/// The folder name in Task Scheduler is the one from before the app was called Noon, so
+/// schedules made earlier are still found, changed and removed.
 fn task_name(id: &str) -> String {
     format!(r"FlowAgent\{id}")
 }
@@ -179,7 +181,7 @@ pub fn task_xml(job: &Job, when: &When) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Runs a FlowAgent flow</Description>
+    <Description>Runs a Noon flow</Description>
   </RegistrationInfo>
   <Triggers>
     <CalendarTrigger>

@@ -1,7 +1,7 @@
 import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
 import { groupState, groupTools } from "../flow/permissions";
-import { modelName, STEP_ABOUT, STEP_NAMES } from "../flow/labels";
+import { aboutStep, modelName, STEP_NAMES } from "../flow/labels";
 import { supportsAuto } from "../flow/models";
 import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
@@ -76,7 +76,7 @@ export function NodeSettings(props: Props) {
             value={node.id}
             onCommit={(to) => props.onRename(to.trim())}
           />
-          <p className="hint">{STEP_ABOUT[node.type]}.</p>
+          <p className="hint">{aboutStep(node)}.</p>
         </div>
         <IconButton
           label="Delete step"
@@ -108,7 +108,7 @@ export function NodeSettings(props: Props) {
             onChange={(mode) => onPatch({ mode })}
             options={[
               { value: "same", label: "Same input to each", about: "Every branch reads the same text" },
-              { value: "divide", label: "Divide the work", about: "Claude gives each its own part" },
+              { value: "divide", label: "Divide the work", about: "The model gives each its own part" },
             ]}
           />
           {node.mode === "divide" && (
@@ -237,6 +237,8 @@ export function NodeSettings(props: Props) {
         <ConnectorDialog
           folder={props.folder}
           servers={props.flow.meta.requires.mcp}
+          // A step with no model is run by Claude.
+          model={"model" in node ? (node.model ?? "") : undefined}
           onClose={() => setConnectorFor(null)}
           onAdd={(name, config) =>
             props.onAddConnector(name, config, (used) => give(connectorFor, used))

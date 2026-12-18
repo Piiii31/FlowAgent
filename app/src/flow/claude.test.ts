@@ -24,6 +24,10 @@ describe("what the app says about Claude Code", () => {
     expect(claudeNotice({ state: "notFound" }, null).help).toContain("claude.com/claude-code");
   });
 
+  it("says that Claude Desktop is not Claude Code, since people mix them up", () => {
+    expect(claudeNotice({ state: "notFound" }, null).help).toContain("Claude Desktop");
+  });
+
   it("repeats what went wrong as a sentence", () => {
     const notice = claudeNotice({ state: "broken", message: "it did not answer" }, null);
     expect(notice.help).toMatch(/^It did not answer\./);

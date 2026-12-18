@@ -8,16 +8,16 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use flow_core::Flow;
 use flow_runner::{
-    build_plugin, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult,
-    Reply, Session, Told,
+    build_plugin, split_model, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked,
+    NodeResult, Provider, Reply, Session, Told,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::builtin::{builtin_plugin, is_builtin_skill};
-use crate::create::shown_file;
+use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill};
+use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
 
 /// The tools "always allow edits" speaks about. Commands are always asked.
@@ -25,9 +25,13 @@ const EDITS: [&str; 3] = ["Write", "Edit", "NotebookEdit"];
 
 /// What Claude is told about the flow open beside the chat. The rest is one of
 /// the app's skills, named here and read when the talk turns to the flow.
-const FLOW_GUIDE: &str = "The person has a FlowAgent flow open on the canvas beside this chat. \
+const FLOW_GUIDE: &str = "The person has a Noon flow open on the canvas beside this chat. \
 Before you say anything about it or change it, load the skill `flowagent:flows`, which says what \
 a flow file is and how this app takes a change.";
+
+/// The same for a model that has no tool to load a skill with: the guide itself.
+const FLOW_GUIDE_IN_FULL: &str = "The person has a Noon flow open on the canvas beside this \
+chat. This says what a flow file is and how this app takes a change:";
 
 /// An earlier conversation to go on with.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -61,6 +65,10 @@ pub struct ChatMessage {
     /// Name and description of each skill a changed flow may use.
     #[serde(skip)]
     pub skills: Vec<(String, String)>,
+    /// The providers the person has connected and some of their models, so that a
+    /// flow the chat writes gives each step a model that fits it. The app sets it.
+    #[serde(skip)]
+    pub providers: Vec<ProviderNote>,
     /// The plugin whose hooks may run: the token saver, when it is on. The app
     /// sets it; nothing the window sends can.
     #[serde(skip)]
@@ -141,7 +149,7 @@ pub enum ChatError {
     Empty,
     #[error("Remote Control is already on")]
     AlreadyRemote,
-    #[error("could not write FlowAgent's instructions for Claude: {0}")]
+    #[error("could not write Noon's instructions for Claude: {0}")]
     Setup(String),
 }
 
@@ -253,6 +261,8 @@ impl Chat {
         let skills = folder_skills(&folder);
         let ours = own_skills()?;
         let seen = talk.as_ref().and_then(|t| t.shown.clone());
+        let spent = talk.as_ref().map_or(0.0, |t| t.spent);
+        let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
         let mut resume = talk.map(|t| t.id);
         let (id, file, outcome) = loop {
             let session = match &resume {
@@ -261,10 +271,11 @@ impl Chat {
             };
             let fresh = matches!(session, Session::New(_));
             let seen = seen.as_deref().filter(|_| !fresh);
-            let (text, file) = dressed(&message, &folder, fresh, seen);
+            let (text, file) = dressed(&message, &folder, fresh, seen, by_claude);
             let id = id_of(&session);
             let request = ChatRequest {
                 message: text,
+                spent,
                 ..request(&message, &folder, session, &ours, skills.as_ref())
             };
             match self.run(claude, request, &mut stopped, &mut sink).await {
@@ -333,8 +344,8 @@ impl Chat {
 
         let skills = folder_skills(&folder);
         let name = match folder.file_name() {
-            Some(name) => format!("FlowAgent: {}", name.to_string_lossy()),
-            None => "FlowAgent".into(),
+            Some(name) => format!("Noon: {}", name.to_string_lossy()),
+            None => "Noon".into(),
         };
         let mut resume = talk.map(|t| t.id);
         let outcome = loop {
@@ -561,7 +572,7 @@ impl Chat {
             ChatEvent::Text(text) => sink(ChatUpdate::Text { text }),
             ChatEvent::Tool { id, name, input } => {
                 let (name, summary) = match own_skill(&name, &input) {
-                    true => ("Read".into(), "FlowAgent's guide".into()),
+                    true => ("Read".into(), "Noon's guide".into()),
                     false => {
                         let summary = summary(folder, &name, &input);
                         (name, summary)
@@ -658,12 +669,14 @@ impl Chat {
 /// Whether the message belongs to the conversation the kept Claude holds.
 fn continues(state: &State, message: &ChatMessage, folder: &Path) -> bool {
     let same_folder = state.live.as_ref().is_some_and(|l| l.folder == folder);
+    // Remote Control is Claude's: another model's message is not for the kept Claude.
+    let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
     let same_talk = match (&message.resume, &state.talk) {
         (Some(earlier), Some(talk)) => earlier.id == talk.id,
         (Some(earlier), None) => earlier.id.is_empty(),
         (None, _) => true,
     };
-    same_folder && same_talk && !message.restart
+    same_folder && same_talk && by_claude && !message.restart
 }
 
 /// Makes the conversation the one the message is about.
@@ -692,7 +705,8 @@ fn tell(state: &mut State, message: &ChatMessage, folder: &Path) {
     let Some(live) = state.live.as_mut() else {
         return;
     };
-    let (text, file) = dressed(message, folder, live.fresh, live.shown.as_deref());
+    // Only Claude is kept running, with Remote Control.
+    let (text, file) = dressed(message, folder, live.fresh, live.shown.as_deref(), true);
     live.fresh = false;
     live.stopped = false;
     live.shown = file.or(live.shown.take());
@@ -739,6 +753,7 @@ fn request(
         plugin_dir: skills.map(|s| s.path().to_path_buf()),
         extra_plugins: vec![ours.path().to_path_buf()],
         hooked: message.hooked.clone(),
+        spent: 0.0,
     }
 }
 
@@ -750,6 +765,7 @@ fn dressed(
     folder: &Path,
     fresh: bool,
     seen: Option<&str>,
+    by_claude: bool,
 ) -> (String, Option<String>) {
     let mut parts = Vec::new();
     // Claude Code reads these itself when the person's setup is loaded.
@@ -760,6 +776,10 @@ fn dressed(
             ));
         }
     }
+    // Every model, whoever makes it, learns what this app is and what it can offer.
+    if fresh {
+        parts.push(handbook().to_string());
+    }
     let file = message.flow.as_ref().and_then(shown_file);
     if let Some(file) = &file {
         match seen {
@@ -767,10 +787,17 @@ fn dressed(
             Some(_) => parts.push(format!(
                 "The open flow has changed since you last saw it. This is it now:\n\n{file}"
             )),
-            None => parts.push(format!(
-                "{FLOW_GUIDE}\n\n{}\n\nThis is the flow the person has open now:\n\n{file}",
-                skill_names(&message.skills)
-            )),
+            None => {
+                let guide = match by_claude {
+                    true => FLOW_GUIDE.to_string(),
+                    false => format!("{FLOW_GUIDE_IN_FULL}\n\n{}", guidance("flows")),
+                };
+                parts.push(format!(
+                    "{guide}\n\n{}\n\n{}\n\nThis is the flow the person has open now:\n\n{file}",
+                    skill_names(&message.skills),
+                    model_menu(&message.providers)
+                ));
+            }
         }
         if let Some(step) = &message.step {
             parts.push(format!("The step chosen on the canvas is `{step}`."));
@@ -852,7 +879,8 @@ fn summary(folder: &Path, tool: &str, input: &Value) -> String {
         "Bash" | "PowerShell" => field("command"),
         "Grep" | "Glob" => field("pattern"),
         "WebSearch" => field("query"),
-        "Skill" => field("skill"),
+        "Skill" => field("skill").or_else(|| field("name")),
+        "Task" => field("description").or_else(|| field("prompt")),
         "ExitPlanMode" => Some("its plan".into()),
         "TodoWrite" => Some("its list of tasks".into()),
         _ => path_of(input)

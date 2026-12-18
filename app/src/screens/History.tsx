@@ -24,6 +24,7 @@ import {
 import { IconButton } from "../ui/kit/IconButton";
 import { showToast } from "../ui/kit/toasts";
 import { Waves } from "../ui/Waves";
+import { Artifacts } from "../ui/Artifacts";
 import { Reader, ReadingToggle } from "../ui/Reader";
 import { useReading } from "../ui/reading";
 import type { Resume } from "../ui/RunDialog";
@@ -488,6 +489,7 @@ export function Details({
           <div className="scroll-box mt-2" tabIndex={0} role="region" aria-label={`What ${node.id} wrote`}>
             <Reader text={node.output ?? ""} mode={reading} />
           </div>
+          {reading === "preview" && <Artifacts text={node.output ?? ""} folder={run.workdir} />}
         </details>
       ))}
       {helped && helpers && <HelpersDialog step={helped} helpers={helpers} onClose={() => setHelped(null)} />}

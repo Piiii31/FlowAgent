@@ -52,7 +52,7 @@ pub enum SkillsCommand {
         /// Install without asking for confirmation
         #[arg(long)]
         yes: bool,
-        /// Replace skills FlowAgent installed before
+        /// Replace skills Noon installed before
         #[arg(long)]
         force: bool,
     },
@@ -62,7 +62,7 @@ pub enum SkillsCommand {
         #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = ".")]
         project: Option<PathBuf>,
     },
-    /// Remove a skill that FlowAgent installed
+    /// Remove a skill that Noon installed
     Remove {
         name: String,
         /// Remove it from a project [default folder: the current one]
@@ -199,7 +199,7 @@ pub async fn execute<F: Fetch>(
                 for skill in skills {
                     let from = match skill.origin {
                         Some(origin) => format!("{}@{}", origin.repo, short(&origin.sha)),
-                        None => "not installed by FlowAgent".into(),
+                        None => "not installed by Noon".into(),
                     };
                     writeln!(out, "  {}  {}", clean(&skill.name), clean(&from))?;
                 }
@@ -391,7 +391,7 @@ async fn add<F: Fetch>(
     if flags.global {
         writeln!(
             out,
-            "Skills there are also used by your everyday Claude Code, without FlowAgent's limits."
+            "Skills there are also used by your everyday Claude Code, without Noon's limits."
         )?;
     }
     if !flags.yes && !confirm(&format!("Install {} skill(s)?", ready.len())) {

@@ -17,7 +17,7 @@ export function Skills(props: Props) {
     <main className="screen">
       <h1 className="screen-title">Skills</h1>
       <p className="page-lead mb-4">
-        A skill is a folder of instructions that teaches Claude Code one kind of job. Install one,
+        A skill is a folder of instructions that teaches an AI model one kind of job. Install one,
         then pick it in a step.
       </p>
       <div className="tabs" role="tablist">
@@ -361,7 +361,7 @@ function Scope(props: { title: string; project: string | null; onChanged: () => 
             <span className="hint mono">
               {skill.origin
                 ? `${skill.origin.repo} at ${skill.origin.sha.slice(0, 7)}`
-                : "not installed by FlowAgent"}
+                : "not installed by Noon"}
             </span>
             {skill.origin &&
               (asking === skill.name ? (

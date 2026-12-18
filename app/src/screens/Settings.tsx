@@ -1,12 +1,14 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type ReadingChoices } from "../api";
+import { api } from "../api";
 import { WAIT_CHOICES } from "../flow/limits";
 import { DEFAULTS, type Settings as Chosen } from "../flow/settings";
 import { Accounts } from "../ui/Accounts";
+import { ProviderAccountsPanel } from "../ui/ProviderAccounts";
 import { Dialog } from "../ui/Dialog";
 import { Providers } from "../ui/Providers";
-import { ModelSelect, NumberField } from "../ui/fields";
+import { NumberField } from "../ui/fields";
+import { ModelPicker } from "../ui/pickers";
 import { GithubConnect } from "../ui/GithubConnect";
 import { GithubMark } from "../ui/GithubMark";
 import {
@@ -57,32 +59,6 @@ interface Props {
 const say = (error: unknown) => showToast({ kind: "error", text: String(error) });
 
 /** Reading skills is simple work, so the cheapest model does it unless told otherwise. */
-function ReadingModel({ value, onChange }: { value: string | null; onChange: (model: string | null) => void }) {
-  const [choices, setChoices] = useState<ReadingChoices | null>(null);
-
-  useEffect(() => {
-    api.readingModels().then(setChoices, say);
-  }, []);
-
-  const gone = value && choices && !choices.models.some((model) => model.value === value) ? value : null;
-  return (
-    <select
-      className="field"
-      aria-label="Model for reading skills"
-      value={value ?? ""}
-      onChange={(e) => onChange(e.target.value || null)}
-    >
-      <option value="">{choices ? `Automatic (${choices.automatic})` : "Automatic"}</option>
-      {choices?.models.map((model) => (
-        <option key={model.value} value={model.value}>
-          {model.name}
-        </option>
-      ))}
-      {gone && <option value={gone}>{gone}</option>}
-    </select>
-  );
-}
-
 const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
   appearance: <Palette size={16} aria-hidden="true" />,
   defaults: <SlidersHorizontal size={16} aria-hidden="true" />,
@@ -169,7 +145,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
     <main ref={page} className="screen settings">
       <header className="set-top">
         <h1 className="screen-title">Settings</h1>
-        <p className="page-lead">Make FlowAgent yours. Every change is saved as you make it.</p>
+        <p className="page-lead">Make Noon yours. Every change is saved as you make it.</p>
       </header>
 
       <div className="set-layout">
@@ -194,7 +170,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
         </nav>
 
         <div className="set-sections">
-          <SectionCard id="appearance" title="Appearance" about="How FlowAgent looks and moves." icon={icon(PaletteDuo)} tone="rose">
+          <SectionCard id="appearance" title="Appearance" about="How Noon looks and moves." icon={icon(PaletteDuo)} tone="rose">
             <SettingRow label="Theme" stacked>
               <ThemePicker value={settings.theme} onChange={(theme) => onChange({ theme })} />
             </SettingRow>
@@ -254,8 +230,11 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
                 </button>
               </div>
             </SettingRow>
-            <SettingRow label="Model for new steps" hint="Haiku is the cheapest. A step can have its own.">
-              <ModelSelect
+            <SettingRow
+              label="Model for new steps"
+              hint="Haiku is the cheapest of Claude's. Models of other providers work too, or search for one. A step can have its own."
+            >
+              <ModelPicker
                 label="Model for new steps"
                 unset={null}
                 value={settings.defaultModel ?? "sonnet"}
@@ -264,11 +243,13 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             </SettingRow>
             <SettingRow
               label="Model for reading skills"
-              hint="Reads and judges skills found on GitHub. Automatic is the cheapest."
+              hint="Reads and judges the skills and programs found on GitHub. Any model you connected will do, and Claude Code is not needed."
             >
-              <ReadingModel
-                value={settings.readingModel}
-                onChange={(readingModel) => onChange({ readingModel })}
+              <ModelPicker
+                label="Model for reading skills"
+                unset="Automatic (the cheapest one that is ready)"
+                value={settings.readingModel ?? ""}
+                onChange={(readingModel) => onChange({ readingModel: readingModel || null })}
               />
             </SettingRow>
           </SectionCard>
@@ -282,7 +263,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           >
             <Switch
               label="Tell me when a run ends"
-              hint="A message in the window, and a system one when FlowAgent is in the background."
+              hint="A message in the window, and a system one when Noon is in the background."
               checked={settings.notifyWhenDone}
               onChange={(notifyWhenDone) => onChange({ notifyWhenDone })}
             />
@@ -315,7 +296,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           <SectionCard
             id="providers"
             title="Other models"
-            about="Gemini, Codex, models on this computer, or your own key. Pick one to set it up."
+            about="Gemini, Codex, OpenCode, models on this computer, or your own key. Pick one to set it up."
             icon={icon(Cpu)}
             tone="rose"
           >
@@ -325,11 +306,14 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           <SectionCard
             id="accounts"
             title="Accounts"
-            about="Carry on with another account at a limit."
+            about="More than one account for Claude, or for any company you use by key. Carry on with another at a limit."
             icon={icon(Users)}
             tone="amber"
           >
+            <h3 className="accounts-title">Claude Code</h3>
             <Accounts />
+            <h3 className="accounts-title">Other companies</h3>
+            <ProviderAccountsPanel />
             <SettingRow
               label="Waiting for a limit"
               hint="A run nobody watches, like a schedule, waits this long, then stops and keeps its work."
@@ -430,7 +414,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             icon={icon(DatabaseDuo)}
             tone="amber"
           >
-            <SettingRow label="Data folder" hint="Where FlowAgent keeps its files.">
+            <SettingRow label="Data folder" hint="Where Noon keeps its files.">
               <button type="button" className="btn btn-small" onClick={() => api.openDataFolder().catch(say)}>
                 Open data folder
               </button>
@@ -448,10 +432,10 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           </SectionCard>
 
           <SectionCard id="about" title="About" about="What this is." icon={icon(InfoDuo)} tone="lime">
-            <p className="selectable">FlowAgent {version}. Open source under the MIT licence.</p>
+            <p className="selectable">Noon {version}. Open source under the MIT licence.</p>
             <p className="hint selectable">
               Icons: Solar by 480 Design, CC BY 4.0 (creativecommons.org/licenses/by/4.0), adapted. Brand logos belong
-              to their owners. FlowAgent is not made by Anthropic.
+              to their owners. Noon is not made by Anthropic.
             </p>
           </SectionCard>
         </div>

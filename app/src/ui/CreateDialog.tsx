@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type CreateOptions, type PlanView } from "../api";
 import { money } from "../flow/form";
-import { validEffort } from "../flow/models";
-import { defaultTicks, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
+import { jobDescription, type N8nJob } from "../flow/n8n";
+import { effortsFor, modelName, validEffort } from "../flow/models";
+import { providerOf } from "../flow/providers";
+import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
 import { defaultToolTicks, tickedTools, toolKey, unusualTicked } from "../flow/tools";
@@ -10,10 +12,12 @@ import type { Flow, McpServer } from "../flow/types";
 import { NameArt } from "./art";
 import { ConnectorChips } from "./ConnectorChips";
 import { Dialog } from "./Dialog";
-import { Check, EffortSelect, ModelSelect } from "./fields";
-import { Brain, Cpu, Globe, Users } from "./icons";
+import { Check, EffortSelect } from "./fields";
+import { Brain, Globe, Users } from "./icons";
 import { Switch } from "./kit/controls";
+import { Segmented } from "./kit/Segmented";
 import { MODE_ICONS, MODE_NAMES } from "./modes";
+import { ModelPicker } from "./pickers";
 import { STEP_ICONS } from "./stepIcons";
 import { ToolOffer } from "./ToolOffer";
 
@@ -35,16 +39,32 @@ function remembered(): CreateOptions {
   }
 }
 
+/** What happens once the plan is made: it is read first, or built at once when nothing in it needs a yes. */
+type How = "plan" | "build";
+const HOW_KEY = "flowagent.create.how";
+const HOW: readonly { value: How; label: string }[] = [
+  { value: "plan", label: "Plan first" },
+  { value: "build", label: "Build it now" },
+];
+
+function rememberedHow(): How {
+  try {
+    return localStorage.getItem(HOW_KEY) === "build" ? "build" : "plan";
+  } catch {
+    return "plan";
+  }
+}
+
 /**
- * Describe a flow; read Claude's plan, change it, and approve it. Nothing is
- * installed or run before you approve.
+ * Describe a flow; read the plan, change it, and approve it. Nothing is installed or run
+ * before you approve, unless you chose to build at once and the plan needs nothing from you.
  */
 export function CreateDialog(props: {
   folder: string;
   /** Whether opening a new flow would throw away unsaved changes. */
   discards: boolean;
-  /** Already described and chosen elsewhere: planning starts at once. */
-  start?: { description: string; connectors: McpServer[] };
+  /** Already described and chosen elsewhere: the words wait here, with the model, until it is started. */
+  start?: { description: string; connectors: McpServer[]; n8n?: N8nJob };
   onCancel: () => void;
   onFlow: (flow: Flow, notes: string[]) => void;
 }) {
@@ -52,6 +72,9 @@ export function CreateDialog(props: {
   const [connectors, setConnectors] = useState<McpServer[]>(props.start?.connectors ?? []);
   const [change, setChange] = useState("");
   const [options, setOptions] = useState(remembered);
+  const [how, setHow] = useState(rememberedHow);
+  /** Why a plan was not built at once, when the person asked for that. */
+  const [held, setHeld] = useState<string | null>(null);
   const [view, setView] = useState<PlanView | null>(null);
   const [ticks, setTicks] = useState<Set<string>>(new Set());
   const [agreed, setAgreed] = useState(false);
@@ -86,20 +109,47 @@ export function CreateDialog(props: {
     localStorage.setItem(REMEMBERED, JSON.stringify(next));
   };
 
-  const plan = async (message: string, restart: boolean) => {
+  const chooseHow = (next: How) => {
+    setHow(next);
+    try {
+      localStorage.setItem(HOW_KEY, next);
+    } catch {
+      // The choice is kept for this window only.
+    }
+  };
+
+  const plan = async (message: string, restart: boolean, n8n?: N8nJob, build = false) => {
     setBusy("planning");
     planning.current = true;
     setDoing([]);
     setError(null);
+    setHeld(null);
     try {
-      const planned = await api.createPropose({ message, restart, options, folder: props.folder, connectors });
+      const planned = n8n
+        ? await api.n8nPlan({
+            drafts: n8n.drafts,
+            goal: n8n.goal,
+            wish: n8n.wish,
+            options,
+            folder: props.folder,
+            connectors,
+          })
+        : await api.createPropose({ message, restart, options, folder: props.folder, connectors });
       if (!open.current) return;
+      // Built at once only when nothing in the plan is the person's to decide.
+      const reading = build ? needsReading(planned) : null;
+      if (build && reading === null) {
+        planning.current = false;
+        await approve(planned, defaultTicks(planned), defaultToolTicks(planned), false, false);
+        return;
+      }
       setView(planned);
       setTicks(defaultTicks(planned));
       setToolTicks(defaultToolTicks(planned));
       setAgreed(false);
       setUnusualAgreed(false);
       setChange("");
+      if (reading) setHeld(reading);
     } catch (e) {
       if (open.current && String(e) !== "stopped") setError(String(e));
     } finally {
@@ -108,31 +158,30 @@ export function CreateDialog(props: {
     }
   };
 
-  // What was typed on the empty canvas is planned without another press. It
-  // starts a moment later: the development build mounts every dialog twice, and
-  // closing the first one stops whatever it was planning.
-  useEffect(() => {
-    const start = props.start;
-    if (!start || !props.folder) return;
-    const soon = setTimeout(() => void plan(start.description, true));
-    return () => clearTimeout(soon);
-  }, []);
-
-  const approve = async () => {
-    if (!view) return;
+  const approve = async (
+    planned: PlanView,
+    chosen: ReadonlySet<string>,
+    chosenTools: ReadonlySet<string>,
+    agreedRisky: boolean,
+    agreedUnusual: boolean,
+  ) => {
     setBusy("installing");
     setError(null);
     setAdding("");
     try {
       const approved = await api.createApprove(
-        ticked(view, ticks),
-        tickedTools(view, toolTicks),
-        agreed,
-        unusualAgreed,
+        ticked(planned, chosen),
+        tickedTools(planned, chosenTools),
+        agreedRisky,
+        agreedUnusual,
       );
       if (open.current) props.onFlow(approved.flow, approved.notes);
     } catch (e) {
       if (!open.current) return;
+      // Whatever was planned is shown, so the person can read it and try again.
+      setView(planned);
+      setTicks(new Set(chosen));
+      setToolTicks(new Set(chosenTools));
       setError(String(e));
       setBusy(null);
     }
@@ -141,50 +190,80 @@ export function CreateDialog(props: {
   const risky = view ? riskyTicked(view, ticks) : false;
   const unusual = view ? unusualTicked(view, toolTicks) : false;
 
+  // Claude can look around while it plans. Another model plans from the words alone.
+  const byClaude = providerOf(options.model) === "claude";
+  const thinks = effortsFor(options.model).length > 0;
+  /** Who plans, in the words on the screen. */
+  const who = byClaude ? "Claude" : modelName(options.model);
+
   const settings = (
     <>
       <div className="mt-2 grid grid-cols-2 gap-2">
-        <label className="pick">
-          <Cpu size={16} aria-hidden="true" />
-          <ModelSelect
-            label="Claude's model for planning"
+        <div className={thinks ? undefined : "col-span-2"}>
+          <ModelPicker
+            label="Model for planning"
             unset={null}
             value={options.model}
             onChange={(model) => set({ model, effort: validEffort(model, options.effort) ?? "high" })}
           />
-        </label>
-        <label className="pick">
-          <Brain size={16} aria-hidden="true" />
-          <EffortSelect
-            label="How much Claude thinks while planning"
-            unset={null}
-            model={options.model}
-            value={options.effort}
-            onChange={(effort) => set({ effort })}
-          />
-        </label>
+        </div>
+        {thinks && (
+          <label className="pick">
+            <Brain size={16} aria-hidden="true" />
+            <EffortSelect
+              label="How much it thinks while planning"
+              unset={null}
+              model={options.model}
+              value={options.effort}
+              onChange={(effort) => set({ effort })}
+            />
+          </label>
+        )}
       </div>
-      <Switch
-        label="Use my Chrome"
-        hint="Claude may open and read pages. It does not click or type."
-        checked={options.chrome}
-        onChange={(chrome) => set({ chrome })}
-      />
-      <Switch
-        label="Look in my folder"
-        checked={options.folder}
-        onChange={(folder) => set({ folder })}
-      />
-      <Switch label="Search the web" checked={options.web} onChange={(web) => set({ web })} />
-      <details className="more">
-        <summary>More</summary>
-        <Check
-          checked={options.userSettings}
-          onChange={(userSettings) => set({ userSettings })}
-          label="Use my own Claude Code settings"
-        />
-      </details>
+      <div className="mt-3">
+        <Segmented label="What happens after the plan is made" value={how} options={HOW} onChange={chooseHow} />
+        <p className="hint mt-1">
+          {how === "plan"
+            ? "You read the plan, then approve it. Nothing is added before that."
+            : "The plan is made and built at once when it needs nothing from you. If it uses Auto mode, your browser or something risky, it stops so you can read it first."}
+        </p>
+      </div>
+      {byClaude ? (
+        <>
+          <Switch
+            label="Use my Chrome"
+            hint="Claude may open and read pages. It does not click or type."
+            checked={options.chrome}
+            onChange={(chrome) => set({ chrome })}
+          />
+          <Switch
+            label="Look in my folder"
+            checked={options.folder}
+            onChange={(folder) => set({ folder })}
+          />
+          <Switch label="Search the web" checked={options.web} onChange={(web) => set({ web })} />
+          <details className="more">
+            <summary>More</summary>
+            <Check
+              checked={options.userSettings}
+              onChange={(userSettings) => set({ userSettings })}
+              label="Use my own Claude Code settings"
+            />
+          </details>
+        </>
+      ) : (
+        <p className="hint mt-2">
+          {modelName(options.model)} plans from your words. Looking in your folder, searching the web and
+          using Chrome while planning need a Claude model. Skills and programs on GitHub are still looked for.
+        </p>
+      )}
     </>
+  );
+
+  const building = busy === "installing" && !view && (
+    <p className="mt-3 font-semibold" role="status">
+      {adding || "Building the flow"}
+    </p>
   );
 
   const working = busy === "planning" && (
@@ -194,7 +273,9 @@ export function CreateDialog(props: {
           {line}
         </p>
       ))}
-      {doing.length === 0 && <p className="font-semibold">Starting Claude</p>}
+      {doing.length === 0 && (
+        <p className="font-semibold">{byClaude ? "Starting Claude" : `Asking ${modelName(options.model)}`}</p>
+      )}
       <button type="button" className="btn btn-small mt-1" onClick={() => void api.createCancel()}>
         Stop
       </button>
@@ -202,10 +283,51 @@ export function CreateDialog(props: {
     </div>
   );
 
+  const job = props.start?.n8n;
+  if (!view && job) {
+    return (
+      <Dialog
+        title={job.goal === "mix" ? "Mix with AI" : "Upgrade with AI"}
+        onClose={busy === null ? props.onCancel : undefined}
+        actions={
+          <>
+            <button type="button" className="btn" onClick={props.onCancel}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy !== null}
+              onClick={() => props.onFlow(job.draft, [`Opened the plain draft. ${who} did not change it.`])}
+            >
+              Open the plain draft
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null || !props.folder}
+              onClick={() => void plan(jobDescription(job), true, job, how === "build")}
+            >
+              {error ? "Try again" : how === "build" ? "Build it" : "Plan it"}
+            </button>
+          </>
+        }
+      >
+        {error && <p className="bad selectable mb-2">{error}</p>}
+        <p className="selectable">{jobDescription(job)}</p>
+        <p className="hint mt-1">
+          {who} reads the drafts Noon made from the files, then plans the result and looks for skills and
+          programs on GitHub.
+        </p>
+        {busy === null ? settings : (working || building)}
+      </Dialog>
+    );
+  }
+
   if (!view) {
     return (
       <Dialog
-        title="Create with Claude"
+        title="Create with AI"
         onClose={props.onCancel}
         actions={
           <>
@@ -216,9 +338,9 @@ export function CreateDialog(props: {
               type="button"
               className="btn btn-primary"
               disabled={busy !== null || !description.trim() || !props.folder}
-              onClick={() => void plan(description, true)}
+              onClick={() => void plan(description, true, undefined, how === "build")}
             >
-              Plan it
+              {how === "build" ? "Build it" : "Plan it"}
             </button>
           </>
         }
@@ -236,10 +358,10 @@ export function CreateDialog(props: {
         />
         <ConnectorChips folder={props.folder} chosen={connectors} onChange={setConnectors} disabled={busy !== null} />
         <p className="hint mt-2">
-          Claude plans the steps, picks a model and thinking for each, and reads skills and ready-made
-          programs on GitHub for those that need one. You read the plan before anything is installed or run.
+          {who} plans the steps, picks a model and thinking for each, and reads skills and ready-made
+          programs on GitHub for those that need one.
         </p>
-        {busy === null ? settings : working}
+        {busy === null ? settings : (working || building)}
       </Dialog>
     );
   }
@@ -259,7 +381,7 @@ export function CreateDialog(props: {
             type="button"
             className="btn btn-primary"
             disabled={busy !== null || (risky && !agreed) || (unusual && !unusualAgreed)}
-            onClick={() => void approve()}
+            onClick={() => void approve(view, ticks, toolTicks, agreed, unusualAgreed)}
           >
             {busy === "installing" ? "Installing" : props.discards ? "Discard changes and open" : "Approve and open"}
           </button>
@@ -269,6 +391,11 @@ export function CreateDialog(props: {
       {busy === "installing" && adding && (
         <p className="hint selectable" role="status">
           {adding}
+        </p>
+      )}
+      {held && (
+        <p className="warn selectable mb-2" role="status">
+          Not built yet: {held} Read the plan, then approve it.
         </p>
       )}
       <p className="selectable">{view.summary}</p>

@@ -70,6 +70,10 @@ impl Prices {
         if let Some(price) = self.own.get(&name) {
             return *price;
         }
+        // OpenRouter marks the models it gives away with a `:free` tag.
+        if provider == Provider::OpenRouter && model.ends_with(":free") {
+            return p(0.0, 0.0);
+        }
         // OpenRouter names a model by its maker, such as `openai/gpt-5`.
         let bare = model.rsplit('/').next().unwrap_or(model).to_lowercase();
         TABLE

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { savedLabel } from "../flow/form";
-import { ChevronDown, CircleCheck, Folder, Moon, Play, Share2, Star, Sun, Workflow } from "./icons";
+import { ChevronDown, CircleCheck, CircleHelp, Folder, Moon, Play, Share2, Star, Sun, Workflow } from "./icons";
 import { IconButton } from "./kit/IconButton";
 import { Menu, type MenuEntry } from "./kit/Menu";
 
@@ -27,6 +27,8 @@ interface Props {
   /** Whether the flow is one of the favorites, and what the star does. */
   starred: boolean;
   onStar: () => void;
+  /** Opens the short guide to this screen. */
+  onHelp: () => void;
 }
 
 /** "Saved 2m ago" has to move on by itself. */
@@ -76,6 +78,11 @@ export function Header(props: Props) {
         {saved}
       </span>
       <span className="grow" />
+      <IconButton
+        label="How this screen works"
+        icon={<CircleHelp size={18} aria-hidden="true" />}
+        onClick={props.onHelp}
+      />
       <IconButton
         label={props.dark ? "Use the light theme" : "Use the dark theme"}
         icon={

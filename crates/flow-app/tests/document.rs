@@ -48,7 +48,7 @@ fn problems_lists_everything_that_would_stop_a_run() {
     );
 }
 
-/// A skill in the folder's own skills, installed by FlowAgent when `origin` is given.
+/// A skill in the folder's own skills, installed by Noon when `origin` is given.
 fn skill(dir: &std::path::Path, name: &str, origin: Option<&str>) {
     let folder = dir.join(".claude").join("skills").join(name);
     fs::create_dir_all(&folder).unwrap();

@@ -102,7 +102,7 @@ async fn risky_skills_are_installed_only_when_agreed_to() {
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].origin.as_ref().unwrap().sha, SHA);
 
-    // Installing again replaces what FlowAgent put there.
+    // Installing again replaces what Noon put there.
     install_reviewed(&hub(), "o/r", SHA, &wanted, target.path(), true)
         .await
         .unwrap();

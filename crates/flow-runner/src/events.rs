@@ -17,6 +17,13 @@ pub enum ClaudeEvent {
         input: Value,
     },
     PermissionDenied(String),
+    /// A chat with a model Noon runs itself asks the person before it goes on with a
+    /// tool. The answer is waited for where the question is asked.
+    Asked {
+        id: String,
+        tool: String,
+        input: Value,
+    },
     /// What the account's allowance looks like now.
     RateLimit(RateLimit),
     /// The step started a helper. `id` names it from here on.

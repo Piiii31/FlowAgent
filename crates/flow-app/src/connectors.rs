@@ -51,6 +51,7 @@ pub struct Keychain;
 
 impl Keychain {
     fn entry(key: &str) -> Result<Entry, String> {
+        // The service name from before the app was called Noon; changing it would lose saved keys.
         Entry::new("FlowAgent", &format!("connector {key}"))
             .map_err(|e| format!("The system keychain could not be used: {e}"))
     }

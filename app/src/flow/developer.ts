@@ -12,7 +12,7 @@ export function serverSummary(config: unknown): { does: string; env: string[] } 
     url?: unknown;
   };
   if (isRemovedApp(config))
-    return { does: "One of the apps that FlowAgent used to have. Apps were removed in 0.2.", env: [] };
+    return { does: "One of the apps that Noon used to have. Apps were removed in 0.2.", env: [] };
   const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
   const does =
     typeof entry.command === "string" && entry.command

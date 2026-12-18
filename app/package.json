@@ -1,8 +1,8 @@
 {
   "name": "flowagent-app",
   "private": true,
-  "version": "0.2.0",
-  "description": "FlowAgent desktop app: draw a job as a flow, run it on any AI, share it as one file.",
+  "version": "0.3.0",
+  "description": "Noon desktop app: draw a job as a flow, run it on any AI, share it as one file.",
   "keywords": ["ai", "workflow", "agents", "llm", "claude-code", "gemini", "codex", "ollama", "mcp", "tauri", "automation"],
   "homepage": "https://github.com/Piiii31/FlowAgent",
   "repository": { "type": "git", "url": "git+https://github.com/Piiii31/FlowAgent.git" },

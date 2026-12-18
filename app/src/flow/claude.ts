@@ -21,19 +21,19 @@ export function claudeNotice(
       return {
         ok: false,
         title: "Claude Code is not signed in",
-        help: "Open a terminal, type claude auth login, then press Check again.",
+        help: "Press Sign in and your browser opens. Or open a terminal, type claude auth login, then press Check again.",
       };
     case "notFound":
       return chosen
         ? {
             ok: false,
             title: "Claude Code is not at the file you chose",
-            help: `Nothing runs at ${chosen}. Choose the claude program again, or let FlowAgent look for it.`,
+            help: `Nothing runs at ${chosen}. Choose the claude program again, or let Noon look for it.`,
           }
         : {
             ok: false,
             title: "Claude Code was not found",
-            help: "Install it from claude.com/claude-code, or choose the claude program yourself. Then press Check again.",
+            help: "Claude Code is a small program of its own: the Claude Desktop app does not include it. Press Install Claude Code and Noon does it for you, or get it from claude.com/claude-code. Then press Check again.",
           };
     case "broken":
       return {

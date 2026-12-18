@@ -19,6 +19,8 @@ export function Dialog({ title, onClose, actions, children, wide }: Props) {
     // taken the dialog off the page by the time this runs, and then it does not.
     const before = document.activeElement as HTMLElement | null;
     dialog.showModal();
+    // A dialog can name the control that has the keys first, when the first one on the page is not it.
+    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     return () => {
       dialog.close();
       if (before?.isConnected) before.focus();

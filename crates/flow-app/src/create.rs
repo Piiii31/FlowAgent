@@ -67,7 +67,22 @@ pub struct ProposeRequest {
     pub connectors: Vec<McpServer>,
     /// What some of those are, by name: the person's apps and what they offer.
     pub about_connectors: BTreeMap<String, String>,
+    /// The other providers that are ready to use, so that a step may name them.
+    pub providers: Vec<ProviderNote>,
     pub workdir: PathBuf,
+}
+
+/// A provider other than Claude that the person has set up, and some of the
+/// models they found on it. Claude may use its models in steps.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProviderNote {
+    /// `openrouter`, `ollama` and so on: what comes before the colon in a model name.
+    pub id: String,
+    pub models: Vec<String>,
+    /// Every model the provider offers, when its list could be fetched. A step may
+    /// name only one of these. Empty when the list is not known, and then a model's
+    /// name is not checked.
+    pub catalog: Vec<String>,
 }
 
 /// A step that would do better with a skill, and where to look for one.
@@ -93,6 +108,8 @@ pub struct Proposal {
     pub tools: Vec<Need>,
     /// What this turn cost.
     pub cost_usd: f64,
+    /// What is wrong with the plan that the person should know before approving.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -144,14 +161,23 @@ pub async fn propose<E: Engine>(
     let mut second_try = false;
     loop {
         progress(match second_try {
-            false => "Claude is planning the steps".into(),
-            true => "Claude is correcting the plan".into(),
+            false => "Planning the steps".into(),
+            true => "Correcting the plan".into(),
         });
         let result = ask(request, engine, prompt, session, progress).await?;
         // A resumed conversation reports its total, not this call's cost.
         conversation.spent = conversation.spent.max(result.cost_usd);
         match read(&result, request) {
             Ok((summary, markdown, flow, needs, tools)) => {
+                let unlisted = unlisted_models(&flow, &request.providers);
+                // A name that is not on the provider's list is asked about once. If
+                // it stays, the person is told, and may choose another model.
+                if !unlisted.is_empty() && !second_try {
+                    second_try = true;
+                    session = Session::Resume(conversation.id.clone());
+                    prompt = unlisted_prompt(&unlisted);
+                    continue;
+                }
                 return Ok(Proposal {
                     cost_usd: conversation.spent - before,
                     conversation,
@@ -160,7 +186,8 @@ pub async fn propose<E: Engine>(
                     flow,
                     needs,
                     tools,
-                })
+                    warnings: unlisted.iter().map(Unlisted::warning).collect(),
+                });
             }
             Err(problem) if second_try => return Err(CreateError::Invalid(problem)),
             Err(problem) => {
@@ -232,11 +259,9 @@ async fn ask<E: Engine>(
 /// What a tool Claude uses means to the person watching.
 fn doing(tool: &str) -> Option<&'static str> {
     Some(match tool {
-        "Read" | "Glob" | "Grep" => "Claude is looking in your folder",
-        "WebSearch" | "WebFetch" => "Claude is searching the web",
-        chrome if chrome.starts_with("mcp__claude-in-chrome__") => {
-            "Claude is reading pages in your Chrome"
-        }
+        "Read" | "Glob" | "Grep" => "Looking in your folder",
+        "WebSearch" | "WebFetch" => "Searching the web",
+        chrome if chrome.starts_with("mcp__claude-in-chrome__") => "Reading pages in your Chrome",
         _ => return None,
     })
 }
@@ -310,6 +335,219 @@ fn read(result: &NodeResult, request: &ProposeRequest) -> Result<Read, String> {
         needs,
         tools,
     ))
+}
+
+/// A model a step names that its provider does not offer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unlisted {
+    /// The step that names it.
+    pub step: String,
+    /// As written in the flow: `provider:model`.
+    pub model: String,
+    /// What the provider does offer that is close to it, nearest first.
+    pub close: Vec<String>,
+}
+
+impl Unlisted {
+    fn provider(&self) -> &str {
+        self.model.split(':').next().unwrap_or_default()
+    }
+
+    /// What is wrong, and what is close to it.
+    pub fn problem(&self) -> String {
+        let mut said = format!(
+            "step `{}` uses `{}`, which {} does not list.",
+            self.step,
+            self.model,
+            self.provider()
+        );
+        if !self.close.is_empty() {
+            said.push_str(&format!(" Close: {}.", self.close.join(", ")));
+        }
+        said
+    }
+
+    /// For the person reading the plan.
+    pub fn warning(&self) -> String {
+        let said = self.problem();
+        let (first, rest) = said.split_at(1);
+        format!(
+            "{}{rest} Choose another model for it before you run the flow.",
+            first.to_uppercase()
+        )
+    }
+}
+
+/// Every model a step names, with the step that names it: a step's own, a debater's,
+/// the judge's, and those of the steps inside a loop or a flow.
+fn step_models(flow: &Flow) -> Vec<(String, String)> {
+    fn visit(graph: &Graph, found: &mut Vec<(String, String)>) {
+        for Node { id, kind } in &graph.nodes {
+            let named: Vec<&Option<String>> = match kind {
+                NodeKind::Agent(agent) => vec![&agent.model],
+                NodeKind::Split(split) => vec![&split.model],
+                NodeKind::Merge(merge) => vec![&merge.model],
+                NodeKind::Debate(debate) => debate
+                    .participants
+                    .iter()
+                    .map(|participant| &participant.model)
+                    .chain([&debate.judge_model])
+                    .collect(),
+                NodeKind::Loop(_) | NodeKind::Flow(_) | NodeKind::Checkpoint(_) => Vec::new(),
+            };
+            found.extend(
+                named
+                    .into_iter()
+                    .flatten()
+                    .map(|model| (id.clone(), model.clone())),
+            );
+            match kind {
+                NodeKind::Loop(looped) => visit(&looped.body, found),
+                NodeKind::Flow(step) => visit(&step.body, found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(&flow.graph, &mut found);
+    found
+}
+
+/// The providers other than Claude whose models a flow names, each once.
+pub fn providers_named(flow: &Flow) -> Vec<String> {
+    let mut named: Vec<String> = step_models(flow)
+        .into_iter()
+        .filter_map(|(_, model)| {
+            let (provider, _) = model.split_once(':')?;
+            let provider = provider.to_ascii_lowercase();
+            (provider != "claude").then_some(provider)
+        })
+        .collect();
+    named.sort();
+    named.dedup();
+    named
+}
+
+/// Every model a step names that is not on its provider's list. A provider whose
+/// list is not known is not checked, and neither are Claude's models or a
+/// provider's own choice (a name with nothing after the colon).
+pub fn unlisted_models(flow: &Flow, providers: &[ProviderNote]) -> Vec<Unlisted> {
+    step_models(flow)
+        .into_iter()
+        .filter_map(|(step, model)| unlisted(&step, &model, providers))
+        .collect()
+}
+
+/// What a change adds: the unlisted models of `flow` that `before` did not have on the
+/// same step, so that a model the person already had is not held against a change.
+pub fn newly_unlisted(flow: &Flow, before: &Flow, providers: &[ProviderNote]) -> Vec<Unlisted> {
+    let had = unlisted_models(before, providers);
+    unlisted_models(flow, providers)
+        .into_iter()
+        .filter(|now| {
+            !had.iter()
+                .any(|old| old.step == now.step && old.model == now.model)
+        })
+        .collect()
+}
+
+fn unlisted(step: &str, model: &str, providers: &[ProviderNote]) -> Option<Unlisted> {
+    let (provider, name) = model.split_once(':')?;
+    let note = providers
+        .iter()
+        .find(|note| note.id.eq_ignore_ascii_case(provider))?;
+    let name = name.trim();
+    if name.is_empty() || note.catalog.is_empty() || offers(note, name) {
+        return None;
+    }
+    Some(Unlisted {
+        step: step.into(),
+        model: model.into(),
+        close: nearest(&note.catalog, name),
+    })
+}
+
+/// Whether the provider offers a model by this name. Some names are a way of asking
+/// for one that is listed: OpenRouter's `:nitro` and `:online`, Ollama's latest tag.
+fn offers(note: &ProviderNote, name: &str) -> bool {
+    let has = |wanted: &str| note.catalog.iter().any(|listed| listed == wanted);
+    if has(name) {
+        return true;
+    }
+    match note.id.to_ascii_lowercase().as_str() {
+        "openrouter" => {
+            const WAYS: [&str; 4] = [":nitro", ":floor", ":online", ":exacto"];
+            WAYS.iter()
+                .find_map(|way| name.strip_suffix(way))
+                .is_some_and(has)
+        }
+        "ollama" => !name.contains(':') && has(&format!("{name}:latest")),
+        _ => false,
+    }
+}
+
+/// Up to three of the names that are closest to this one, nearest first.
+fn nearest(catalog: &[String], name: &str) -> Vec<String> {
+    let wanted = name.to_lowercase();
+    let mut scored: Vec<(usize, &String)> = catalog
+        .iter()
+        .filter_map(|listed| {
+            let other = listed.to_lowercase();
+            let (short, long) = match wanted.len() <= other.len() {
+                true => (&wanted, &other),
+                false => (&other, &wanted),
+            };
+            // One holds the other, such as `gemma-3-27b-it` in `google/gemma-3-27b-it:free`.
+            if short.len() >= 4 && long.contains(short.as_str()) {
+                return Some((long.len() - short.len(), listed));
+            }
+            let apart = edit_distance(&wanted, &other);
+            (apart <= (wanted.len() / 4).max(3)).then_some((apart, listed))
+        })
+        .collect();
+    scored.sort();
+    scored
+        .into_iter()
+        .take(3)
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
+/// How many letters must change, be added or be dropped to turn one into the other.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut before: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut row = vec![i + 1];
+        for (j, y) in b.iter().enumerate() {
+            let same = usize::from(x != y);
+            row.push((before[j] + same).min(before[j + 1] + 1).min(row[j] + 1));
+        }
+        before = row;
+    }
+    before[b.len()]
+}
+
+/// What Claude is told when a step names a model its provider does not offer.
+fn unlisted_prompt(unlisted: &[Unlisted]) -> String {
+    let mut said = String::from("Your flow is valid, but some models it names are not offered:\n");
+    for model in unlisted {
+        said.push_str(&format!(
+            "- step `{}` uses `{}`, which {} does not list.",
+            model.step,
+            model.model,
+            model.provider()
+        ));
+        if !model.close.is_empty() {
+            said.push_str(&format!(" Close: {}.", model.close.join(", ")));
+        }
+        said.push('\n');
+    }
+    said.push_str(
+        "Reply again in the same format, with each of these steps on a model that provider \
+         does list (written as `provider:model`), or on Claude. Do not make a name up.",
+    );
+    said
 }
 
 /// The flow file inside an answer that may have talk or a code fence around it.
@@ -509,6 +747,64 @@ fn allowances(request: &ProposeRequest) -> String {
             said.push_str(&format!("\n{name} is {about}."));
         }
     }
+    said.push('\n');
+    said.push_str(&model_menu(&request.providers));
+    said
+}
+
+/// What a provider is good for, in a line, so that a model is chosen for the job.
+fn about_provider(id: &str) -> &'static str {
+    match id {
+        "opencode" => {
+            "a coding program with its own sign-in. It works in the folder and uses tools. \
+             Write `opencode:company/model`, or `opencode:` for the model it picks itself"
+        }
+        "gemini" => "Google's coding program, with its own sign-in. It works in the folder and uses tools",
+        "codex" => "OpenAI's coding program, with its own sign-in. It works in the folder and uses tools",
+        "ollama" | "lmstudio" | "local" => {
+            "models on this computer. Free and private. Whether a model uses tools depends on the model"
+        }
+        "openrouter" => {
+            "many companies' models through one key. Models that end in `:free` cost nothing but often \
+             cannot use tools"
+        }
+        _ => "models of one company, paid by use",
+    }
+}
+
+/// What whoever writes a flow (the planner, or the chat of any model) is told about
+/// models: how a step names one, which the person can
+/// use, and that the choice is made by what each step has to do. Claude is one of
+/// them, not the one to come back to.
+pub fn model_menu(providers: &[ProviderNote]) -> String {
+    const HOW: &str = "A step's `model` may name a model of another provider as `provider:model`, \
+        such as `openrouter:google/gemini-2.5-flash` or `ollama:llama3.1:8b`, to run that step there. \
+        Write the model exactly as the person gave it, or as listed here; never make one up.";
+    if providers.is_empty() {
+        return format!(
+            "{HOW} The person has set up no other provider, so use Claude (haiku, sonnet, opus) \
+             for every step unless they name a model written like that."
+        );
+    }
+    let mut said =
+        format!("{HOW} Besides Claude (haiku, sonnet, opus), these providers are ready:");
+    for provider in providers {
+        said.push_str(&format!(
+            "\n- {}: {}",
+            provider.id,
+            about_provider(&provider.id)
+        ));
+        if !provider.models.is_empty() {
+            said.push_str(&format!(". Models found: {}", provider.models.join(", ")));
+        }
+    }
+    said.push_str(
+        "\nChoose each step's model by its job, and say why in the summary, in a few words. \
+         Give a plain step that reads what is passed in and writes words to the cheapest model \
+         that does it well, such as a free or local one. Give a step that needs tools, a very \
+         long input or careful reasoning a stronger one, from any provider above. Use a \
+         provider where the person asks for it. Do not use Claude by habit.",
+    );
     said
 }
 
@@ -541,8 +837,8 @@ fn instructions(request: &ProposeRequest) -> String {
     )
 }
 
-const ROLE: &str = r#"You plan FlowAgent flows. A flow is a graph of steps, and each step is a separate
-Claude run. A person reads your plan and approves it before anything runs.
+const ROLE: &str = r#"You plan Noon flows. A flow is a graph of steps, and each step is a separate
+AI run, by Claude or by any model the person has connected. A person reads your plan and approves it before anything runs.
 
 Give separate pieces of work their own agent steps, side by side, so that they run at the same
 time and each can be seen and read on its own. Put a step that brings their results together
@@ -563,7 +859,22 @@ Reply with:
   worse. Only for agent steps. Each is {step: its id, search: 2 to 5 words to find the program on
   GitHub, repos: repositories you know of as owner/name, else []}. Do not write `tools` or
   `requires` in the flow: the app adds them once the person has read the program. Leave tools
-  empty when the job is thinking, writing or using a connector."#;
+  empty when the job is thinking, writing or using a connector.
+  When the person names a tool, service or product (a video maker, a scraper, a converter, an
+  app), look for it: give the step that uses it a `tools` entry whose search words are its name
+  and what it does, and the repository if you know it. Say in the step's prompt what it is to do
+  with it. Do not pretend you can use a service that has no program, connector or skill: say so
+  in the summary and let the step do what it can.
+  When the person names a model or a provider (such as an OpenRouter model), give that model to
+  the step that should use it, written as `provider:model`.
+
+The result of a flow is not always text. When it is a picture, a video, a sound, a table or a
+file, the last step saves it in the working folder, with the right ending (.png, .mp4, .mp3,
+.csv, .pdf) and ends its answer with the file's path on a line of its own: Noon shows a file
+named that way as a picture, in a player or as a table. Say in the summary what the result is. A
+step that makes a picture or a video needs something that can: a model that lists image output, a
+connector, or a program from GitHub. Ask for one in `needs` or `tools` before settling for a
+description in words."#;
 
 /// What a flow file is made of, the same words the `flows` skill carries.
 pub(crate) const FILE_FORMAT: &str = include_str!("../builtin/flows/file-format.md");

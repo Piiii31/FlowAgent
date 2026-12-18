@@ -53,12 +53,25 @@ pub enum WireError {
     Stopped,
 }
 
-/// What an error object holds, in words.
+/// What an error object holds, in words. A server that stands in front of other
+/// providers, such as OpenRouter, keeps what the one behind it said in
+/// `metadata.raw`; that is where the real reason is.
 fn api_error(error: &Value) -> String {
-    error["message"]
+    let message = error["message"]
         .as_str()
         .map(str::to_string)
-        .unwrap_or_else(|| error.to_string())
+        .unwrap_or_else(|| error.to_string());
+    let raw = match &error["metadata"]["raw"] {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let raw: String = raw.chars().take(300).collect();
+    if raw.is_empty() || message.contains(&raw) {
+        message
+    } else {
+        format!("{message} ({raw})")
+    }
 }
 
 /// Reads a server-sent stream of chat chunks. `on_text` gets each piece of
@@ -68,9 +81,19 @@ pub fn read_stream(
     mut on_text: impl FnMut(&str) -> bool,
 ) -> Result<Turn, WireError> {
     let mut turn = Turn::default();
+    // Whether anything that could be read arrived at all.
+    let mut heard = false;
     for line in reader.lines() {
         let line = line.map_err(|e| WireError::Read(e.to_string()))?;
         let Some(data) = line.strip_prefix("data:") else {
+            // A server that fails may send its error as plain JSON, not as a stream.
+            if line.trim_start().starts_with('{') {
+                if let Ok(chunk) = serde_json::from_str::<Value>(line.trim()) {
+                    if !chunk["error"].is_null() {
+                        return Err(WireError::Api(api_error(&chunk["error"])));
+                    }
+                }
+            }
             continue;
         };
         let data = data.trim();
@@ -80,6 +103,7 @@ pub fn read_stream(
         let Ok(chunk) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        heard = true;
         if !chunk["error"].is_null() {
             return Err(WireError::Api(api_error(&chunk["error"])));
         }
@@ -106,6 +130,11 @@ pub fn read_stream(
         for piece in delta["tool_calls"].as_array().into_iter().flatten() {
             add_piece(&mut turn.calls, piece);
         }
+    }
+    if !heard {
+        return Err(WireError::Read(
+            "the server sent no answer. The model may be busy or switched off".into(),
+        ));
     }
     Ok(turn)
 }

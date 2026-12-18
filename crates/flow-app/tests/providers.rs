@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flow_app::providers::{
-    clean_address, clear_key, find_key_with, keys_with, program_signed_in, save_key, statuses,
-    KeySource,
+    catalog_with, clean_address, clear_key, find_key_with, keys_with, parse_program_models,
+    program_signed_in, ready_for_plans, save_key, statuses, with_catalogs, KeySource, ModelInfo,
+    ProviderStatus,
 };
 use flow_app::{Settings, Vault};
 use flow_runner::Provider;
@@ -214,6 +215,40 @@ fn signed_in_to_codex_is_its_auth_file() {
 }
 
 #[test]
+fn signed_in_to_opencode_is_its_credentials_file_or_a_key_of_any_company() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        program_signed_in(Provider::OpenCode, Some(home.path()), no_env),
+        Some(false)
+    );
+
+    let data = home.path().join(".local").join("share").join("opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("auth.json"), "{}").unwrap();
+    assert_eq!(
+        program_signed_in(Provider::OpenCode, Some(home.path()), no_env),
+        Some(true)
+    );
+
+    // OpenCode runs on a key of whichever company the person has one from.
+    let other = tempfile::tempdir().unwrap();
+    for name in ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
+        let env = |asked: &str| (asked == name).then(|| "k".to_string());
+        assert_eq!(
+            program_signed_in(Provider::OpenCode, Some(other.path()), env),
+            Some(true),
+            "{name}"
+        );
+    }
+    // An empty value is not a key.
+    let empty = |asked: &str| (asked == "OPENAI_API_KEY").then(|| "  ".to_string());
+    assert_eq!(
+        program_signed_in(Provider::OpenCode, Some(other.path()), empty),
+        Some(false)
+    );
+}
+
+#[test]
 fn only_the_other_programs_can_be_signed_in_by_file() {
     assert_eq!(
         program_signed_in(Provider::Claude, None, no_env),
@@ -302,4 +337,186 @@ fn an_old_settings_file_gets_the_new_fields_filled_in() {
 
     assert!(settings.provider_addresses.is_empty());
     assert_eq!(settings.agent_context_tokens, 32_000);
+}
+
+#[test]
+fn a_paid_provider_cannot_list_its_models_without_a_key() {
+    let error = catalog_with(
+        &Settings::default(),
+        &Store::default(),
+        Provider::OpenAi,
+        no_env,
+    )
+    .unwrap_err();
+    assert!(error.contains("Save a key first"), "{error}");
+}
+
+#[test]
+fn a_program_that_starts_by_itself_gives_no_list() {
+    let error = catalog_with(
+        &Settings::default(),
+        &Store::default(),
+        Provider::Gemini,
+        no_env,
+    )
+    .unwrap_err();
+    assert!(error.contains("starts by itself"), "{error}");
+}
+
+#[test]
+fn openrouter_can_be_looked_through_before_a_key_is_saved() {
+    // Its list is public. Nothing listens at this address, so the answer is that
+    // it could not be reached, which is not the same as asking for a key.
+    let mut settings = Settings::default();
+    settings
+        .provider_addresses
+        .insert("openrouter".into(), "http://127.0.0.1:9/v1".into());
+    let error =
+        catalog_with(&settings, &Store::default(), Provider::OpenRouter, no_env).unwrap_err();
+    assert!(error.contains("Could not reach"), "{error}");
+    assert!(!error.contains("Save a key"), "{error}");
+}
+
+fn status(id: &str, reach: &'static str) -> ProviderStatus {
+    ProviderStatus {
+        id: id.into(),
+        reach,
+        installed: None,
+        signed_in: None,
+        needs_key: false,
+        has_key: false,
+        key_source: None,
+        address: None,
+        default_address: None,
+        custom_address: false,
+    }
+}
+
+#[test]
+fn a_provider_with_a_key_is_ready_for_a_plan_with_the_models_found() {
+    let mut settings = Settings::default();
+    settings
+        .provider_models
+        .insert("openrouter".into(), vec!["a/b:free".into(), "c/d".into()]);
+    let mut keyed = status("openrouter", "server");
+    keyed.needs_key = true;
+    keyed.has_key = true;
+    let mut keyless = status("openai", "server");
+    keyless.needs_key = true;
+    let ready = ready_for_plans(&settings, &[keyed, keyless]);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "openrouter");
+    assert_eq!(ready[0].models, ["a/b:free", "c/d"]);
+}
+
+#[test]
+fn only_a_few_models_of_a_provider_are_given_to_a_plan() {
+    let mut settings = Settings::default();
+    settings.provider_models.insert(
+        "openrouter".into(),
+        (0..100).map(|n| format!("m/{n}")).collect(),
+    );
+    let mut keyed = status("openrouter", "server");
+    keyed.needs_key = true;
+    keyed.has_key = true;
+    let ready = ready_for_plans(&settings, &[keyed]);
+    assert_eq!(ready[0].models.len(), 20);
+}
+
+#[test]
+fn a_local_server_counts_only_when_models_were_found_on_it() {
+    let mut settings = Settings::default();
+    settings
+        .provider_models
+        .insert("ollama".into(), vec!["llama3.1:8b".into()]);
+    let ready = ready_for_plans(
+        &settings,
+        &[status("ollama", "server"), status("lmstudio", "server")],
+    );
+    let ids: Vec<_> = ready.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["ollama"]);
+}
+
+#[test]
+fn a_program_counts_when_it_is_installed_and_signed_in() {
+    let mut ready_one = status("gemini", "program");
+    ready_one.installed = Some(true);
+    ready_one.signed_in = Some(true);
+    let mut not_signed = status("codex", "program");
+    not_signed.installed = Some(true);
+    not_signed.signed_in = Some(false);
+    let mut claude = status("claude", "program");
+    claude.installed = Some(true);
+    let ready = ready_for_plans(&Settings::default(), &[ready_one, not_signed, claude]);
+    let ids: Vec<_> = ready.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["gemini"]);
+}
+
+fn listed(id: &str) -> ModelInfo {
+    ModelInfo {
+        id: id.into(),
+        name: id.into(),
+        free: false,
+        tools: None,
+        context: None,
+        input_price: None,
+        output_price: None,
+    }
+}
+
+#[test]
+fn a_plan_is_given_each_providers_whole_list_to_check_names_against() {
+    let notes = vec![
+        flow_app::ProviderNote {
+            id: "openrouter".into(),
+            models: vec!["a/b".into()],
+            catalog: Vec::new(),
+        },
+        flow_app::ProviderNote {
+            id: "ollama".into(),
+            ..Default::default()
+        },
+    ];
+    let with = with_catalogs(notes, |provider| match provider {
+        Provider::OpenRouter => Ok(vec![listed("a/b"), listed("c/d:free")]),
+        _ => Err("Could not reach it.".to_string()),
+    });
+    assert_eq!(with[0].catalog, ["a/b", "c/d:free"]);
+    // What was found by hand stays, and a list that could not be had leaves the
+    // provider unchecked instead of failing the plan.
+    assert_eq!(with[0].models, ["a/b"]);
+    assert!(with[1].catalog.is_empty());
+}
+
+#[test]
+fn a_provider_the_app_does_not_know_is_left_alone() {
+    let notes = vec![flow_app::ProviderNote {
+        id: "nobody".into(),
+        ..Default::default()
+    }];
+    let with = with_catalogs(notes, |_| panic!("there is nothing to ask"));
+    assert!(with[0].catalog.is_empty());
+}
+
+#[test]
+fn a_programs_model_list_is_read_one_name_a_line() {
+    // `opencode models` prints company/model, one a line. Colour codes, blank
+    // lines, notices and doubles are not models.
+    let text = "\u{1b}[32manthropic/claude-sonnet-4-5\u{1b}[0m\n\
+                \n\
+                openrouter/qwen/qwen3-coder:free\n\
+                INFO  starting up\n\
+                openai/gpt-5\n\
+                openai/gpt-5\n\
+                Error: something broke\n\
+                just-a-word\n";
+    assert_eq!(
+        parse_program_models(text),
+        [
+            "anthropic/claude-sonnet-4-5",
+            "openrouter/qwen/qwen3-coder:free",
+            "openai/gpt-5"
+        ]
+    );
+    assert!(parse_program_models("").is_empty());
 }

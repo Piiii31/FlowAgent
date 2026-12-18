@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate, PlanView } from "../api";
-import { defaultTicks, pickKey, planSteps, riskyTicked, ticked } from "./plan";
+import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked } from "./plan";
 import type { Graph } from "./types";
 
 const graph: Graph = {
@@ -107,5 +107,43 @@ describe("the plan before approval", () => {
       edges: [],
     });
     expect(rows.map((row) => row.helpers)).toEqual([true, false]);
+  });
+});
+
+describe("whether a plan can be built without being read first", () => {
+  const description = { auto: [] as string[], browser: [] as string[] } as unknown as PlanView["description"];
+  const plain = {
+    problems: [] as string[],
+    description,
+    picks: [{ step: "research", id: "safe", why: "helps" }],
+    skills: [skill("safe")],
+    tools: [] as PlanView["tools"],
+  } as unknown as PlanView;
+
+  it("can, when nothing in it asks for a yes", () => {
+    expect(needsReading(plain)).toBeNull();
+  });
+
+  it("cannot when the plan lists problems", () => {
+    expect(needsReading({ ...plain, problems: ["No model is ready."] })).toMatch(/problems/i);
+  });
+
+  it("cannot when it uses Auto mode or the person's browser", () => {
+    expect(needsReading({ ...plain, description: { ...description, auto: ["edit"] } })).toMatch(/Auto mode or your browser/);
+    expect(needsReading({ ...plain, description: { ...description, browser: ["edit"] } })).toMatch(/browser/);
+  });
+
+  it("cannot when a skill that runs commands was found, since it is left for the person to choose", () => {
+    const risky = { ...plain, picks: view.picks, skills: view.skills } as PlanView;
+    expect(needsReading(risky)).toMatch(/skill/i);
+  });
+
+  it("cannot when a program has a setup line that is not the usual kind", () => {
+    const tool = {
+      step: "research",
+      id: "odd",
+      setup: [{ judged: "unusual" }],
+    } as unknown as PlanView["tools"][number];
+    expect(needsReading({ ...plain, tools: [tool] })).toMatch(/program/i);
   });
 });

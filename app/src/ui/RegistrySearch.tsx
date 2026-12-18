@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Found } from "../api";
 import { NameArt } from "./art";
 import { Field } from "./fields";
@@ -46,8 +46,13 @@ export function FoundList(props: { found: Found[]; onPick: (one: Found) => void 
  * leave the computer. Nothing is added from here: a pick goes to `onPick`, where
  * the person sees the settings and gives the key.
  */
-export function RegistrySearch(props: { onPick: (one: Found) => void }) {
-  const [query, setQuery] = useState("");
+export function RegistrySearch(props: {
+  onPick: (one: Found) => void;
+  start?: string;
+  /** This is the first way in, so it is not "or". */
+  first?: boolean;
+}) {
+  const [query, setQuery] = useState(props.start ?? "");
   const [found, setFound] = useState<Found[] | null>(null);
   const [looking, setLooking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +73,12 @@ export function RegistrySearch(props: { onPick: (one: Found) => void }) {
     );
   };
 
+  // Opened for a service by name, it looks for that at once.
+  useEffect(() => {
+    if (props.start?.trim()) look();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <>
       <form
@@ -76,7 +87,7 @@ export function RegistrySearch(props: { onPick: (one: Found) => void }) {
           if (query.trim() && !looking) look();
         }}
       >
-        <Field label="Or look one up by name">
+        <Field label={props.first ? "Look one up by name" : "Or look one up by name"}>
           <input
             className="field"
             placeholder="Gmail, Stripe, Jira…"

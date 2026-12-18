@@ -12,7 +12,7 @@ Checked against Claude Code 2.1.300 on Windows, model `haiku`, 2026-12-10.
 | the above + `--tools "" --disable-slash-commands` | 0 | 0 | 0 | ~4,700 |
 | the above + `--system-prompt`, git status and memory off | 0 | 0 | 0 | ~650 to 800 |
 
-**Decision:** every node runs isolated, with FlowAgent's own short system prompt. Logging in with a Claude subscription still works with these flags. `--bare` is not usable because it skips that login.
+**Decision:** every node runs isolated, with Noon's own short system prompt. Logging in with a Claude subscription still works with these flags. `--bare` is not usable because it skips that login.
 
 ## Verified behaviour
 

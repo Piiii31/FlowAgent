@@ -69,32 +69,89 @@ function needsIn(written: string): SkillNeed[] {
   });
 }
 
-/** Takes the requests for skills out of an answer: the app reads them, the
-    person does not have to. */
-export function splitSkills(text: string): { text: string; needs: SkillNeed[]; writing: boolean } {
-  if (!text.includes(ASK)) return { text, needs: [], writing: false };
+/** Takes the blocks that start with `open` alone on a line and end with `close` alone on a
+    line out of an answer. What is left is the answer without them. A block that is still being
+    written is dropped and reported as `writing`. A sentence that only names the tag is not one. */
+function takeBlocks(text: string, open: string, close: string): { text: string; blocks: string[]; writing: boolean } {
+  if (!text.includes(open)) return { text, blocks: [], writing: false };
   const kept: string[] = [];
-  const needs: SkillNeed[] = [];
+  const blocks: string[] = [];
   let block: string[] | null = null;
   let asked = false;
   for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
     const mark = line.trim();
     if (block === null) {
-      if (mark !== ASK) kept.push(line);
+      if (mark !== open) kept.push(line);
       else {
         block = [];
         asked = true;
       }
-    } else if (mark === ASKED) {
-      needs.push(...needsIn(block.join("\n")));
+    } else if (mark === close) {
+      blocks.push(block.join("\n"));
       block = null;
     } else if (!mark.startsWith("```")) {
       block.push(line);
     }
   }
-  // Only named in a sentence: the answer is left as it was.
-  if (!asked) return { text, needs: [], writing: false };
-  return { text: kept.join("\n").trim(), needs: needs.slice(0, MOST_NEEDS), writing: block !== null };
+  if (!asked) return { text, blocks: [], writing: false };
+  return { text: kept.join("\n").trim(), blocks, writing: block !== null };
+}
+
+/** Takes the requests for skills out of an answer: the app reads them, the
+    person does not have to. */
+export function splitSkills(text: string): { text: string; needs: SkillNeed[]; writing: boolean } {
+  const taken = takeBlocks(text, ASK, ASKED);
+  const needs = taken.blocks.flatMap(needsIn).slice(0, MOST_NEEDS);
+  return { text: taken.text, needs, writing: taken.writing };
+}
+
+/** A step that needs a way into a service, as the model asks for it. */
+export interface ConnectorNeed {
+  step: string;
+  /** The service as people say it: Gmail, Slack. */
+  service: string;
+  /** A few words for what the step does with it. */
+  for: string;
+}
+
+/** Takes the requests for connectors out of an answer. */
+export function splitConnectors(text: string): { text: string; needs: ConnectorNeed[]; writing: boolean } {
+  const taken = takeBlocks(text, "<connectors-needed>", "</connectors-needed>");
+  const needs = taken.blocks.flatMap((written) => {
+    const word = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    return listIn(written).flatMap((item) => {
+      const step = word(item.step);
+      const service = word(item.service);
+      return step && service ? [{ step, service, for: word(item.for) }] : [];
+    });
+  });
+  return { text: taken.text, needs: needs.slice(0, MOST_NEEDS), writing: taken.writing };
+}
+
+/** Takes the requests for a key out of an answer. Only a provider's own name is kept, in lower
+    case: what the app does with it is to open its Settings, so nothing else may pass. */
+export function splitKeys(text: string): { text: string; providers: string[]; writing: boolean } {
+  const taken = takeBlocks(text, "<key-needed>", "</key-needed>");
+  const providers = new Set<string>();
+  for (const written of taken.blocks) {
+    for (const item of listIn(written)) {
+      const name = typeof item.provider === "string" ? item.provider.trim().toLowerCase() : "";
+      if (/^[a-z0-9][a-z0-9_-]{1,30}$/.test(name)) providers.add(name);
+    }
+  }
+  return { text: taken.text, providers: [...providers], writing: taken.writing };
+}
+
+/** The objects in what the model wrote: one object or a list of them, anything else is nothing. */
+function listIn(written: string): Record<string, unknown>[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(written);
+  } catch {
+    return [];
+  }
+  const items = Array.isArray(value) ? value : [value];
+  return items.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item));
 }
 
 /** What the button on a step says to Claude. */

@@ -80,7 +80,7 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
           }
         >
           <p>
-            This is TokenEconomizer, open-source code from Microsoft (MIT licence). FlowAgent downloads one fixed
+            This is TokenEconomizer, open-source code from Microsoft (MIT licence). Noon downloads one fixed
             version, under 1 MB, from GitHub. It needs Python 3.10 or newer.
           </p>
           <ul className="saver-list">
@@ -94,7 +94,7 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
             <li>It does not change files in your project folder. What it learns stays on this computer.</li>
           </ul>
           <p className="hint">
-            Microsoft measured 18–31% fewer tokens on repeated coding tasks with all its parts. FlowAgent uses two of
+            Microsoft measured 18–31% fewer tokens on repeated coding tasks with all its parts. Noon uses two of
             them, so expect less, and nothing at first.
           </p>
         </Dialog>

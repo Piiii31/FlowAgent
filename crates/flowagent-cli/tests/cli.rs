@@ -227,7 +227,7 @@ fn installed_skills_of_a_project_are_listed() {
     ]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
-        out.stdout.contains("by-hand") && out.stdout.contains("not installed by FlowAgent"),
+        out.stdout.contains("by-hand") && out.stdout.contains("not installed by Noon"),
         "{}",
         out.stdout
     );
@@ -456,4 +456,56 @@ fn the_tool_server_entry_needs_its_folder_and_its_line() {
     let out = bin(&["tool-mcp", "--name", "x"]);
     assert_ne!(out.code, 0);
     assert!(out.stderr.contains("--dir"), "{}", out.stderr);
+}
+
+const N8N_DAILY: &str = "../flow-app/tests/fixtures/n8n/daily_report.json";
+
+#[test]
+fn import_writes_a_flow_that_checks_and_says_what_it_needs() {
+    let out_dir = tempfile::tempdir().unwrap();
+    let folder = out_dir.path().to_string_lossy().into_owned();
+    let out = bin(&["import", N8N_DAILY, "-o", &folder]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("Daily sales report"), "{}", out.stdout);
+    assert!(out.stdout.contains("Needs: Gmail"), "{}", out.stdout);
+    assert!(out.stdout.contains("every day at 9:00"), "{}", out.stdout);
+    let written = out_dir.path().join("daily-sales-report.md");
+    assert!(written.is_file(), "{}", out.stdout);
+    let checked = bin(&["check", &written.to_string_lossy()]);
+    assert_eq!(checked.code, 0, "{}{}", checked.stdout, checked.stderr);
+}
+
+#[test]
+fn import_never_overwrites_a_file() {
+    let out_dir = tempfile::tempdir().unwrap();
+    let folder = out_dir.path().to_string_lossy().into_owned();
+    assert_eq!(bin(&["import", N8N_DAILY, "-o", &folder]).code, 0);
+    let again = bin(&["import", N8N_DAILY, "-o", &folder]);
+    assert_eq!(again.code, 2);
+    assert!(again.stderr.contains("already exists"), "{}", again.stderr);
+}
+
+#[test]
+fn import_refuses_what_is_not_an_n8n_workflow() {
+    let (dir, path) = temp_flow("hello");
+    let out = bin(&["import", &path]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("n8n"), "{}", out.stderr);
+    drop(dir);
+}
+
+#[test]
+fn import_keeps_terminal_codes_from_the_file_off_the_screen() {
+    let text = r#"{"name":"\u001b[31mRED","nodes":[{"name":"A\u001b]0;x\u0007","type":"n8n-nodes-base.slack","parameters":{"operation":"get"}}],"connections":{}}"#;
+    let (dir, path) = temp_flow(text);
+    let out_dir = tempfile::tempdir().unwrap();
+    let folder = out_dir.path().to_string_lossy().into_owned();
+    let out = bin(&["import", &path, "-o", &folder]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        !out.stdout.contains('\u{1b}') && !out.stderr.contains('\u{1b}'),
+        "{:?}",
+        out.stdout
+    );
+    drop(dir);
 }

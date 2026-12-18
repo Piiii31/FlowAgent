@@ -11,7 +11,7 @@ export function StepGuards(props: { node: AgentNode; onPatch: (patch: Partial<Ag
     <>
       <Field
         label="Most turns this step may take"
-        hint="A turn is one answer from Claude, with or without tools. Empty means as many as it needs."
+        hint="A turn is one answer from the model, with or without tools. Empty means as many as it needs."
       >
         <NumberField
           label="Most turns this step may take"

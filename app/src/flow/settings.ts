@@ -33,7 +33,7 @@ export interface Settings {
   unattendedWaitMinutes: number;
   /** Where a provider is, by its name, when it is not where it usually is. */
   providerAddresses: Record<string, string>;
-  /** How much a model run by FlowAgent can read at once, in tokens. */
+  /** How much a model run by Noon can read at once, in tokens. */
   agentContextTokens: number;
   /** Prices set by hand, by `provider:model`, in dollars for a million tokens. */
   modelPrices: Record<string, { input: number; output: number }>;

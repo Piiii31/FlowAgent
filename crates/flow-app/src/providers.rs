@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use flow_agent::cli::find_program;
 use flow_agent::probe;
-pub use flow_agent::probe::{Tested, ToolSkill};
-use flow_agent::{AgentEngine, AnyEngine, Keys, Memory, Prices};
+pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
+use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices};
 use flow_runner::{ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
-use crate::{Keychain, Settings, Vault};
+use crate::{Keychain, ProviderNote, Settings, Vault};
 
 /// Where a key was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,9 +65,9 @@ pub fn find_key_with(
     Some((key, KeySource::Environment))
 }
 
-/// Saves a key for a provider. It is kept as it is, so nothing in it may break
-/// a header.
-pub fn save_key(vault: &dyn Vault, provider: Provider, key: &str) -> Result<(), String> {
+/// A key as it will be kept: trimmed, and with nothing in it that could break a
+/// header.
+pub(crate) fn check_key(key: &str) -> Result<&str, String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("Paste the key first.".into());
@@ -77,7 +77,13 @@ pub fn save_key(vault: &dyn Vault, provider: Provider, key: &str) -> Result<(), 
             "That does not look like a key: it has spaces or lines in it. Copy it again.".into(),
         );
     }
-    vault.set(&key_name(provider), key)
+    Ok(key)
+}
+
+/// Saves a key for a provider. It is kept as it is, so nothing in it may break
+/// a header.
+pub fn save_key(vault: &dyn Vault, provider: Provider, key: &str) -> Result<(), String> {
+    vault.set(&key_name(provider), check_key(key)?)
 }
 
 /// Forgets the saved key. A key in the environment is not ours to remove.
@@ -171,6 +177,38 @@ pub fn program_signed_in(
                 .is_some_and(|folder| Path::new(&folder).join("auth.json").is_file());
             Some(own || there(".codex", "auth.json"))
         }
+        Provider::OpenCode => {
+            // It runs on a key of whichever company the person has one from.
+            const KEYS: [&str; 9] = [
+                "OPENCODE_API_KEY",
+                "OPENROUTER_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_GENERATIVE_AI_API_KEY",
+                "GROQ_API_KEY",
+                "DEEPSEEK_API_KEY",
+                "MISTRAL_API_KEY",
+            ];
+            let own = env("XDG_DATA_HOME")
+                .filter(|folder| !folder.is_empty())
+                .is_some_and(|folder| {
+                    Path::new(&folder)
+                        .join("opencode")
+                        .join("auth.json")
+                        .is_file()
+                });
+            Some(
+                own || KEYS.iter().any(|name| has(name))
+                    || home.is_some_and(|home| {
+                        home.join(".local")
+                            .join("share")
+                            .join("opencode")
+                            .join("auth.json")
+                            .is_file()
+                    }),
+            )
+        }
         _ => None,
     }
 }
@@ -180,7 +218,7 @@ pub fn program_signed_in(
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
     pub id: String,
-    /// `program` for one that FlowAgent starts, `server` for one it asks.
+    /// `program` for one that Noon starts, `server` for one it asks.
     pub reach: &'static str,
     /// For a program: whether it was found.
     pub installed: Option<bool>,
@@ -215,7 +253,9 @@ pub fn statuses(
             let server = provider.reach() == Reach::Server;
             let installed = match provider {
                 Provider::Claude => Some(settings.claude_program().is_ok()),
-                Provider::Gemini | Provider::Codex => Some(find_program(provider).is_ok()),
+                Provider::Gemini | Provider::Codex | Provider::OpenCode => {
+                    Some(find_program(provider).is_ok())
+                }
                 _ => None,
             };
             let address = address_of(settings, provider);
@@ -236,6 +276,57 @@ pub fn statuses(
             }
         })
         .collect()
+}
+
+/// How many models of one provider a plan is told about.
+const MODELS_IN_A_PLAN: usize = 20;
+
+/// The other providers a plan may give a step to: a program that is installed and
+/// signed in, a server with a key, or one on this computer where models were
+/// found. Claude has its own place and is left out.
+pub fn ready_for_plans(settings: &Settings, statuses: &[ProviderStatus]) -> Vec<ProviderNote> {
+    statuses
+        .iter()
+        .filter(|status| status.id != Provider::Claude.id())
+        .filter(|status| {
+            let found = settings
+                .provider_models
+                .get(&status.id)
+                .is_some_and(|models| !models.is_empty());
+            match status.reach {
+                "program" => status.installed == Some(true) && status.signed_in == Some(true),
+                _ if status.needs_key => status.has_key,
+                // On this computer: only where something was found, as it is running.
+                _ => found,
+            }
+        })
+        .map(|status| ProviderNote {
+            id: status.id.clone(),
+            models: settings
+                .provider_models
+                .get(&status.id)
+                .map(|models| models.iter().take(MODELS_IN_A_PLAN).cloned().collect())
+                .unwrap_or_default(),
+            catalog: Vec::new(),
+        })
+        .collect()
+}
+
+/// Gives each provider in a plan its whole list of models, so that a model a step names
+/// can be checked against it. A list that cannot be had leaves that provider unchecked.
+pub fn with_catalogs(
+    mut notes: Vec<ProviderNote>,
+    fetch: impl Fn(Provider) -> Result<Vec<ModelInfo>, String>,
+) -> Vec<ProviderNote> {
+    for note in &mut notes {
+        let Some(provider) = Provider::ALL.into_iter().find(|p| p.id() == note.id) else {
+            continue;
+        };
+        if let Ok(list) = fetch(provider) {
+            note.catalog = list.into_iter().map(|model| model.id).collect();
+        }
+    }
+    notes
 }
 
 /// [`statuses`] with the real keychain and environment.
@@ -271,23 +362,159 @@ pub fn engine_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyEng
     AnyEngine::new(claude, agent_engine(data, settings, Keychain))
 }
 
+/// The chat for any model: Claude Code for Claude, the other companies' programs for
+/// Gemini and Codex, and Noon's own agent for the rest.
+pub fn chat_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyChat {
+    AnyChat::new(claude, agent_engine(data, settings, Keychain))
+}
+
+/// What the names in the output of `opencode models` are: one `company/model` a line.
+/// Colour codes, blank lines, notices and doubles are not models.
+pub fn parse_program_models(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = without_colors(line);
+        let name = line.trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            continue;
+        }
+        let named = name
+            .split_once('/')
+            .is_some_and(|(company, model)| !company.is_empty() && !model.is_empty());
+        if named && !found.iter().any(|seen| seen == name) {
+            found.push(name.to_string());
+        }
+    }
+    found
+}
+
+/// Text without the colour codes a terminal program writes.
+fn without_colors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            // A code ends with a letter.
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The models a program lists itself, when it can: OpenCode prints them. Gemini
+/// and Codex do not, so those get the message that says so.
+fn program_models(provider: Provider) -> Result<Vec<String>, String> {
+    if provider != Provider::OpenCode {
+        return Err(format!(
+            "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
+            provider.id()
+        ));
+    }
+    let program = find_program(provider)?;
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("models")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start OpenCode: {error}"))?;
+    let mut stdout = child.stdout.take().ok_or("OpenCode gave no output.")?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        bytes
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > std::time::Duration::from_secs(20) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("OpenCode took too long to list its models.".into());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(error) => return Err(format!("Could not read OpenCode: {error}")),
+        }
+    }
+    let bytes = reader.join().unwrap_or_default();
+    let models = parse_program_models(&String::from_utf8_lossy(&bytes));
+    if models.is_empty() {
+        return Err("OpenCode listed no models. Run opencode auth login first.".into());
+    }
+    Ok(models)
+}
+
 /// What a server offers, to pick a model from.
 pub fn models_of(
     settings: &Settings,
     vault: &dyn Vault,
     provider: Provider,
 ) -> Result<Vec<String>, String> {
-    let address = address_of(settings, provider).ok_or_else(|| {
-        format!(
-            "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
-            provider.id()
-        )
-    })?;
+    let Some(address) = address_of(settings, provider) else {
+        return program_models(provider);
+    };
     let key = find_key_with(vault, provider, from_environment).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() {
         return Err("Save a key first.".into());
     }
     probe::list_models(provider, &address, key.as_deref())
+}
+
+/// What a server offers, with what is known of each model: a name, whether it
+/// costs anything, whether it takes tools, its price. OpenRouter's list is public,
+/// so it can be looked through before a key is saved.
+pub fn catalog_with(
+    settings: &Settings,
+    vault: &dyn Vault,
+    provider: Provider,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<ModelInfo>, String> {
+    let Some(address) = address_of(settings, provider) else {
+        // A program that lists its own models has no more to say about each.
+        return Ok(program_models(provider)?
+            .into_iter()
+            .map(|id| ModelInfo {
+                name: id.clone(),
+                id,
+                free: false,
+                tools: None,
+                context: None,
+                input_price: None,
+                output_price: None,
+            })
+            .collect());
+    };
+    let key = find_key_with(vault, provider, env).map(|(key, _)| key);
+    if provider.needs_key() && key.is_none() && provider != Provider::OpenRouter {
+        return Err("Save a key first.".into());
+    }
+    probe::catalog(provider, &address, key.as_deref())
+}
+
+/// [`catalog_with`] with the real environment.
+pub fn catalog_of(
+    settings: &Settings,
+    vault: &dyn Vault,
+    provider: Provider,
+) -> Result<Vec<ModelInfo>, String> {
+    catalog_with(settings, vault, provider, from_environment)
 }
 
 /// Asks a model to use a tool, to learn whether it can.
@@ -302,7 +529,7 @@ pub fn test_of(
         return Err("Choose a model to test.".into());
     }
     let address = address_of(settings, provider)
-        .ok_or_else(|| "Only models FlowAgent runs itself can be tested here.".to_string())?;
+        .ok_or_else(|| "Only models Noon runs itself can be tested here.".to_string())?;
     let key = find_key_with(vault, provider, from_environment).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() {
         return Err("Save a key first.".into());

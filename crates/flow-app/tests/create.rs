@@ -2,8 +2,8 @@ use std::fs;
 use std::sync::Mutex;
 
 use flow_app::{
-    available_skills, changed_flow, propose, Conversation, CreateError, CreateOptions,
-    ProposeRequest,
+    available_skills, changed_flow, newly_unlisted, propose, providers_named, unlisted_models,
+    Conversation, CreateError, CreateOptions, ProposeRequest, ProviderNote,
 };
 use flow_runner::{Browser, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session};
 use serde_json::json;
@@ -91,6 +91,7 @@ fn request(message: &str) -> ProposeRequest {
         skills: vec![("pdf".into(), "Reads PDF files".into())],
         connectors: Vec::new(),
         about_connectors: Default::default(),
+        providers: Vec::new(),
         workdir: std::env::temp_dir(),
     }
 }
@@ -588,5 +589,315 @@ async fn claude_is_told_what_a_chosen_app_offers() {
     assert!(
         prompt.contains("customers is their app Customers, with list_customers (reads)"),
         "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn claude_is_told_how_a_step_names_a_model_of_another_provider() {
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&request("write a post"), &engine).await.unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    assert!(prompt.contains("provider:model"), "{prompt}");
+    assert!(prompt.contains("openrouter:"), "{prompt}");
+    // With nothing set up, it must not choose a provider the person cannot use.
+    assert!(prompt.contains("no other provider"), "{prompt}");
+}
+
+#[tokio::test]
+async fn claude_is_told_which_other_providers_are_ready() {
+    let mut chosen = request("write a post");
+    chosen.providers = vec![ProviderNote {
+        id: "openrouter".into(),
+        models: vec![
+            "google/gemini-2.5-flash".into(),
+            "meta-llama/llama-3.3-70b-instruct:free".into(),
+        ],
+        ..Default::default()
+    }];
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&chosen, &engine).await.unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    assert!(prompt.contains("openrouter"), "{prompt}");
+    assert!(prompt.contains("google/gemini-2.5-flash"), "{prompt}");
+    assert!(prompt.contains(":free"), "{prompt}");
+    assert!(!prompt.contains("no other provider"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_result_that_is_not_text_is_saved_as_a_file_and_named_so_that_it_can_be_shown() {
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&request("make a picture of a cat"), &engine)
+        .await
+        .unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    assert!(prompt.contains("a picture, a video, a sound"), "{prompt}");
+    assert!(prompt.contains("path on a line of its own"), "{prompt}");
+    // A step that draws needs something that can, which is looked for like any other tool.
+    assert!(
+        prompt.contains("step that makes a picture or a video"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn the_model_of_a_step_is_chosen_by_its_job_and_not_by_habit() {
+    let mut chosen = request("write a post");
+    chosen.providers = vec![
+        ProviderNote {
+            id: "opencode".into(),
+            ..Default::default()
+        },
+        ProviderNote {
+            id: "ollama".into(),
+            models: vec!["llama3.1:8b".into()],
+            ..Default::default()
+        },
+        ProviderNote {
+            id: "openrouter".into(),
+            models: vec!["qwen/qwen3-coder:free".into()],
+            ..Default::default()
+        },
+    ];
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&chosen, &engine).await.unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    // Each provider says what it is good for, so that a model is picked for its job.
+    assert!(
+        prompt.contains("Choose each step's model by its job"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("opencode: a coding program with its own sign-in"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("ollama: models on this computer"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("openrouter: many companies' models"),
+        "{prompt}"
+    );
+    // Claude is one choice among the ready ones, and is not kept for the hard steps.
+    assert!(prompt.contains("Claude (haiku, sonnet, opus)"), "{prompt}");
+    assert!(!prompt.contains("Keep Claude"), "{prompt}");
+    // The plan says why, in a few words, so that a person can disagree.
+    assert!(prompt.contains("say why"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_change_asks_again_with_the_same_providers() {
+    let mut chosen = request("write a post");
+    chosen.providers = vec![ProviderNote {
+        id: "groq".into(),
+        ..Default::default()
+    }];
+    let engine = scripted(&[answer(GOOD), answer(GOOD)]);
+    let first = ask(&chosen, &engine).await.unwrap();
+    chosen.conversation = Some(first.conversation);
+    chosen.message = "make it cheaper".into();
+    ask(&chosen, &engine).await.unwrap();
+    assert!(engine.asked()[1].prompt.contains("groq"));
+}
+
+#[tokio::test]
+async fn a_step_on_a_model_of_another_provider_is_a_usable_plan() {
+    let flow = with(
+        "{ id: a, type: agent, model: \"openrouter:meta-llama/llama-3.3-70b-instruct:free\", prompt: write }",
+        "",
+    );
+    let engine = scripted(&[answer(&flow)]);
+    let proposal = ask(&request("write a post"), &engine).await.unwrap();
+    assert!(proposal
+        .markdown
+        .contains("openrouter:meta-llama/llama-3.3-70b-instruct:free"));
+}
+
+#[tokio::test]
+async fn claude_is_told_to_look_for_a_tool_the_person_names() {
+    let engine = scripted(&[answer(GOOD)]);
+    ask(&request("make videos with higgsfield"), &engine)
+        .await
+        .unwrap();
+    let prompt = &engine.asked()[0].prompt;
+    assert!(
+        prompt.contains("names a tool, service or product"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("search words"), "{prompt}");
+}
+
+/// A provider whose whole list is known, as OpenRouter's is.
+fn listing(id: &str, names: &[&str]) -> ProviderNote {
+    ProviderNote {
+        id: id.into(),
+        catalog: names.iter().map(|name| name.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn on(model: &str) -> String {
+    with(
+        &format!("{{ id: a, type: agent, model: \"{model}\", prompt: write }}"),
+        "",
+    )
+}
+
+fn openrouter() -> ProposeRequest {
+    let mut chosen = request("write a post");
+    chosen.providers = vec![listing(
+        "openrouter",
+        &[
+            "google/gemini-2.5-flash",
+            "google/gemma-3-27b-it:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+        ],
+    )];
+    chosen
+}
+
+#[tokio::test]
+async fn a_model_the_provider_does_not_list_is_corrected_once_with_the_close_names() {
+    let engine = scripted(&[
+        answer(&on("openrouter:google/gemini-2.5-flas")),
+        answer(&on("openrouter:google/gemini-2.5-flash")),
+    ]);
+    let proposal = ask(&openrouter(), &engine).await.unwrap();
+
+    let asked = engine.asked();
+    assert_eq!(asked.len(), 2);
+    let again = &asked[1].prompt;
+    assert!(
+        again.contains("openrouter:google/gemini-2.5-flas"),
+        "{again}"
+    );
+    assert!(again.contains("google/gemini-2.5-flash"), "{again}");
+    assert!(matches!(&asked[1].session, Session::Resume(_)));
+    // The corrected flow is the plan, and says nothing against itself.
+    assert!(proposal
+        .markdown
+        .contains("openrouter:google/gemini-2.5-flash\""));
+    assert!(proposal.warnings.is_empty(), "{:?}", proposal.warnings);
+}
+
+#[tokio::test]
+async fn a_model_that_stays_unlisted_is_a_warning_and_not_a_failure() {
+    let engine = scripted(&[
+        answer(&on("openrouter:made/up")),
+        answer(&on("openrouter:made/up")),
+    ]);
+    let proposal = ask(&openrouter(), &engine).await.unwrap();
+
+    // One correction, not a loop: the person decides what to do with it.
+    assert_eq!(engine.asked().len(), 2);
+    assert_eq!(proposal.warnings.len(), 1);
+    let said = &proposal.warnings[0];
+    assert!(said.contains("`a`"), "{said}");
+    assert!(said.contains("openrouter:made/up"), "{said}");
+}
+
+#[tokio::test]
+async fn models_that_are_listed_cost_no_second_question() {
+    for model in [
+        "openrouter:google/gemma-3-27b-it:free",
+        // A way of routing a listed model, not a model of its own.
+        "openrouter:google/gemini-2.5-flash:nitro",
+        "openrouter:google/gemini-2.5-flash:online",
+        // The provider's own choice.
+        "openrouter:",
+        // Not a provider with a list: nothing to check against.
+        "haiku",
+        "claude:sonnet",
+        "gemini:gemini-2.5-pro",
+    ] {
+        let engine = scripted(&[answer(&on(model))]);
+        let proposal = ask(&openrouter(), &engine).await.unwrap();
+        assert_eq!(engine.asked().len(), 1, "{model}");
+        assert!(proposal.warnings.is_empty(), "{model}");
+    }
+}
+
+#[tokio::test]
+async fn a_provider_whose_list_is_not_known_is_not_checked() {
+    let mut chosen = request("write a post");
+    chosen.providers = vec![listing("openrouter", &[])];
+    let engine = scripted(&[answer(&on("openrouter:anything/at-all"))]);
+    let proposal = ask(&chosen, &engine).await.unwrap();
+    assert_eq!(engine.asked().len(), 1);
+    assert!(proposal.warnings.is_empty());
+}
+
+#[test]
+fn ollama_without_a_tag_means_the_latest() {
+    let providers = vec![listing("ollama", &["llama3.1:latest", "qwen2.5:7b"])];
+    let flow = |model: &str| flow_core::parse(&on(model)).unwrap();
+    assert!(unlisted_models(&flow("ollama:llama3.1"), &providers).is_empty());
+    assert!(unlisted_models(&flow("ollama:qwen2.5:7b"), &providers).is_empty());
+    let missing = unlisted_models(&flow("ollama:qwen2.5:72b"), &providers);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].close, vec!["qwen2.5:7b".to_string()]);
+}
+
+#[test]
+fn every_place_a_step_names_a_model_is_looked_at() {
+    let providers = vec![listing("openrouter", &["a/real"])];
+    let text = "---\nflowagent: 1\nname: Many\n---\n```flow\nnodes:\n\
+        \x20 - { id: s, type: split, model: \"openrouter:s/split\" }\n\
+        \x20 - { id: d, type: debate, judge_model: \"openrouter:d/judge\", participants: [{ model: \"openrouter:d/one\" }, { model: \"openrouter:a/real\" }] }\n\
+        \x20 - { id: m, type: merge, model: \"openrouter:m/merge\" }\n\
+        \x20 - { id: l, type: loop, max_iterations: 2, until: done, body: { nodes: [ { id: inner, type: agent, model: \"openrouter:l/inner\", prompt: hi } ], edges: [] } }\n\
+        ```\n";
+    let flow = flow_core::parse(text).expect("the flow parses");
+    let found = unlisted_models(&flow, &providers);
+    let mut seen: Vec<(String, String)> = found
+        .iter()
+        .map(|found| (found.step.clone(), found.model.clone()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("d".to_string(), "openrouter:d/judge".to_string()),
+            ("d".to_string(), "openrouter:d/one".to_string()),
+            ("inner".to_string(), "openrouter:l/inner".to_string()),
+            ("m".to_string(), "openrouter:m/merge".to_string()),
+            ("s".to_string(), "openrouter:s/split".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn the_providers_a_flow_names_are_found_once_each_and_claude_is_not_one() {
+    let text = "---\nflowagent: 1\nname: Many\n---\n```flow\nnodes:\n\
+        \x20 - { id: a, type: agent, model: \"openrouter:x/y\", prompt: hi }\n\
+        \x20 - { id: b, type: agent, model: \"openrouter:z/w\", prompt: hi }\n\
+        \x20 - { id: c, type: agent, model: \"ollama:llama3.1\", prompt: hi }\n\
+        \x20 - { id: d, type: agent, model: haiku, prompt: hi }\n\
+        \x20 - { id: e, type: agent, model: \"claude:opus\", prompt: hi }\n\
+        \x20 - { id: f, type: agent, prompt: hi }\n\
+        ```\n";
+    let flow = flow_core::parse(text).unwrap();
+    assert_eq!(providers_named(&flow), ["ollama", "openrouter"]);
+}
+
+#[test]
+fn a_change_is_only_blamed_for_the_models_it_adds() {
+    let providers = vec![listing("openrouter", &["a/real"])];
+    let had = flow_core::parse(&on("openrouter:old/gone")).unwrap();
+    // The same step on the same name as before is not this change's doing.
+    let same = flow_core::parse(&on("openrouter:old/gone")).unwrap();
+    assert!(newly_unlisted(&same, &had, &providers).is_empty());
+    // A different name on it is, and so is a listed one that is not.
+    let other = flow_core::parse(&on("openrouter:new/gone")).unwrap();
+    let found = newly_unlisted(&other, &had, &providers);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].model, "openrouter:new/gone");
+    // A listed name is fine, and the first sentence is for the person to read.
+    let good = flow_core::parse(&on("openrouter:a/real")).unwrap();
+    assert!(newly_unlisted(&good, &had, &providers).is_empty());
+    let said = found[0].problem();
+    assert!(
+        said.contains("`a`") && said.contains("openrouter:new/gone"),
+        "{said}"
     );
 }

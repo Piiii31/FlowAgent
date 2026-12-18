@@ -1,6 +1,6 @@
 //! Adding a tool: the code at one commit, then its setup lines, one program at
 //! a time. A tool is marked ready only when all of it went well, and the mark
-//! is written by FlowAgent, never taken from the repository.
+//! is written by Noon, never taken from the repository.
 
 use std::fs;
 use std::path::{Path, PathBuf};

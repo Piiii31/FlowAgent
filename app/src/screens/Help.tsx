@@ -12,6 +12,7 @@ import {
   Share2,
   Sparkles,
   Workflow,
+  WorkflowDuo,
   Zap,
   type IconType,
 } from "../ui/icons";
@@ -28,6 +29,7 @@ const TOPIC_ART: Record<string, [IconType, Tone]> = {
   models: [Cpu, "lime"],
   run: [Play, "lime"],
   skills: [Puzzle, "lime"],
+  n8n: [WorkflowDuo, "amber"],
   share: [Share2, "rose"],
   money: [Zap, "amber"],
   wrong: [CircleAlert, "amber"],
@@ -46,7 +48,7 @@ function wordArt(word: string): [IconType, Tone] {
 const STARTS: { title: string; say: string; art: ReactNode }[] = [
   {
     title: "Say what you want",
-    say: "Open Flow. On the empty canvas, write what should happen and press Build it with Claude.",
+    say: "Open Flow. On the empty canvas, write what should happen and press Build it with AI.",
     art: <SayArt />,
   },
   {
@@ -56,7 +58,7 @@ const STARTS: { title: string; say: string; art: ReactNode }[] = [
   },
   {
     title: "Press Run",
-    say: "Claude does the steps in order. Read the answers under Results. Runs keeps them all.",
+    say: "The model does the steps in order. Read the answers under Results. Runs keeps them all.",
     art: <RunArt />,
   },
 ];
@@ -79,7 +81,7 @@ export function Help(props: { onHints: () => void; onGo: (place: Place) => void 
       <header className="help-top">
         <div>
           <h1 className="screen-title">Help</h1>
-          <p className="page-lead">What FlowAgent does, and how to do it.</p>
+          <p className="page-lead">What Noon does, and how to do it.</p>
         </div>
         <button type="button" className="btn" onClick={props.onHints}>
           Show hints again
@@ -101,9 +103,9 @@ export function Help(props: { onHints: () => void; onGo: (place: Place) => void 
         <>
           <section className="help-hero">
             <div>
-              <h2>A flow is a list of jobs for Claude</h2>
+              <h2>A flow is a list of jobs for an AI model</h2>
               <p>
-                You draw what should happen, and in what order. Claude does each job and hands its answer to the
+                You draw what should happen, and in what order. The model does each job and hands its answer to the
                 next one.
               </p>
             </div>

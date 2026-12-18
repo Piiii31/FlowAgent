@@ -13,7 +13,26 @@ export function finalSteps(graph: Graph): string[] {
 
 export type Fix = "settings" | "login" | "limit" | "retry" | "token" | "provider" | "program";
 
-const KNOWN: [RegExp, Fix, string][] = [
+type Words = string | ((found: RegExpMatchArray) => string);
+
+/** What another company's server said goes first: it is not Claude's trouble. */
+const KNOWN: [RegExp, Fix, Words][] = [
+  [
+    /^(\w+) rate limit reached/i,
+    "retry",
+    (found) => `${found[1]} says you have asked too often. Wait a minute and run it again, or choose another model.`,
+  ],
+  [/^(\w+) is overloaded/i, "retry", (found) => `${found[1]} is busy right now. Run it again in a minute, or choose another model.`],
+  [
+    /^(\w+) says (.+?) cannot use tools/i,
+    "provider",
+    (found) => `${found[2]} cannot use tools, and this step needs them. Choose a model marked “Tools”, or give it a step that only writes.`,
+  ],
+  [/no credits left on this key/i, "provider", "There are no credits left on this key. Add credits, or choose a free model."],
+  [/^(\w+) has no model called (.+?)\./i, "provider", (found) => `${found[1]} has no model called ${found[2]}. Choose another one.`],
+  [/with your privacy settings/i, "provider", "The provider will not use this model with your privacy settings. Change them there, or choose another model."],
+  [/the step took \d+ turns and was not finished/i, "retry", "The model did not finish: it kept trying. Run it again, or choose a stronger model."],
+  [/did not answer in the shape that was asked for/i, "retry", "The app could not read the model's answer. Run it again, or choose a stronger model."],
   [/could not find `claude`|could not start claude/i, "settings", "Claude Code could not be started."],
   [/\/login|not logged in|invalid api key|authentication_error/i, "login", "Claude Code is not signed in."],
   [/over its budget|budget is used up/i, "limit", "The spending limit was reached."],
@@ -22,17 +41,34 @@ const KNOWN: [RegExp, Fix, string][] = [
   [/overloaded|rate.?limit|API Error: (429|5\d\d)/i, "retry", "Claude is busy, or a usage limit was reached."],
   [/GitHub's limit for requests/i, "token", "GitHub's limit for requests is used up."],
   [
-    /no API key for|refused the key|could not reach the server|(Gemini|Codex) CLI is not installed/i,
+    /no API key for|refused the key|could not reach the server|(Gemini CLI|Codex CLI|OpenCode) is not installed/i,
     "provider",
     "The model for this step is not ready.",
   ],
   [/uses the tool `[^`]+`, which is not installed/i, "program", "A program from GitHub is not installed yet."],
 ];
 
+/** What to copy when something failed, for someone who is asked for help. No keys are in it: none
+    is ever in an error. */
+export function errorDetails(one: { flow: string; step?: string; model?: string; message: string }): string {
+  return [
+    `Flow: ${one.flow}`,
+    one.step ? `Step: ${one.step}` : "",
+    one.model ? `Model: ${one.model}` : "",
+    "What was said:",
+    one.message.trim(),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** A failure in plain words, and what can be done about it. */
 export function explain(message: string): { title: string; fix?: Fix } {
-  const found = KNOWN.find(([pattern]) => pattern.test(message));
-  return found ? { title: found[2], fix: found[1] } : { title: message };
+  for (const [pattern, fix, words] of KNOWN) {
+    const found = message.match(pattern);
+    if (found) return { title: typeof words === "string" ? words : words(found), fix };
+  }
+  return { title: message };
 }
 
 const OVER = ["done", "skipped", "failed", "stopped"];

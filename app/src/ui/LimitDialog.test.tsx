@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import type { AccountView } from "../api";
+import type { AccountView, ProviderAccountsView } from "../api";
 import type { LimitPause } from "../flow/limits";
 import { LimitDialog } from "./LimitDialog";
 
@@ -17,8 +17,21 @@ const pause = (over: Partial<LimitPause> = {}): LimitPause => ({
 const own: AccountView = { id: "own", name: "Your Claude Code", own: true };
 const work: AccountView = { id: "work", name: "Work Pro", own: false };
 
-const shown = (p: LimitPause, accounts: AccountView[] = [own]) =>
-  renderToStaticMarkup(<LimitDialog pause={p} accounts={accounts} now={NOW} onChoose={() => {}} />);
+const shown = (p: LimitPause, accounts: AccountView[] = [own], keyed: ProviderAccountsView[] = []) =>
+  renderToStaticMarkup(
+    <LimitDialog
+      pause={p}
+      accounts={accounts}
+      providerAccounts={keyed}
+      now={NOW}
+      onChoose={() => {}}
+      onUseAccount={async () => {}}
+    />,
+  );
+
+const routerOf = (accounts: { id: string; name: string }[], active: string | null): ProviderAccountsView[] => [
+  { provider: "openrouter", active, accounts },
+];
 
 describe("a step at its limit", () => {
   test("says which step, that nothing is lost, and when it lifts", () => {
@@ -103,5 +116,63 @@ describe("a step at its spending limit", () => {
     expect(html).toContain("Carry on with a cheaper model");
     expect(html).toContain("Keep the same model");
     expect(html).toContain("Haiku");
+  });
+});
+
+describe("a step at the limit of a company that sells by key", () => {
+  const atRouter = () => pause({ model: "openrouter:qwen/qwen3-coder:free" });
+  const two = routerOf(
+    [
+      { id: "work", name: "Work" },
+      { id: "personal", name: "Personal" },
+    ],
+    "work",
+  );
+
+  test("names the company, not Claude", () => {
+    const html = shown(atRouter(), [own], two);
+    expect(html).toContain("write reached OpenRouter&#x27;s limit");
+    expect(html).not.toContain("Claude&#x27;s limit");
+    expect(html).not.toContain("Claude did not say");
+  });
+
+  test("lists that company's accounts and marks the one in use", () => {
+    const html = shown(atRouter(), [own], two);
+    expect(html).toContain("Switch and carry on");
+    expect(html).toContain("Work (in use)");
+    expect(html).toContain(">Personal</option>");
+  });
+
+  test("does not offer Claude's accounts or Claude's models", () => {
+    const html = shown(atRouter(), [own, work], two);
+    expect(html).not.toContain("Work Pro");
+    expect(html).not.toContain("Keep the same model");
+    expect(html).not.toContain("Opus");
+  });
+
+  test("still offers to wait, to try again, to stop", () => {
+    const html = shown(atRouter(), [own], two);
+    expect(html).toContain("Wait and carry on");
+    expect(html).toContain("Try again now");
+    expect(html).toContain("Stop for now");
+  });
+
+  test("points to Settings when there is only one account", () => {
+    const html = shown(atRouter(), [own], routerOf([{ id: "work", name: "Work" }], "work"));
+    expect(html).toMatch(/another OpenRouter account/);
+    expect(html).toMatch(/Settings/);
+    expect(html).not.toContain("Switch and carry on");
+  });
+
+  test("points to Settings when there is no account at all", () => {
+    const html = shown(atRouter(), [own], []);
+    expect(html).toMatch(/another OpenRouter account/);
+    expect(html).not.toContain("Switch and carry on");
+  });
+
+  test("a model of a program or a local model keeps Claude's way", () => {
+    const html = shown(pause({ model: "ollama:llama3" }), [own, work], two);
+    expect(html).toContain("Work Pro");
+    expect(html).not.toContain("Work (in use)");
   });
 });

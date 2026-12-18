@@ -1,4 +1,4 @@
-// "Check my setup": everything FlowAgent needs, each as a line that says whether it works,
+// "Check my setup": everything Noon needs, each as a line that says whether it works,
 // and a button to fix it when it does not. Nothing here costs anything or starts a run.
 
 import type { ProviderStatus, ToolState } from "../api";
@@ -11,7 +11,7 @@ export type CheckTone = "ok" | "problem" | "quiet";
 
 /** What the button on a line does: the screen that fixes it. */
 export interface CheckFix {
-  kind: "settings" | "folder" | "github" | "connector" | "program";
+  kind: "settings" | "folder" | "github" | "connector" | "program" | "claude";
   label: string;
   /** The connector or program, when the fix is about one. */
   name?: string;
@@ -44,14 +44,19 @@ const known = new Set<string>(PROVIDERS.filter((info) => info.id !== "claude").m
 const begun = (status: ProviderStatus) =>
   status.reach === "program" ? status.installed === true : status.hasKey || status.customAddress;
 
-/** Whether a provider other than Claude has been set up and works: it can do the steps. */
-export function otherModelReady(statuses: ProviderStatus[]): boolean {
-  return statuses.some(
+/** The providers other than Claude that have been set up and work: they can do the steps. */
+export function readyProviders(statuses: ProviderStatus[]): ProviderStatus[] {
+  return statuses.filter(
     (status) =>
       known.has(status.id) &&
       begun(status) &&
       readiness(providerInfo(status.id as ProviderId), status).tone === "good",
   );
+}
+
+/** Whether a provider other than Claude has been set up and works. */
+export function otherModelReady(statuses: ProviderStatus[]): boolean {
+  return readyProviders(statuses).length > 0;
 }
 
 function claudeCheck(claude: ClaudeStatus | null): Check {
@@ -66,7 +71,12 @@ function claudeCheck(claude: ClaudeStatus | null): Check {
         tone: "problem",
         title: notice.title,
         about: notice.help,
-        fix: { kind: "settings", label: "Open Settings" },
+        fix:
+          claude.state === "notFound"
+            ? { kind: "claude", label: "Install Claude Code" }
+            : claude.state === "signedOut"
+              ? { kind: "claude", label: "Sign in" }
+              : { kind: "settings", label: "Open Settings" },
       };
 }
 
@@ -114,7 +124,7 @@ function connectorCheck({ name, state }: CheckInput["connectors"][number]): Chec
     case "failed":
       return { id, tone: "problem", title: `${name} does not start`, about: "It did not answer.", fix };
     case "app-removed":
-      return { id, tone: "problem", title: `${name} was removed`, about: "Apps were taken out of FlowAgent.", fix };
+      return { id, tone: "problem", title: `${name} was removed`, about: "Apps were taken out of Noon.", fix };
     default:
       return { id, tone: "quiet", title: `${name}: ${SAYS[status].word.toLowerCase()}`, about: "Not known yet." };
   }
@@ -143,7 +153,7 @@ export function checkSetup(input: CheckInput): Check[] {
           id: "folder",
           tone: "quiet",
           title: `Steps work in ${name}`,
-          about: "FlowAgent made this folder for you. You can choose your own.",
+          about: "Noon made this folder for you. You can choose your own.",
           fix: { kind: "folder", label: "Choose a folder" },
         },
     ...input.providers.filter((one) => known.has(one.id) && begun(one)).map(providerCheck),

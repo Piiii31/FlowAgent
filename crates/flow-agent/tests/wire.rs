@@ -132,3 +132,38 @@ fn lines_that_are_not_data_and_broken_chunks_are_skipped() {
     .unwrap();
     assert_eq!(turn.text, "ok");
 }
+
+#[test]
+fn an_error_keeps_what_the_provider_behind_the_server_said() {
+    let err = read_stream(
+        stream(&[
+            r#"data: {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"free-models-per-day limit reached"}}}"#,
+        ]),
+        |_| true,
+    )
+    .unwrap_err();
+    let WireError::Api(text) = err else {
+        panic!("not an api error");
+    };
+    assert!(text.contains("Provider returned error"), "{text}");
+    assert!(text.contains("free-models-per-day"), "{text}");
+}
+
+#[test]
+fn an_error_sent_as_plain_json_instead_of_a_stream_is_reported() {
+    let err = read_stream(
+        stream(&[r#"{"error":{"message":"No auth credentials found","code":401}}"#]),
+        |_| true,
+    )
+    .unwrap_err();
+    assert!(matches!(err, WireError::Api(text) if text == "No auth credentials found"));
+}
+
+#[test]
+fn an_answer_with_nothing_readable_in_it_is_an_error_not_an_empty_success() {
+    let err = read_stream(stream(&[": OPENROUTER PROCESSING", "data: [DONE]"]), |_| {
+        true
+    })
+    .unwrap_err();
+    assert!(matches!(err, WireError::Read(_)), "{err:?}");
+}

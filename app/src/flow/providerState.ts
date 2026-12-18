@@ -1,18 +1,22 @@
 // What the Settings page says about a provider, in plain words.
 
 import type { ModelTested, ProviderStatus } from "../api";
+import type { ClaudeStatus } from "./claude";
 import { PROVIDERS, providerInfo, type ProviderId, type ProviderInfo } from "./providers";
 
-/** How to get a program that FlowAgent starts. */
+/** How to get a program that Noon starts. */
 export const INSTALL: Partial<Record<ProviderId, string>> = {
   gemini: "npm install -g @google/gemini-cli",
   codex: "npm install -g @openai/codex",
+  opencode: "npm install -g opencode-ai",
 };
 
 /** The word to run once, in a terminal, to sign in. */
 export const SIGN_IN_WITH: Partial<Record<ProviderId, string>> = {
   gemini: "gemini",
   codex: "codex",
+  // Its sign-in is a command of its own.
+  opencode: "opencode auth login",
 };
 
 export interface ProviderGroup {
@@ -64,6 +68,21 @@ export function readiness(info: ProviderInfo, status: ProviderStatus | undefined
   return { tone: "good", word: info.local ? "Ready to try" : "Ready" };
 }
 
+/** Whether Claude Code can be used now, for its tile beside the other providers. */
+export function claudeReadiness(status: ClaudeStatus | null): Readiness {
+  if (!status) return { tone: "idle", word: "Checking…" };
+  switch (status.state) {
+    case "ready":
+      return { tone: "good", word: "Ready" };
+    case "signedOut":
+      return { tone: "warn", word: "Not signed in yet" };
+    case "notFound":
+      return { tone: "warn", word: "Not installed" };
+    case "broken":
+      return { tone: "warn", word: "Did not answer" };
+  }
+}
+
 /** What using a provider costs the person. */
 export function costWord(id: ProviderId): string {
   const info = providerInfo(id);
@@ -101,7 +120,12 @@ export function toolWords(skill: ModelTested["tools"]): { good: boolean; text: s
     case "written":
       return {
         good: false,
-        text: "It wrote its tool calls out as text. FlowAgent can read those, but it will fail more often than a model that calls tools properly.",
+        text: "It wrote its tool calls out as text. Noon can read those, but it will fail more often than a model that calls tools properly.",
+      };
+    case "refused":
+      return {
+        good: false,
+        text: "The server turned the tool away, so this model can only answer in words here. It can write and read what a step passes in, but not work on this computer. Many free models are like this.",
       };
     case "none":
       return {
@@ -109,4 +133,18 @@ export function toolWords(skill: ModelTested["tools"]): { good: boolean; text: s
         text: "It did not use the tool and only answered. It can answer questions, but it may not be able to do things on this computer.",
       };
   }
+}
+
+/**
+ * The models found on each provider, and for a program that is installed its own
+ * choice of model too (written as an empty name), so that it can always be picked.
+ * Not asked of its sign-in: a program knows its own login best, and says so when it runs.
+ */
+export function withPrograms(found: Record<string, string[]>, statuses: ProviderStatus[]): Record<string, string[]> {
+  const next = { ...found };
+  for (const status of statuses) {
+    if (status.reach !== "program" || status.installed !== true || status.id === "claude") continue;
+    next[status.id] = ["", ...(found[status.id] ?? []).filter(Boolean)];
+  }
+  return next;
 }

@@ -73,7 +73,7 @@ pub struct Settings {
     /// Where a provider is, by its name, when it is not where it usually is:
     /// a model server on another computer, or a gateway.
     pub provider_addresses: BTreeMap<String, String>,
-    /// How much a model run by FlowAgent can read at once, in tokens.
+    /// How much a model run by Noon can read at once, in tokens.
     pub agent_context_tokens: u32,
     /// Prices set by hand, by `provider:model`, in dollars for a million tokens.
     pub model_prices: BTreeMap<String, Price>,

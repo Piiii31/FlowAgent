@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detail, routes, STEP_NAMES, pieceName, preview, problemStep, tileTone, STEP_ABOUT } from "./labels";
+import { aboutStep, detail, routes, STEP_NAMES, pieceName, preview, problemStep, tileTone, STEP_ABOUT } from "./labels";
 
 describe("what a station says", () => {
   it("names the model, or that it is Claude's default", () => {
@@ -95,5 +95,33 @@ describe("the picture of a skill or connector", () => {
 describe("what each kind of step is for", () => {
   it("is said for every kind", () => {
     expect(Object.keys(STEP_ABOUT).sort()).toEqual(Object.keys(STEP_NAMES).sort());
+  });
+});
+
+describe("what a step says it is doing", () => {
+  const agent = (model?: string) => ({ id: "a", type: "agent" as const, prompt: "", model });
+
+  it("names the model the step really has, not always Claude Code", () => {
+    expect(aboutStep(agent("sonnet"))).toBe("Handles a task using Sonnet");
+    expect(aboutStep(agent("openrouter:qwen/qwen3-coder:free"))).toBe(
+      "Handles a task using qwen/qwen3-coder:free on OpenRouter",
+    );
+    expect(aboutStep(agent("ollama:llama3.1:8b"))).toBe("Handles a task using llama3.1:8b on Ollama");
+  });
+
+  it("says Claude Code's default when the step has no model", () => {
+    expect(aboutStep(agent())).toBe("Handles a task using Claude Code's default model");
+  });
+
+  it("says a program's own choice in its own words", () => {
+    expect(aboutStep(agent("gemini:"))).toBe("Handles a task using Gemini's own default");
+  });
+
+  it("is the usual line for the other kinds", () => {
+    expect(aboutStep({ id: "s", type: "split", mode: "divide" })).toBe(STEP_ABOUT.split);
+  });
+
+  it("does not promise Claude Code where the kind of step does not know the model yet", () => {
+    expect(STEP_ABOUT.agent).not.toMatch(/Claude/);
   });
 });

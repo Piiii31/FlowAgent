@@ -16,12 +16,14 @@ interface Props {
   canvas?: CanvasHand;
   folder: string;
   browser: boolean;
-  /** Asks Claude to put right what stops the change. */
+  /** Who wrote the change. */
+  who?: string;
+  /** Asks the one who wrote it to put right what stops the change. */
   onFix: (problem: string) => void;
 }
 
 /** A change Claude suggests to the open flow. Nothing happens until it is applied. */
-export function Proposal({ file, about, canvas, folder, browser, onFix }: Props) {
+export function Proposal({ file, about, canvas, folder, browser, who = "Claude", onFix }: Props) {
   const [checked, setChecked] = useState<{ flow?: Flow; problem?: string } | null>(null);
   const open = canvas?.flow;
 
@@ -57,7 +59,7 @@ export function Proposal({ file, about, canvas, folder, browser, onFix }: Props)
         <>
           <p className="bad selectable">This change cannot be applied: {checked.problem}</p>
           <button type="button" className="btn btn-small" onClick={() => onFix(checked.problem!)}>
-            Ask Claude to fix it
+            Ask {who} to fix it
           </button>
         </>
       )}

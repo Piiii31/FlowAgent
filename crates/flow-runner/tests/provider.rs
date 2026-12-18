@@ -35,6 +35,14 @@ fn a_provider_before_the_colon_picks_who_answers() {
             Some("anthropic/claude-sonnet-4".into())
         )
     );
+    // OpenCode names a model as its company and the model, which keeps its slash.
+    assert_eq!(
+        target("opencode:anthropic/claude-sonnet-4-5"),
+        (
+            Provider::OpenCode,
+            Some("anthropic/claude-sonnet-4-5".into())
+        )
+    );
     // Upper case in front of the colon still counts.
     assert_eq!(target("Gemini:flash").0, Provider::Gemini);
 }
@@ -90,7 +98,12 @@ fn every_provider_is_known_by_its_own_id() {
 
 #[test]
 fn programs_and_servers_are_told_apart() {
-    for provider in [Provider::Claude, Provider::Gemini, Provider::Codex] {
+    for provider in [
+        Provider::Claude,
+        Provider::Gemini,
+        Provider::Codex,
+        Provider::OpenCode,
+    ] {
         assert_eq!(provider.reach(), Reach::Program);
         assert!(provider.program().is_some());
         assert!(provider.address().is_none());

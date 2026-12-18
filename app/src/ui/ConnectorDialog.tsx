@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { api, type ConnectorDraft, type Found, type KnownConnector, type Pasted } from "../api";
-import { nameFor, READY, testResult } from "../flow/connectors";
+import { knownFirst, nameFor, READY, testResult } from "../flow/connectors";
 import { serverSummary } from "../flow/developer";
+import { providerOf } from "../flow/providers";
 import type { McpServer } from "../flow/types";
 import { keysChanged } from "../useConnectors";
 import { NameArt } from "./art";
 import { Dialog } from "./Dialog";
 import { Field } from "./fields";
+import { DefaultModel } from "./providerModels";
 import { RegistrySearch } from "./RegistrySearch";
 
 /** The connector being looked at, before it is added. */
@@ -40,6 +42,10 @@ export function ConnectorDialog(props: {
   /** The connectors the flow already has. */
   servers: McpServer[];
   of?: McpServer;
+  /** A service to look for at once, such as `gmail`. */
+  search?: string;
+  /** The model that will use it, when it is known: Claude Code's own connectors come first for Claude, the open list first for any other. */
+  model?: string;
   onAdd?: (name: string, config: unknown) => void;
   onClose: () => void;
 }) {
@@ -49,6 +55,8 @@ export function ConnectorDialog(props: {
   const [pasted, setPasted] = useState("");
   const [several, setSeveral] = useState<Pasted[]>([]);
   const [known, setKnown] = useState<KnownConnector[] | null>(null);
+  const fallback = useContext(DefaultModel);
+  const byClaude = providerOf(props.model ?? fallback) === "claude";
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<"running" | { ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -94,6 +102,70 @@ export function ConnectorDialog(props: {
 
   const showKnown = () =>
     api.connectorsOfClaude(props.folder).then(setKnown, (e) => setError(String(e)));
+
+  // For Claude the list is there at once; a failure only leaves it empty.
+  useEffect(() => {
+    if (!byClaude || props.of) return;
+    let live = true;
+    api.connectorsOfClaude(props.folder).then(
+      (list) => live && setKnown(knownFirst(list, props.search)),
+      () => live && setKnown([]),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const knownList = (label: string, auto: boolean) =>
+    known === null ? null : known.length === 0 ? (
+      <p className="hint">Claude Code has no connectors for this folder.</p>
+    ) : (
+      <ul className="matches" aria-label={label}>
+        {known.map((one, at) => (
+          <li key={one.name}>
+            <button
+              type="button"
+              className="match"
+              // The button that asked for the list is gone.
+              autoFocus={auto && at === 0}
+              onClick={() => choose({ ...one, fromClaude: one.name })}
+            >
+              <NameArt name={one.name} plug config={one.config} />
+              <span className="min-w-0 flex-1">
+                <strong>{one.name}</strong>
+                <span className="hint block break-all">{serverSummary(one.config).does}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    );
+
+  const readyMade = (
+    <>
+      <span className="label">Ready made</span>
+      <ul className="matches">
+        {READY.map((ready, at) => (
+          <li key={ready.id}>
+            <button
+              type="button"
+              className="match"
+              // So that Back leaves the keyboard here.
+              autoFocus={at === 0 && !byClaude}
+              onClick={() => choose({ name: ready.id, config: ready.config, keyHint: ready.keyHint })}
+            >
+              <NameArt name={ready.id} plug config={ready.config} />
+              <span className="min-w-0 flex-1">
+                <strong>{ready.label}</strong>
+                <span className="hint block">{ready.hint}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 
   const draft = (of: Chosen): ConnectorDraft => ({
     name: of.name,
@@ -243,35 +315,8 @@ export function ConnectorDialog(props: {
     );
   }
 
-  return (
-    <Dialog title="Add a connector" onClose={props.onClose} actions={cancel}>
-      <p className="hint">Connectors let steps use other services and programs, such as Gmail or GitHub.</p>
-
-      <span className="label">Ready made</span>
-      <ul className="matches">
-        {READY.map((ready, at) => (
-          <li key={ready.id}>
-            <button
-              type="button"
-              className="match"
-              // So that Back leaves the keyboard here.
-              autoFocus={at === 0}
-              onClick={() =>
-                choose({ name: ready.id, config: ready.config, keyHint: ready.keyHint })
-              }
-            >
-              <NameArt name={ready.id} plug config={ready.config} />
-              <span className="min-w-0 flex-1">
-                <strong>{ready.label}</strong>
-                <span className="hint block">{ready.hint}</span>
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <RegistrySearch onPick={chooseFound} />
-
+  const paste = (
+    <>
       <Field label="Or paste one">
         <textarea
           className="field mono"
@@ -309,34 +354,52 @@ export function ConnectorDialog(props: {
           ))}
         </ul>
       )}
+    </>
+  );
 
-      <span className="label">Or copy one from your Claude Code</span>
-      {known === null ? (
-        <button type="button" className="btn btn-small" onClick={() => void showKnown()}>
-          Show what it has
-        </button>
-      ) : known.length === 0 ? (
-        <p className="hint">Claude Code has no connectors for this folder.</p>
+  return (
+    <Dialog title="Add a connector" onClose={props.onClose} actions={cancel}>
+      <p className="hint">Connectors let steps use other services and programs, such as Gmail or GitHub.</p>
+
+      {byClaude ? (
+        <>
+          <span className="label">In your Claude Code</span>
+          {known === null ? (
+            <p className="hint" role="status">
+              Looking at what Claude Code has…
+            </p>
+          ) : (
+            <>
+              {known.length > 0 && (
+                <p className="hint">One press adds it. The keys Claude Code already holds are copied, not shown.</p>
+              )}
+              {knownList("Connectors in Claude Code", true)}
+            </>
+          )}
+          {readyMade}
+          <RegistrySearch onPick={chooseFound} start={props.search} />
+          {paste}
+        </>
       ) : (
-        <ul className="matches" aria-label="Connectors in Claude Code">
-          {known.map((one, at) => (
-            <li key={one.name}>
-              <button
-                type="button"
-                className="match"
-                // The button that asked for the list is gone.
-                autoFocus={at === 0}
-                onClick={() => choose({ ...one, fromClaude: one.name })}
-              >
-                <NameArt name={one.name} plug config={one.config} />
-                <span className="min-w-0 flex-1">
-                  <strong>{one.name}</strong>
-                  <span className="hint block break-all">{serverSummary(one.config).does}</span>
-                </span>
+        <>
+          <p className="hint">
+            Any model can use a connector. These come from the open list of connectors, so look for the service by
+            name.
+          </p>
+          <RegistrySearch onPick={chooseFound} start={props.search} first />
+          {readyMade}
+          {paste}
+          <details className="more">
+            <summary>Copy one from your Claude Code</summary>
+            {known === null ? (
+              <button type="button" className="btn btn-small mt-2" onClick={() => void showKnown()}>
+                Show what it has
               </button>
-            </li>
-          ))}
-        </ul>
+            ) : (
+              knownList("Connectors in Claude Code", false)
+            )}
+          </details>
+        </>
       )}
     </Dialog>
   );

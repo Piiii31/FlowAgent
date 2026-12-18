@@ -208,10 +208,18 @@ export function addConnector(flow: Flow, name: string, config: unknown) {
 
 const SAID: Record<string, string> = {
   failed: "It did not start. Check the command or address, its keys, and that its program is installed.",
-  "needs-auth": "It asks you to sign in, which FlowAgent cannot do. Use a key instead, if it takes one.",
+  "needs-auth": "It asks you to sign in, which Noon cannot do. Use a key instead, if it takes one.",
 };
 
 export function testResult(status: string): { ok: boolean; text: string } {
   if (status === "connected") return { ok: true, text: "It answers." };
   return { ok: false, text: SAID[status] ?? `Claude Code says: ${status}.` };
+}
+
+/** The connectors Claude Code has, those named like the service being looked for first. */
+export function knownFirst<T extends { name: string }>(list: T[], service: string | undefined): T[] {
+  const word = service?.trim().toLowerCase();
+  if (!word) return list;
+  const named = (one: T) => one.name.toLowerCase().includes(word);
+  return [...list.filter(named), ...list.filter((one) => !named(one))];
 }

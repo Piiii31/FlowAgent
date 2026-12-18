@@ -44,7 +44,17 @@ describe("checking the setup", () => {
 
   it("is a problem when Claude Code is missing, with a button to fix it", () => {
     const check = find({ ...base, claude: { state: "notFound" } }, "claude");
-    expect(check).toMatchObject({ tone: "problem", fix: { kind: "settings", label: "Open Settings" } });
+    expect(check).toMatchObject({ tone: "problem", fix: { kind: "claude", label: "Install Claude Code" } });
+  });
+
+  it("offers to sign in when Claude Code is there but signed out", () => {
+    const check = find({ ...base, claude: { state: "signedOut", version: "2.1.0" } }, "claude");
+    expect(check?.fix).toEqual({ kind: "claude", label: "Sign in" });
+  });
+
+  it("sends a Claude Code that does not answer to Settings", () => {
+    const check = find({ ...base, claude: { state: "broken", message: "x" } }, "claude");
+    expect(check?.fix).toEqual({ kind: "settings", label: "Open Settings" });
   });
 
   it("waits quietly while Claude Code is being looked at", () => {

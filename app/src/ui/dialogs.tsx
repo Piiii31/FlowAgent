@@ -1,16 +1,23 @@
 import { useState } from "react";
 import { api } from "../api";
+import type { N8nReading } from "../flow/n8n";
+import { looksLikeN8n } from "../flow/paste";
 import type { Waiting } from "../flow/runState";
 import type { Flow } from "../flow/types";
 import { Dialog } from "./Dialog";
 
-export function PasteDialog(props: { onCancel: () => void; onFlow: (flow: Flow) => void }) {
+export function PasteDialog(props: {
+  onCancel: () => void;
+  onFlow: (flow: Flow) => void;
+  /** Text copied from n8n is read on its own, as many workflows may come from it. */
+  onN8n: (reading: N8nReading) => void;
+}) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   return (
     <Dialog
-      title="Paste a flow"
+      title="Paste a flow or an n8n workflow"
       onClose={props.onCancel}
       actions={
         <>
@@ -21,9 +28,13 @@ export function PasteDialog(props: { onCancel: () => void; onFlow: (flow: Flow) 
             type="button"
             className="btn btn-primary"
             disabled={!text.trim()}
-            onClick={() => api.parseFlow(text).then(props.onFlow, (e) => setError(String(e)))}
+            onClick={() =>
+              looksLikeN8n(text)
+                ? api.n8nReadText(text).then(props.onN8n, (e) => setError(String(e)))
+                : api.parseFlow(text).then(props.onFlow, (e) => setError(String(e)))
+            }
           >
-            Read flow
+            Read it
           </button>
         </>
       }
@@ -32,7 +43,7 @@ export function PasteDialog(props: { onCancel: () => void; onFlow: (flow: Flow) 
       <textarea
         className="field mono"
         aria-label="Flow text"
-        placeholder="Paste the whole .md file here"
+        placeholder="Paste the whole .md file, or a workflow copied from n8n"
         rows={14}
         autoFocus
         value={text}
@@ -68,7 +79,7 @@ export function CheckpointDialog(props: {
       </p>
       <textarea
         className="field mono"
-        aria-label={plan ? "Claude's plan" : "What the next step will receive"}
+        aria-label={plan ? "The plan" : "What the next step will receive"}
         rows={12}
         value={text}
         onChange={(e) => setText(e.target.value)}

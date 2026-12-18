@@ -3,7 +3,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Tabs } from "@base-ui/react/tabs";
-import { api, type AccountView, type ProviderStatus, type When } from "./api";
+import {
+  api,
+  type AccountView,
+  type InstallKind,
+  type ProviderAccountsView,
+  type ProviderStatus,
+  type When,
+} from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
@@ -12,7 +19,9 @@ import { connectorProblems, withConnector } from "./flow/connectorStatus";
 import { toolProblems } from "./flow/tools";
 import { serverSummary } from "./flow/developer";
 import { ago, fileName } from "./flow/form";
-import { looksLikeFlow } from "./flow/paste";
+import { jobDescription, type N8nJob, type N8nNeed, type N8nReading } from "./flow/n8n";
+import { meetNeed, needsLeft } from "./flow/needs";
+import { looksLikeFlow, looksLikeN8n } from "./flow/paste";
 import { problemStep } from "./flow/labels";
 import type { Fix } from "./flow/result";
 import { dropNotice, dropped } from "./flow/dropped";
@@ -64,10 +73,13 @@ import { Home } from "./screens/Home";
 import { StartBox } from "./ui/StartBox";
 import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
-import { usesOfProviders, type ProviderUse } from "./flow/providerState";
+import { usesOfProviders, withPrograms, type ProviderUse } from "./flow/providerState";
 import { Developer } from "./ui/developer";
-import { OtherModelsLink, ProviderModels } from "./ui/providerModels";
+import { DefaultModel, ModelCatalog, OtherModelsLink, ProviderModels } from "./ui/providerModels";
+import { useCatalogs } from "./ui/useCatalogs";
+import { Workdir } from "./ui/workdir";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
+import { NeedsStrip } from "./ui/NeedsStrip";
 import { ToolDialog } from "./ui/ToolDialog";
 import { SetupCheck } from "./ui/SetupCheck";
 import { otherModelReady, type CheckFix } from "./flow/health";
@@ -75,6 +87,7 @@ import { trySmall } from "./flow/small";
 import { choiceFrom, railCompact, railToggled } from "./flow/rail";
 import { Dialog } from "./ui/Dialog";
 import { CheckpointDialog, PasteDialog } from "./ui/dialogs";
+import { FlowGuide } from "./ui/FlowGuide";
 import { Header } from "./ui/Header";
 import { IconButton } from "./ui/kit/IconButton";
 import type { MenuEntry } from "./ui/kit/Menu";
@@ -120,7 +133,9 @@ import {
   Help,
   History,
   ImportDialog,
+  InstallDialog,
   LimitDialog,
+  N8nDialog,
   NodeSettings,
   PublishDialog,
   RunDialog,
@@ -153,9 +168,13 @@ type Ask =
       resume?: Resume;
       /** Set when it was chosen to go into the flow that is open. */
       adding?: boolean;
+      /** What an n8n flow needs connectors for, to be shown beside the canvas. */
+      needs?: N8nNeed[];
       /** Set when it goes into the open flow as one step, joined where `asStep` says. */
       asStep?: Spot;
     }
+  /** Workflows read from n8n files, to look at before one becomes the flow. */
+  | { kind: "n8n"; reading: N8nReading; source: string; adding?: boolean; asStep?: Spot }
   /** Which flow to add as one step, and where. */
   | { kind: "flowpicker"; spot: Spot }
   | { kind: "run"; answers?: Record<string, string>; resume?: Resume }
@@ -163,12 +182,16 @@ type Ask =
   | { kind: "allow"; preset: Preset; spot?: Spot }
   | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
   /** `start` is what was already typed and picked on the empty canvas. */
-  | { kind: "describe"; start?: { description: string; connectors: McpServer[] } }
+  | { kind: "describe"; start?: { description: string; connectors: McpServer[]; n8n?: N8nJob } }
   /** Starting a connector nobody has approved yet; adding one to a step; its keys. */
   | { kind: "connector-check" | "connector-keys"; name: string }
   | { kind: "connector-new"; step: string }
+  /** A connector for a service that an imported flow used. */
+  | { kind: "connector-need"; need: N8nNeed }
   /** A program from GitHub: adding it, and the values it reads. */
   | { kind: "tool"; name: string }
+  /** Putting a program on this computer for the person. */
+  | { kind: "install"; install: InstallKind }
   | null;
 
 export function App() {
@@ -188,6 +211,8 @@ export function App() {
   /** Whether each provider of models can be used, looked at again whenever the page changes. */
   const [providers, setProviders] = useState<Record<string, ProviderUse>>({});
   const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
+  /** The models each provider with a key offers, fetched once, for the pickers. */
+  const modelCatalogs = useCatalogs(providerStatuses);
   useEffect(() => {
     api.providerStatus().then(
       (found) => {
@@ -226,6 +251,8 @@ export function App() {
   const [ask, setAsk] = useState<Ask>(null);
   /** Where the next step is being chosen on the canvas. */
   const [picking, setPicking] = useState<(Spot & { at: Point }) | null>(null);
+  /** The short guide to the Flow tab. */
+  const [guide, setGuide] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [showProblems, setShowProblems] = useState(false);
   const [arranged, setArranged] = useState(0);
@@ -416,8 +443,13 @@ export function App() {
     return () => void listening.then((stop) => stop());
   }, []);
 
+  /** What the flow that is open needs connectors for: set when it comes from n8n. */
+  const [needs, setNeeds] = useState<N8nNeed[]>([]);
+  const incoming = useRef<N8nNeed[]>([]);
   const replace = (next: Flow, path: string | null, dirty: boolean) => {
     replaceDocument(next, path, dirty);
+    setNeeds(incoming.current);
+    incoming.current = [];
     setPicking(null);
     setLoops([]);
     setSelected(null);
@@ -471,10 +503,26 @@ export function App() {
     }
   };
 
+  /** n8n workflow files, read and shown before any of them becomes a flow. */
+  const openN8n = async (paths: string[], adding?: boolean, asStep?: Spot) => {
+    if (!free()) return;
+    try {
+      const reading = await api.n8nRead(paths);
+      const name = paths[0].split(/[\\/]/).pop() ?? paths[0];
+      setAsk({ kind: "n8n", reading, source: paths.length === 1 ? name : `${paths.length} files`, adding, asStep });
+      if (reading.problems.length > 0)
+        showToast({ kind: "info", text: `${reading.problems.length} file(s) could not be read. The dialog says which.` });
+    } catch (e) {
+      say(e);
+    }
+  };
+
   const chooseFile = async (adding: boolean, asStep?: Spot) => {
     if (!free()) return;
     const path = await api.pickFlowFile().catch((e) => void say(e));
-    if (path) await openPath(path, undefined, adding, asStep);
+    if (!path) return;
+    if (/\.json$/i.test(path)) await openN8n([path], adding, asStep);
+    else await openPath(path, undefined, adding, asStep);
   };
   const openFile = () => chooseFile(false);
 
@@ -484,6 +532,7 @@ export function App() {
     if (ask) return;
     const drop = dropped(paths);
     if (drop.path) void openPath(drop.path);
+    else if (drop.n8n.length > 0) void openN8n(drop.n8n);
     const notice = dropNotice(drop);
     if (notice) showToast(notice);
   };
@@ -503,7 +552,16 @@ export function App() {
     const text = event.clipboardData?.getData("text/plain") ?? "";
     if (!text) return;
     event.preventDefault();
-    if (!looksLikeFlow(text)) return showToast({ kind: "info", text: "What you pasted is not a flow." });
+    if (looksLikeN8n(text)) {
+      if (!free()) return;
+      api.n8nReadText(text).then(
+        (reading) => setAsk({ kind: "n8n", reading, source: "pasted text" }),
+        say,
+      );
+      return;
+    }
+    if (!looksLikeFlow(text))
+      return showToast({ kind: "info", text: "What you pasted is not a flow or an n8n workflow." });
     if (!free()) return;
     api.parseFlow(text).then(
       (flow) => setAsk({ kind: "import", flow, source: "pasted text", path: null }),
@@ -519,6 +577,18 @@ export function App() {
   const chooseClaude = () => {
     api.pickProgram().then((claudePath) => claudePath && updateSettings({ claudePath }), say);
   };
+  const signInToClaude = () => {
+    api.accountSignIn("own").then(
+      () => showToast({ kind: "info", text: "Your browser opens to sign in. When you are done, press Check again." }),
+      say,
+    );
+  };
+  /** What fixes Claude Code: installing it, signing in, or looking in Settings. */
+  const fixClaude = () => {
+    if (claude.status?.state === "notFound" && !settings.claudePath) setAsk({ kind: "install", install: "claude" });
+    else if (claude.status?.state === "signedOut") signInToClaude();
+    else setView("settings");
+  };
   const claudeBanner = (
     <ClaudeBanner
       status={claude.status}
@@ -526,6 +596,8 @@ export function App() {
       onCheck={claude.check}
       onChoose={chooseClaude}
       onFindAutomatically={() => updateSettings({ claudePath: null })}
+      onInstall={() => setAsk({ kind: "install", install: "claude" })}
+      onSignIn={signInToClaude}
     />
   );
 
@@ -546,7 +618,7 @@ export function App() {
     try {
       const shared = await api.flowMarkdown(flow, folder);
       await navigator.clipboard.writeText(shared.text);
-      const done = "Copied. Whoever you send it to can paste it into FlowAgent";
+      const done = "Copied. Whoever you send it to can paste it into Noon";
       showToast({ kind: "done", text: sharedNotice(done, shared.unknown_skills) });
     } catch (e) {
       say(e);
@@ -778,7 +850,7 @@ export function App() {
   /** A ready-made flow is read before it opens, like any other. */
   const openExample = (flow: Flow) => {
     if (!free()) return;
-    const source = "an example that comes with FlowAgent";
+    const source = "an example that comes with Noon";
     setAsk({ kind: "import", flow, source, path: null, kept: true });
   };
 
@@ -828,7 +900,7 @@ export function App() {
     setView("canvas");
     setSide("agent");
     setSideOpen(true);
-    focusField("Message to Claude");
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".agent-box textarea")?.focus());
   };
 
   /** Puts Claude's change in as one edit, which Undo takes back. */
@@ -959,6 +1031,14 @@ export function App() {
       },
       onLook: (needs) => void lookFor(needs),
       onChoose: skillActions.choose,
+      reading: {
+        model: settings.readingModel ?? "",
+        onChange: (readingModel) => updateSettings({ readingModel: readingModel || null }),
+      },
+    },
+    connectors: {
+      has: (step) => pathTo(flow, step) !== null,
+      onFind: (need) => setAsk({ kind: "connector-need", need: { service: need.service, search: need.service, steps: [need.step] } }),
     },
   };
   // What is sent with a message that had to wait is the flow as it then is.
@@ -1057,11 +1137,13 @@ export function App() {
   /** The step at a limit that is asking what to do. */
   const atLimit = run?.limits[0];
   const [accounts, setAccounts] = useState<AccountView[]>([]);
+  const [keyedAccounts, setKeyedAccounts] = useState<ProviderAccountsView[]>([]);
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
   const limitNode = atLimit?.node;
   useEffect(() => {
     if (!limitNode) return;
     api.accountsList().then(setAccounts, say);
+    api.providerAccounts().then(setKeyedAccounts, say);
     setClock(Math.floor(Date.now() / 1000));
     const tick = setInterval(() => setClock(Math.floor(Date.now() / 1000)), 15_000);
     return () => clearInterval(tick);
@@ -1108,12 +1190,12 @@ export function App() {
       run: () => free() && setAsk({ kind: "flowpicker", spot: hereSpot() }),
     },
     {
-      label: "Paste a flow…",
+      label: "Paste a flow or n8n workflow…",
       icon: <ClipboardPaste size={16} />,
       run: () => free() && setAsk({ kind: "paste" }),
     },
     {
-      label: "Create with Claude…",
+      label: "Create with AI…",
       icon: <Sparkles size={16} />,
       run: () => free() && setAsk({ kind: "describe" }),
     },
@@ -1169,7 +1251,11 @@ export function App() {
       setPalette(true);
       focusField("Search steps");
     }
-    else if (wanted === "help") setView("help");
+    else if (wanted === "help") {
+      // On the Flow tab the short guide answers first; the full Help is one press further.
+      if (view === "canvas") setGuide(true);
+      else setView("help");
+    }
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => latestKeys.current(event);
@@ -1184,7 +1270,10 @@ export function App() {
 
   return (
     <Developer.Provider value={settings.developerMode}>
-      <ProviderModels.Provider value={settings.providerModels}>
+      <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
+      <ModelCatalog.Provider value={modelCatalogs}>
+      <DefaultModel.Provider value={settings.defaultModel ?? undefined}>
+      <Workdir.Provider value={folder}>
       <OtherModelsLink.Provider value={openOtherModels}>
     <div className="shell">
     <TitleBar github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
@@ -1194,6 +1283,7 @@ export function App() {
         waiting={talk.waiting}
         claude={claude.status}
         claudeChosen={settings.claudePath}
+        providers={providerStatuses}
         compact={compact}
         onToggle={toggleRail}
         onView={setView}
@@ -1239,6 +1329,13 @@ export function App() {
             }}
             onRuns={() => setView("history")}
             onSettings={() => setView("settings")}
+            onClaude={fixClaude}
+            settings={settings}
+            onChangeSettings={updateSettings}
+            onProviders={(found) => {
+              setProviders(usesOfProviders(found));
+              setProviderStatuses(found);
+            }}
           />
         ) : view === "canvas" ? (
           <main className="main">
@@ -1261,6 +1358,7 @@ export function App() {
               hint={loaded && !settings.welcomeDone && !empty && !run && problems.length === 0}
               starred={mine !== undefined}
               onStar={() => void toggleStar()}
+              onHelp={() => setGuide(true)}
             />
         <div
           ref={sideWidth.ref}
@@ -1398,6 +1496,11 @@ export function App() {
                 onOpen={openFile}
               />
             )}
+            <NeedsStrip
+              needs={needsLeft(needs, flow)}
+              onFind={(need) => setAsk({ kind: "connector-need", need })}
+              onDismiss={() => setNeeds([])}
+            />
             {toFix.length > 0 && (
               <div className="problems">
                 <button
@@ -1464,7 +1567,7 @@ export function App() {
                   Agent
                   {(talk.waiting || talk.chat.busy) && (
                     <span className="tab-dot" data-waiting={talk.waiting || undefined}>
-                      <span className="sr-only">{talk.waiting ? ": Claude is waiting for you" : ": Claude is working"}</span>
+                      <span className="sr-only">{talk.waiting ? ": waiting for you" : ": working"}</span>
                     </span>
                   )}
                 </Tabs.Tab>
@@ -1616,6 +1719,15 @@ export function App() {
           }}
         />
       )}
+      {guide && view === "canvas" && (
+        <FlowGuide
+          onClose={() => setGuide(false)}
+          onFullHelp={() => {
+            setGuide(false);
+            setView("help");
+          }}
+        />
+      )}
       {picking && view === "canvas" && !running && (
         <StepPicker
           at={picking.at}
@@ -1669,10 +1781,33 @@ export function App() {
           onCancel={() => setAsk(null)}
           onOpen={() => {
             // A pasted flow has no file yet, so it is unsaved.
+            incoming.current = ask.needs ?? [];
             replace(ask.flow, ask.path, ask.path === null && !ask.kept);
             setInstalls((n) => n + 1);
             setAsk(ask.answers ? { kind: "run", answers: ask.answers, resume: ask.resume } : null);
           }}
+        />
+      )}
+      {ask?.kind === "n8n" && (
+        <N8nDialog
+          workflows={ask.reading.workflows}
+          problems={ask.reading.problems}
+          source={ask.source}
+          onCancel={() => setAsk(null)}
+          onOpen={(opened, source, found) =>
+            setAsk({
+              kind: "import",
+              flow: opened,
+              source,
+              path: null,
+              adding: ask.adding,
+              asStep: ask.asStep,
+              needs: found,
+            })
+          }
+          onClaude={(job) =>
+            setAsk({ kind: "describe", start: { description: jobDescription(job), connectors: [], n8n: job } })
+          }
         />
       )}
       {(ask?.kind === "new" || ask?.kind === "quit") && (
@@ -1726,7 +1861,7 @@ export function App() {
         >
           <p>
             {recovery.found.flow.meta.name}, changed{" "}
-            {ago(recovery.found.saved_at, Date.now())}, was not saved when FlowAgent closed.
+            {ago(recovery.found.saved_at, Date.now())}, was not saved when Noon closed.
           </p>
         </Dialog>
       )}
@@ -1734,6 +1869,7 @@ export function App() {
         <PasteDialog
           onCancel={() => setAsk(null)}
           onFlow={(flow) => setAsk({ kind: "import", flow, source: "pasted text", path: null })}
+          onN8n={(reading) => setAsk({ kind: "n8n", reading, source: "pasted text" })}
         />
       )}
       {ask?.kind === "describe" && (
@@ -1757,7 +1893,7 @@ export function App() {
       {ask?.kind === "flowpicker" && (
         <FlowPicker
           favorites={favorites.list}
-          onFlow={(chosen) => chooseForStep(chosen, "an example that comes with FlowAgent", ask.spot)}
+          onFlow={(chosen) => chooseForStep(chosen, "an example that comes with Noon", ask.spot)}
           onFavorite={(id) =>
             void api.favoriteOpen(id).then((chosen) => chooseForStep(chosen, "your favorites", ask.spot), say)
           }
@@ -1842,6 +1978,19 @@ export function App() {
           }}
         />
       )}
+      {ask?.kind === "connector-need" && (
+        <ConnectorDialog
+          folder={folder}
+          servers={flow.meta.requires.mcp}
+          search={ask.need.search}
+          onClose={() => setAsk(null)}
+          onAdd={(name, config) => {
+            const need = ask.need;
+            change(meetNeed(flow, need, name, config));
+            setNeeds((now) => now.filter((one) => one.service !== need.service));
+          }}
+        />
+      )}
       {ask?.kind === "connector-keys" && connectorNamed(ask.name) && (
         <ConnectorDialog
           folder={folder}
@@ -1867,12 +2016,28 @@ export function App() {
           }}
           onFix={(fix: CheckFix) => {
             if (fix.kind === "settings") setView("settings");
+            else if (fix.kind === "claude") fixClaude();
             else if (fix.kind === "folder") pickFolder();
             else if (fix.kind === "github") setAsk({ kind: "connect" });
             else if (fix.kind === "connector" && fix.name) setAsk({ kind: "connector-keys", name: fix.name });
             else if (fix.kind === "program" && fix.name) setAsk({ kind: "tool", name: fix.name });
           }}
           onClose={() => setAsk((now) => (now?.kind === "check" ? null : now))}
+        />
+      )}
+      {ask?.kind === "install" && (
+        <InstallDialog
+          key={ask.install}
+          kind={ask.install}
+          claude={claude.status}
+          onChanged={() => {
+            claude.check();
+            api.providerStatus().then((found) => {
+              setProviders(usesOfProviders(found));
+              setProviderStatuses(found);
+            }, () => {});
+          }}
+          onClose={() => setAsk(null)}
         />
       )}
       {ask?.kind === "tool" && (
@@ -1899,8 +2064,10 @@ export function App() {
           key={atLimit.node}
           pause={atLimit}
           accounts={accounts}
+          providerAccounts={keyedAccounts}
           now={clock}
           onChoose={(choice) => chooseLimit(atLimit.node, choice)}
+          onUseAccount={(provider, id) => api.providerAccountUse(provider, id)}
         />
       )}
       {ask?.kind === "connect" && (
@@ -1918,6 +2085,9 @@ export function App() {
     </div>
     </div>
       </OtherModelsLink.Provider>
+      </Workdir.Provider>
+      </DefaultModel.Provider>
+      </ModelCatalog.Provider>
       </ProviderModels.Provider>
     </Developer.Provider>
   );

@@ -1,21 +1,27 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import {
   EFFORT_NAMES,
   effortsFor,
   modelAbout,
+  modelName,
   MODELS,
   type ModelChoice,
 } from "../flow/models";
+import { aboutWords, featuredModels, shortName, type ModelInfo } from "../flow/modelSearch";
 import { describeProvider } from "../flow/providerState";
-import { joinModel, PROVIDERS } from "../flow/providers";
+import { joinModel, PROVIDERS, splitModel, type ProviderInfo } from "../flow/providers";
 import { ModelMark } from "./art";
 import { ProviderArt } from "./brand";
-import { Plus } from "./icons";
+import { Plus, Search } from "./icons";
 import { Picker, type PickerOption } from "./kit/Picker";
-import { OtherModelsLink, ProviderModels } from "./providerModels";
+import { ModelFinder } from "./ModelFinder";
+import { ModelCatalog, OtherModelsLink, ProviderModels } from "./providerModels";
 
 /** The last entry of the list, which opens the page where other models are set up. */
 export const ADD_OTHER_MODELS = "+add-other-models";
+
+/** An entry that opens the search of every model a provider offers. */
+export const SEARCH_MODELS = "+search-models";
 
 const GROUPS: Record<ModelChoice["group"], string> = {
   newest: "Newest",
@@ -30,37 +36,92 @@ const model = (id: string, label: string, group?: string, about?: string): Picke
   art: <ModelMark model={id} />,
 });
 
+/** How many of a long list a picker opens on. The rest are one search away. */
+const FEATURED = 14;
+
 /**
- * Everything a step can be given: Claude's models, then the models found on the
- * other providers, each group under the provider's name with what it costs. A
- * model a flow already has stays in the list even if no list holds it. With
- * `more`, the list ends with a way to add models of another provider.
+ * Everything a step can be given: Claude's models, then the models of the other
+ * providers, each group under the provider's name with what it costs. A provider with
+ * a long list (`catalogs`) shows the models chosen before and a few good ones, each
+ * by its short name with price, tools and size. A model a flow already has stays in the
+ * list even if no list holds it, and its provider's group comes first, so a step on
+ * OpenRouter does not open on nineteen of Claude's. With `more`, the list ends with a
+ * way to add models of another provider; with `search`, a way to search them all comes
+ * before that.
  */
 export function modelOptions(
   value: string | undefined,
-  unset: string,
+  unset: string | null,
   found: Record<string, string[]>,
   more = false,
+  search = false,
+  catalogs: Record<string, ModelInfo[]> = {},
 ): PickerOption[] {
-  const others = PROVIDERS.filter((info) => info.id !== "claude").flatMap((info) =>
-    (found[info.id] ?? []).map((name) => ({
-      ...model(joinModel(info.id, name), name, info.label, describeProvider(info)),
-      groupArt: <ProviderArt provider={info.id} />,
-    })),
-  );
-  const listed = (id: string) => MODELS.some((m) => m.id === id) || others.some((o) => o.value === id);
+  const current = splitModel(value);
+  const listed = (id: string) =>
+    MODELS.some((m) => m.id === id) ||
+    PROVIDERS.some(
+      (info) =>
+        info.id !== "claude" &&
+        ((found[info.id] ?? []).some((name) => joinModel(info.id, name) === id) ||
+          (catalogs[info.id] ?? []).some((one) => joinModel(info.id, one.id) === id)),
+    );
   const custom = value && !listed(value) ? value : null;
+
+  const groupOf = (info: ProviderInfo): PickerOption[] => {
+    const saved = found[info.id] ?? [];
+    const list = catalogs[info.id] ?? [];
+    const own = current.provider === info.id && current.model ? [current.model] : [];
+    const about = describeProvider(info);
+    const art = <ProviderArt provider={info.id} />;
+    const plain = (name: string) => ({
+      ...model(joinModel(info.id, name), name || modelName(joinModel(info.id, name)), info.label, about),
+      groupArt: art,
+    });
+    if (list.length === 0) return [...own.map(plain), ...saved.filter((name) => !own.includes(name)).map(plain)];
+    const byId = new Map(list.map((one) => [one.id, one]));
+    const shown = featuredModels(list, [...own, ...saved], FEATURED).map((one) => ({
+      ...model(joinModel(info.id, one.id), shortName(one), info.label, aboutWords(one)),
+      groupArt: art,
+    }));
+    // A name saved or in the flow that the fetched list does not hold keeps its own name.
+    const missing = [...own, ...saved].filter((name) => !byId.has(name));
+    return [...shown, ...missing.map(plain)];
+  };
+
+  const groups = PROVIDERS.filter((info) => info.id !== "claude")
+    .map((info) => ({ id: info.id, options: groupOf(info) }))
+    .filter((group) => group.options.length > 0);
+  const first = current.provider === "claude" ? [] : groups.filter((group) => group.id === current.provider);
+  const rest = groups.filter((group) => !first.includes(group));
+  const claudeCustom = custom && current.provider === "claude" ? [model(custom, custom)] : [];
   return [
-    model("", unset),
+    ...(unset === null ? [] : [model("", unset)]),
+    ...first.flatMap((group) => group.options),
     ...MODELS.map((m) => model(m.id, m.name, GROUPS[m.group])),
-    ...others,
-    ...(custom ? [model(custom, custom)] : []),
+    ...rest.flatMap((group) => group.options),
+    ...claudeCustom,
+    ...(search
+      ? [
+          {
+            value: SEARCH_MODELS,
+            label: "Search all models…",
+            about: "By name, free or paid, with tools or not",
+            group: "More",
+            art: (
+              <span className="art art-name" data-tone="amber" aria-hidden="true">
+                <Search size={15} />
+              </span>
+            ),
+          },
+        ]
+      : []),
     ...(more
       ? [
           {
             value: ADD_OTHER_MODELS,
             label: "Add other models…",
-            about: "Gemini, Codex, Ollama, or any model with your own key",
+            about: "Gemini, Codex, OpenCode, Ollama, or any model with your own key",
             group: "More",
             art: (
               <span className="art art-name" data-tone="lime" aria-hidden="true">
@@ -77,19 +138,44 @@ export function ModelPicker(props: {
   value: string | undefined;
   onChange: (model: string) => void;
   label: string;
-  /** What leaving it empty is called here. */
-  unset?: string;
+  /** What leaving it empty is called here. Leave out when a model must be chosen. */
+  unset?: string | null;
 }) {
   const found = useContext(ProviderModels);
+  const catalogs = useContext(ModelCatalog);
   const addOther = useContext(OtherModelsLink);
+  const [searching, setSearching] = useState(false);
   return (
-    <Picker
-      label={props.label}
-      value={props.value ?? ""}
-      // The last entry is a way in, not a model: the choice stays where it was.
-      onChange={(next) => (next === ADD_OTHER_MODELS ? addOther?.() : props.onChange(next))}
-      options={modelOptions(props.value, props.unset ?? "Default model", found, Boolean(addOther))}
-    />
+    <>
+      <Picker
+        label={props.label}
+        value={props.value ?? ""}
+        // The last entries are ways in, not models: the choice stays where it was.
+        onChange={(next) => {
+          if (next === ADD_OTHER_MODELS) addOther?.();
+          else if (next === SEARCH_MODELS) setSearching(true);
+          else props.onChange(next);
+        }}
+        options={modelOptions(
+          props.value,
+          props.unset === undefined ? "Default model" : props.unset,
+          found,
+          Boolean(addOther),
+          true,
+          catalogs,
+        )}
+      />
+      {searching && (
+        <ModelFinder
+          current={props.value}
+          onClose={() => setSearching(false)}
+          onPick={(model) => {
+            setSearching(false);
+            props.onChange(model);
+          }}
+        />
+      )}
+    </>
   );
 }
 

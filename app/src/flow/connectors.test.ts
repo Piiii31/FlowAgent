@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addConnector, brandOf, freeName, nameFor, READY, testResult } from "./connectors";
+import { addConnector, brandOf, freeName, knownFirst, nameFor, READY, testResult } from "./connectors";
 import { serverSummary } from "./developer";
 import { emptyFlow } from "./graph";
 
@@ -139,5 +139,18 @@ describe("brandOf", () => {
     expect(brandOf("https://mcp.notion.com")).toBeNull();
     expect(brandOf({ url: "not a url" })).toBeNull();
     expect(brandOf({ command: "npx", args: "no" })).toBeNull();
+  });
+});
+
+describe("the connectors Claude Code already has, for a service being looked for", () => {
+  const list = [{ name: "notion" }, { name: "my-gmail" }, { name: "github" }];
+
+  it("puts the ones named like the service first, and keeps the order of the rest", () => {
+    expect(knownFirst(list, "gmail").map((one) => one.name)).toEqual(["my-gmail", "notion", "github"]);
+  });
+
+  it("changes nothing when no service is asked for", () => {
+    expect(knownFirst(list, undefined)).toEqual(list);
+    expect(knownFirst(list, "  ")).toEqual(list);
   });
 });

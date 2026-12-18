@@ -25,7 +25,7 @@ describe("serverSummary", () => {
 
   test("one of the removed apps is said to be one", () => {
     expect(serverSummary({ app: "crm" })).toEqual({
-      does: "One of the apps that FlowAgent used to have. Apps were removed in 0.2.",
+      does: "One of the apps that Noon used to have. Apps were removed in 0.2.",
       env: [],
     });
   });

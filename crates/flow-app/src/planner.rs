@@ -12,7 +12,7 @@ use skill_hub::{Fetch, Hub};
 use tokio::sync::oneshot;
 
 use crate::create::{
-    propose, takes_skills, Conversation, CreateError, CreateOptions, ProposeRequest,
+    propose, takes_skills, Conversation, CreateError, CreateOptions, ProposeRequest, ProviderNote,
 };
 use crate::finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader};
 use crate::skills::available_skills;
@@ -31,6 +31,8 @@ pub struct PlanTurn {
     pub connectors: Vec<McpServer>,
     /// What some of those are, by name: the person's apps and what they offer.
     pub about_connectors: std::collections::BTreeMap<String, String>,
+    /// The other providers that are ready, so that a step may be given a model of one.
+    pub providers: Vec<ProviderNote>,
     /// The model that reads and judges skills.
     pub reading_model: String,
 }
@@ -128,6 +130,7 @@ impl Planner {
             skills: available_skills(&turn.folder),
             connectors: turn.connectors,
             about_connectors: turn.about_connectors,
+            providers: turn.providers,
             workdir: turn.folder,
         };
         let proposal = propose(&request, engine, progress).await?;
@@ -154,7 +157,9 @@ impl Planner {
             + proposal.cost_usd
             + search.cost_usd
             + tools.cost_usd;
-        let mut problems = search.problems;
+        // What is wrong with the plan itself comes first, then what could not be searched.
+        let mut problems = proposal.warnings;
+        problems.extend(search.problems);
         problems.extend(tools.problems);
         let view = PlanView {
             summary: proposal.summary,

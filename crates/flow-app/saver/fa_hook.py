@@ -1,4 +1,4 @@
-"""FlowAgent's start for the TokenEconomizer hook.
+"""Noon's start for the TokenEconomizer hook.
 
 Claude Code runs a hook inside the working folder, and Windows looks for a
 program in the current folder before anywhere else, so a `claude.cmd` or

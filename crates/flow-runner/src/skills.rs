@@ -58,9 +58,7 @@ pub fn build_plugin(names: &[String], dirs: &[PathBuf]) -> Result<tempfile::Temp
     fs::create_dir_all(&manifest)?;
     fs::write(
         manifest.join("plugin.json"),
-        format!(
-            r#"{{"name":"{PLUGIN_NAME}","version":"0.0.1","description":"FlowAgent node skills"}}"#
-        ),
+        format!(r#"{{"name":"{PLUGIN_NAME}","version":"0.0.1","description":"Noon node skills"}}"#),
     )?;
     for name in names {
         copy_dir(

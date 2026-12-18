@@ -1,4 +1,8 @@
-import { claudeNotice, type ClaudeStatus } from "../flow/claude";
+import { Tooltip } from "@base-ui/react/tooltip";
+import type { ProviderStatus } from "../api";
+import type { ClaudeStatus } from "../flow/claude";
+import { connectedTools } from "../flow/connected";
+import { ProviderArt } from "./brand";
 import {
   CalendarClockDuo as CalendarClock,
   CircleHelpDuo as CircleHelp,
@@ -10,7 +14,7 @@ import {
   SettingsDuo as Settings,
   WorkflowDuo as Workflow,
 } from "./icons";
-import { Logo } from "./Logo";
+import { Logo, Wordmark } from "./Logo";
 import { Waves } from "./Waves";
 
 export type View =
@@ -39,25 +43,24 @@ export function Rail(props: {
   claude: ClaudeStatus | null;
   /** The claude file picked in Settings, when there is one. */
   claudeChosen: string | null;
+  /** What is set up besides Claude Code. Each one that works gets its logo next to Claude's. */
+  providers?: ProviderStatus[];
   /** Only the pictures show; the words stay for screen readers and tooltips. */
   compact: boolean;
   /** Opens the menu if only the pictures show, and shortens it if not. */
   onToggle: () => void;
   onView: (view: View) => void;
 }) {
-  const notice = props.claude && claudeNotice(props.claude, props.claudeChosen);
-  const status = !notice
-    ? "Checking Claude Code"
-    : notice.ok
-      ? "Claude Code connected"
-      : notice.title;
+  const connected = connectedTools(props.claude, props.claudeChosen, props.providers ?? []);
 
   return (
     <nav className="side" aria-label="Sections" data-compact={props.compact || undefined}>
       <div className="brand">
-        <Logo />
+        <span className="brand-mark">
+          <Logo width={44} />
+        </span>
         <span className="brand-text">
-          <span className="brand-name">FlowAgent</span>
+          <Wordmark height={28} />
           <span className="brand-line">Build. Automate. Flow.</span>
         </span>
       </div>
@@ -74,7 +77,7 @@ export function Rail(props: {
           <span className="side-label">{name}</span>
           {view === "canvas" && props.waiting && (
             <span className="side-dot">
-              <span className="sr-only">: Claude is waiting for you</span>
+              <span className="sr-only">: waiting for you</span>
             </span>
           )}
         </button>
@@ -105,15 +108,40 @@ export function Rail(props: {
         )}
         <span className="side-label">{props.compact ? "Open the menu" : "Fold the menu"}</span>
       </button>
-      <button
-        type="button"
-        className="side-status"
-        data-ok={notice?.ok ?? false}
-        title={status}
-        onClick={() => props.onView("settings")}
-      >
-        <span className="side-label">{status}</span>
-      </button>
+      <Tooltip.Root>
+        <Tooltip.Trigger
+          delay={150}
+          render={<button type="button" />}
+          className="side-status"
+          data-ok={connected.anyConnected}
+          aria-label={connected.summary}
+          onClick={() => props.onView("settings")}
+        >
+          <span className="conn-stack" aria-hidden="true">
+            {connected.shown.map((tool) => (
+              <span key={tool.id} className="conn-logo" data-state={tool.tone}>
+                <ProviderArt provider={tool.id} />
+              </span>
+            ))}
+            {connected.more > 0 && <span className="conn-more">+{connected.more}</span>}
+          </span>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Positioner side="right" align="end" sideOffset={10} className="layer">
+            <Tooltip.Popup className="tooltip conn-tip">
+              <ul className="conn-list">
+                {connected.tools.map((tool) => (
+                  <li key={tool.id} data-state={tool.tone}>
+                    <ProviderArt provider={tool.id} />
+                    <span>{tool.line}</span>
+                  </li>
+                ))}
+              </ul>
+              <span className="conn-hint">Press to open Settings</span>
+            </Tooltip.Popup>
+          </Tooltip.Positioner>
+        </Tooltip.Portal>
+      </Tooltip.Root>
       <Waves />
     </nav>
   );

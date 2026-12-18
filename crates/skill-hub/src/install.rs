@@ -1,5 +1,5 @@
 //! Writing a skill into a skills folder, with a note of where it came from.
-//! FlowAgent only ever replaces or removes folders that carry that note.
+//! Noon only ever replaces or removes folders that carry that note.
 
 use std::fs;
 use std::io;
@@ -23,7 +23,7 @@ pub struct Origin {
 pub struct Installed {
     pub name: String,
     pub path: PathBuf,
-    /// Missing for skills FlowAgent did not install.
+    /// Missing for skills Noon did not install.
     pub origin: Option<Origin>,
 }
 

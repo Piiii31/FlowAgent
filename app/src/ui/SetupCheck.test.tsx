@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Home } from "../screens/Home";
 import type { Check } from "../flow/health";
+import { DEFAULTS } from "../flow/settings";
 import { CheckLine } from "./SetupCheck";
 
 const evil = "<img src=x onerror=alert(1)>";
@@ -59,6 +60,10 @@ describe("Home", () => {
       onStartEmpty={() => {}}
       onRuns={() => {}}
       onSettings={() => {}}
+      onClaude={() => {}}
+      settings={DEFAULTS}
+      onChangeSettings={() => {}}
+      onProviders={() => {}}
     />,
   );
 

@@ -15,8 +15,7 @@ const API: &str = "https://api.github.com";
 
 /// Where GitHub makes a token. It asks for the "gist" permission, which lets the
 /// token create Gists and nothing else, and fills in what the token is for.
-pub const TOKEN_PAGE: &str =
-    "https://github.com/settings/tokens/new?description=FlowAgent&scopes=gist";
+pub const TOKEN_PAGE: &str = "https://github.com/settings/tokens/new?description=Noon&scopes=gist";
 
 /// Whether the app may open this address for the person. Only pages on
 /// github.com and gist.github.com, over HTTPS, with no user name or port.

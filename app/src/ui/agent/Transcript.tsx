@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { splitProposal, splitSkills, type SkillNeed } from "../../flow/agent";
+import { splitConnectors, splitKeys, splitProposal, splitSkills, type ConnectorNeed, type SkillNeed } from "../../flow/agent";
 import type { About, ChatItem } from "../../flow/chat";
 import type { Talk } from "../../useChat";
 import { Answer } from "../Answer";
@@ -8,18 +8,26 @@ import { PermissionCard } from "../PermissionCard";
 
 interface Props {
   talk: Talk;
+  /** Who is answering, for what a screen reader is told. */
+  who?: string;
+  /** What happens once a plan is approved, in a line. */
+  goesOn?: string;
   /** What is shown before anything is said. */
   welcome: ReactNode;
   /** Draws a flow file found in an answer. */
   proposal: (file: string, about: About | undefined) => ReactNode;
   /** Draws the skills an answer asked for. */
   skills: (needs: SkillNeed[], about: About | undefined) => ReactNode;
+  /** Draws the connectors an answer asked for. */
+  connectors?: (needs: ConnectorNeed[], about: About | undefined) => ReactNode;
+  /** Draws the keys an answer said are needed. */
+  keys?: (providers: string[]) => ReactNode;
 }
 
 const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
 
 /** Everything said and done, the latest at the bottom. */
-export function Transcript({ talk, welcome, proposal, skills }: Props) {
+export function Transcript({ talk, who = "Claude", goesOn = "", welcome, proposal, skills, connectors, keys }: Props) {
   const { items, busy } = talk.chat;
   const log = useRef<HTMLDivElement>(null);
   const said = useRef<HTMLDivElement>(null);
@@ -65,7 +73,9 @@ export function Transcript({ talk, welcome, proposal, skills }: Props) {
         );
       case "claude": {
         const asked = splitSkills(item.text);
-        const parts = splitProposal(asked.text);
+        const wanted = splitConnectors(asked.text);
+        const keyed = splitKeys(wanted.text);
+        const parts = splitProposal(keyed.text);
         return (
           <div key={at} className="agent-step" data-dot="claude">
             {parts.before && <Answer text={parts.before} />}
@@ -82,6 +92,13 @@ export function Transcript({ talk, welcome, proposal, skills }: Props) {
               </p>
             )}
             {asked.needs.length > 0 && skills(asked.needs, about)}
+            {wanted.writing && (
+              <p className="hint proposal-wait">
+                <LoaderCircle size={14} aria-hidden="true" /> Asking for a connector…
+              </p>
+            )}
+            {wanted.needs.length > 0 && connectors?.(wanted.needs, about)}
+            {keyed.providers.length > 0 && keys?.(keyed.providers)}
           </div>
         );
       }
@@ -96,7 +113,7 @@ export function Transcript({ talk, welcome, proposal, skills }: Props) {
           </div>
         );
       case "ask":
-        return <PermissionCard key={at} ask={item} onAnswer={talk.answer} />;
+        return <PermissionCard key={at} ask={item} who={who} goesOn={goesOn} onAnswer={talk.answer} />;
       case "note":
         return (
           <p key={at} className={item.tone === "bad" ? "bad selectable" : "hint"}>
@@ -136,7 +153,7 @@ export function Transcript({ talk, welcome, proposal, skills }: Props) {
         )}
       </div>
       <p className="sr-only" role="status">
-        {talk.waiting ? "Claude is waiting for your answer." : busy ? "Claude is working." : ""}
+        {talk.waiting ? `${who} is waiting for your answer.` : busy ? `${who} is working.` : ""}
       </p>
     </div>
   );

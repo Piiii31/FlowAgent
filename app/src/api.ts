@@ -5,9 +5,12 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { SkillNeed } from "./flow/agent";
 import type { ChatMode, ChatUpdate } from "./flow/chat";
+import type { ArtifactKind } from "./flow/artifacts";
 import type { ClaudeStatus } from "./flow/claude";
 import type { Update } from "./flow/runState";
 import { readable } from "./flow/form";
+import type { ModelInfo } from "./flow/modelSearch";
+import type { N8nDraft, N8nReading } from "./flow/n8n";
 import type { Settings } from "./flow/settings";
 import type { Flow, InputKind, McpServer, SkillRef, ToolRef } from "./flow/types";
 
@@ -149,7 +152,7 @@ export type LimitAnswer =
   /** A step at its spending limit may spend `usd` more, perhaps as a cheaper model. */
   | { kind: "raise"; usd: number; model: string | null };
 
-/** A Claude account FlowAgent can run as. */
+/** A Claude account Noon can run as. */
 export interface AccountView {
   id: string;
   name: string;
@@ -181,6 +184,21 @@ export interface Schedule {
   workdir: string;
   inputs: Record<string, string>;
   auto_approve: boolean;
+}
+
+/** A file a step made, as the app reads it: bytes encoded for what a page can show itself, and the start of a text. */
+export interface ArtifactFile {
+  name: string;
+  path: string;
+  kind: ArtifactKind;
+  mime: string;
+  bytes: number;
+  /** Whether Open may be offered: a file that could run is only shown in its folder. */
+  openable: boolean;
+  data: string | null;
+  text: string | null;
+  /** Why there is nothing to show, or only part of it. */
+  note: string | null;
 }
 
 export interface RunRecord {
@@ -311,13 +329,26 @@ export interface Pasted {
   secrets: Secret[];
 }
 
+/** One account of a company that sells its models by key. Its key is never in it. */
+export interface ProviderAccountRow {
+  id: string;
+  name: string;
+}
+
+/** The accounts of one provider, and which one its steps run with. */
+export interface ProviderAccountsView {
+  provider: string;
+  active: string | null;
+  accounts: ProviderAccountRow[];
+}
+
 /** What Settings shows for one provider. A key is never in it. */
 export interface ProviderStatus {
   id: string;
   reach: "program" | "server";
   /** For a program: whether it was found. */
   installed: boolean | null;
-  /** For Gemini and Codex: whether a sign-in file or key looks to be there. */
+  /** For Gemini, Codex and OpenCode: whether a sign-in file or key looks to be there. */
   signedIn: boolean | null;
   needsKey: boolean;
   hasKey: boolean;
@@ -327,9 +358,30 @@ export interface ProviderStatus {
   customAddress: boolean;
 }
 
+export type { ModelInfo };
+
+/** A program Noon can put on this computer for the person. */
+export type InstallKind = "claude" | "node" | "gemini" | "codex" | "opencode" | "ollama";
+
+/** What installing one would do, shown before it is done. */
+export interface InstallPlan {
+  kind: InstallKind;
+  title: string;
+  about: string;
+  /** Exactly what will run. */
+  command: string;
+  /** Where the download comes from. */
+  from: string;
+  canRun: boolean;
+  /** Where to get it by hand when it cannot be run from here. */
+  page: string | null;
+  /** Another program that has to come first. */
+  needs: InstallKind | null;
+}
+
 /** How a model went when asked to use a tool. */
 export interface ModelTested {
-  tools: "native" | "written" | "none";
+  tools: "native" | "written" | "none" | "refused";
   said: string;
   millis: number;
 }
@@ -438,6 +490,10 @@ export const api = {
   settingsSave: (settings: Settings) => invoke<void>("settings_save", { settings }),
   openFlow: (path: string) => invoke<Flow>("open_flow", { path }),
   parseFlow: (text: string) => invoke<Flow>("parse_flow", { text }),
+  /** n8n workflow files, read as flows. The files are read by the app, not by the window. */
+  n8nRead: (paths: string[]) => invoke<N8nReading>("n8n_read", { paths }),
+  /** An n8n workflow that was pasted. */
+  n8nReadText: (text: string) => invoke<N8nReading>("n8n_read_text", { text }),
   flowMarkdown: (flow: Flow, folder: string) =>
     invoke<Shared>("flow_markdown", { flow, folder }),
   saveFlow: (path: string, flow: Flow, folder: string) =>
@@ -468,6 +524,10 @@ export const api = {
   historyEdit: (id: string, title: string | null, note: string | null) =>
     invoke<RunRecord>("history_edit", { id, title, note }),
   openDataFolder: () => invoke<void>("open_data_folder"),
+  /** Reads a file a step said it made. It must be inside the folder the flow worked in. */
+  artifactRead: (folder: string, path: string) => invoke<ArtifactFile>("artifact_read", { folder, path }),
+  artifactOpen: (folder: string, path: string, reveal: boolean) =>
+    invoke<void>("artifact_open", { folder, path, reveal }),
   /** Asks where to put an answer, writes it there and says where, or nothing. */
   saveAnswer: (name: string, text: string) =>
     invoke<string | null>("save_answer", { name, text }),
@@ -516,6 +576,15 @@ export const api = {
     /** Chosen for the flow. Claude is told their names only. */
     connectors: McpServer[];
   }) => invoke<PlanView>("create_propose", { request }),
+  /** Claude mixes n8n workflows into one flow, or improves one. It starts a new plan. */
+  n8nPlan: (request: {
+    drafts: N8nDraft[];
+    goal: "mix" | "upgrade";
+    wish: string;
+    options: CreateOptions;
+    folder: string;
+    connectors: McpServer[];
+  }) => invoke<PlanView>("n8n_plan", { request }),
   createCancel: () => invoke<boolean>("create_cancel"),
   /** The window names skills by id only; Rust knows where they come from. */
   createApprove: (
@@ -547,15 +616,37 @@ export const api = {
     listen<string>("create", (event) => handle(event.payload)),
 
   connectorRead: (text: string) => invoke<Pasted[]>("connector_read", { text }),
+  /** What installing a program would run, to read first. */
+  installPlan: (kind: InstallKind) => invoke<InstallPlan>("install_plan", { kind }),
+  /** Installs it. What it prints arrives through `onInstallLine`. */
+  installRun: (kind: InstallKind) => invoke<void>("install_run", { kind }),
+  installStop: () => invoke<boolean>("install_stop"),
+  /** Opens the program's own download page, for one that cannot be installed from here. */
+  installPage: (kind: InstallKind) => invoke<void>("install_page", { kind }),
+  /** Opens a terminal with Gemini CLI, Codex CLI or OpenCode in it, to sign in once. */
+  installSignIn: (kind: InstallKind) => invoke<void>("install_sign_in", { kind }),
+  onInstallLine: (handle: (progress: { kind: InstallKind; line: string }) => void) =>
+    listen<{ kind: InstallKind; line: string }>("install", (event) => handle(event.payload)),
   providerStatus: () => invoke<ProviderStatus[]>("provider_status"),
   /** Keeps a key in the system keychain. It never comes back. */
   providerKeySave: (provider: string, key: string) =>
     invoke<void>("provider_key_save", { provider, key }),
   providerKeyClear: (provider: string) => invoke<void>("provider_key_clear", { provider }),
+  /** The accounts of every provider that takes a key. No key is in them. */
+  providerAccounts: () => invoke<ProviderAccountsView[]>("provider_accounts_list"),
+  providerAccountAdd: (provider: string, name: string, key: string) =>
+    invoke<ProviderAccountRow>("provider_account_add", { provider, name, key }),
+  /** Makes an account the one whose key steps use from now on. */
+  providerAccountUse: (provider: string, id: string) =>
+    invoke<void>("provider_account_use", { provider, id }),
+  providerAccountRemove: (provider: string, id: string) =>
+    invoke<void>("provider_account_remove", { provider, id }),
   /** The address made ready to keep, or what is wrong with it. */
   providerAddressCheck: (provider: string, address: string) =>
     invoke<string>("provider_address_check", { provider, address }),
   providerModels: (provider: string) => invoke<string[]>("provider_models", { provider }),
+  /** The models of a provider with their prices, free or paid, and whether they take tools. */
+  providerCatalog: (provider: string) => invoke<ModelInfo[]>("provider_catalog", { provider }),
   providerTest: (provider: string, model: string) =>
     invoke<ModelTested>("provider_test", { provider, model }),
   /** Looks a tool up in the official registry. Only the typed words leave. */
@@ -578,7 +669,13 @@ export const api = {
     }),
 
   pickFlowFile: () =>
-    open({ multiple: false, filters: [{ name: "Flow", extensions: ["md", "markdown"] }] }),
+    open({
+      multiple: false,
+      filters: [
+        { name: "Flow", extensions: ["md", "markdown"] },
+        { name: "n8n workflow", extensions: ["json"] },
+      ],
+    }),
   pickSaveFile: (name: string) =>
     save({ defaultPath: `${name}.md`, filters: [{ name: "Flow", extensions: ["md"] }] }),
   /** Returns when the turn is over; what happens meanwhile arrives as events. */

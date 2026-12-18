@@ -1,10 +1,21 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { api, type ModelTested, type ProviderStatus } from "../api";
-import { describeProvider, INSTALL, PROVIDER_GROUPS, readiness, SIGN_IN_WITH, toolWords } from "../flow/providerState";
+import { api, type InstallKind, type ModelTested, type ProviderStatus } from "../api";
+import type { ClaudeStatus } from "../flow/claude";
+import { installFor } from "../flow/install";
+import {
+  claudeReadiness,
+  describeProvider,
+  INSTALL,
+  PROVIDER_GROUPS,
+  readiness,
+  SIGN_IN_WITH,
+  toolWords,
+} from "../flow/providerState";
 import { joinModel, type ProviderId, type ProviderInfo } from "../flow/providers";
 import type { Settings } from "../flow/settings";
 import { ProviderArt } from "./brand";
-import { CircleAlert, CircleCheck, CircleDashed, KeyRound, LoaderCircle, Play, Search, Trash2, X } from "./icons";
+import { InstallDialog } from "./InstallDialog";
+import { CircleAlert, CircleCheck, CircleDashed, Download, KeyRound, LoaderCircle, Play, Search, Trash2, X } from "./icons";
 import { showToast } from "./kit/toasts";
 
 export interface CardActions {
@@ -16,6 +27,10 @@ export interface CardActions {
   onTest: (model: string) => Promise<ModelTested>;
   /** Makes this the model a new step starts with. */
   onUse: (model: string) => void;
+  /** Installs the program for the person. Without it, only the command is shown. */
+  onInstall?: (kind: InstallKind) => void;
+  /** Opens a terminal with the program in it, to sign in once. */
+  onSignIn?: (kind: InstallKind) => Promise<void>;
 }
 
 const STATE_ICON = { good: CircleCheck, warn: CircleAlert, idle: CircleDashed } as const;
@@ -40,7 +55,8 @@ export function ProviderCard(props: {
   const [key, setKey] = useState("");
   const [address, setAddress] = useState(status?.address ?? "");
   const [model, setModel] = useState("");
-  const [busy, setBusy] = useState<"key" | "address" | "models" | "test" | null>(null);
+  const [busy, setBusy] = useState<"key" | "address" | "models" | "test" | "signin" | null>(null);
+  const installKind = installFor(info.id);
   const [tested, setTested] = useState<ModelTested | string | null>(null);
 
   // The address arrives after the first look at the provider.
@@ -102,16 +118,66 @@ export function ProviderCard(props: {
       {program ? (
         <div className="provider-body">
           {status?.installed === false && (
-            <p>
-              Install it with <code className="selectable">{INSTALL[info.id]}</code>, then run{" "}
-              <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
-            </p>
+            <>
+              {installKind && actions.onInstall && (
+                <div className="provider-field">
+                  <p>It is not installed yet. Noon can install it for you, with no terminal.</p>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-small btn-primary"
+                      onClick={() => actions.onInstall?.(installKind)}
+                    >
+                      <Download size={14} aria-hidden="true" /> Install {info.label}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <p className={installKind && actions.onInstall ? "hint" : undefined}>
+                {installKind && actions.onInstall ? "Or install" : "Install"} it with{" "}
+                <code className="selectable">{INSTALL[info.id]}</code>, then run{" "}
+                <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
+              </p>
+            </>
           )}
           {status?.installed && status.signedIn === false && (
-            <p>
-              Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal and sign in. FlowAgent never sees your
-              password.
-            </p>
+            <>
+              <p>
+                Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal and sign in. Noon never sees your
+                password.
+              </p>
+              {installKind && actions.onSignIn && (
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => void run("signin", () => actions.onSignIn!(installKind))}
+                  >
+                    Open a terminal to sign in
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {info.id === "opencode" && status?.installed && (
+            <div className="provider-field">
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={busy === "models"}
+                  onClick={() => void run("models", actions.onFindModels)}
+                >
+                  {busy === "models" ? (
+                    <LoaderCircle size={14} className="turning" aria-hidden="true" />
+                  ) : (
+                    <Search size={14} aria-hidden="true" />
+                  )}{" "}
+                  Find models
+                </button>
+              </div>
+              <p className="hint">Asks OpenCode which models it can use, so you can pick one from a list.</p>
+            </div>
           )}
           <p className="hint">
             Steps use its own choice of model. To pick one, write{" "}
@@ -161,6 +227,17 @@ export function ProviderCard(props: {
                   </button>
                 )}
               </form>
+            </div>
+          )}
+
+          {info.id === "ollama" && actions.onInstall && (
+            <div className="provider-field">
+              <p className="hint">Not on this computer yet? Noon can install Ollama for you.</p>
+              <div className="row">
+                <button type="button" className="btn btn-small" onClick={() => actions.onInstall?.("ollama")}>
+                  <Download size={14} aria-hidden="true" /> Install Ollama
+                </button>
+              </div>
             </div>
           )}
 
@@ -271,7 +348,9 @@ export function ProviderCard(props: {
                   ) : (
                     <CircleAlert size={15} aria-hidden="true" />
                   )}{" "}
-                  {result.text} <span className="hint">({(tested.millis / 1000).toFixed(1)} s)</span>
+                  <span>
+                    {result.text} <span className="hint">({(tested.millis / 1000).toFixed(1)} s)</span>
+                  </span>
                 </p>
               )}
             </div>
@@ -279,6 +358,54 @@ export function ProviderCard(props: {
         </div>
       )}
     </section>
+  );
+}
+
+/** Claude Code among the tiles: pressing it fixes what is missing, and when it is ready there is nothing to press. */
+function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void }) {
+  const state = claudeReadiness(props.status);
+  const StateIcon = STATE_ICON[state.tone];
+  const body = (
+    <>
+      <ProviderArt provider="claude" />
+      <span className="provider-tile-text">
+        <strong>Claude Code</strong>
+        <span className="pstate" data-tone={state.tone}>
+          <StateIcon size={13} aria-hidden="true" />
+          {state.word}
+        </span>
+      </span>
+    </>
+  );
+  const needs = props.status?.state;
+  const title =
+    needs === "notFound"
+      ? "Press to install Claude Code"
+      : needs === "signedOut"
+        ? "Press to sign in to Claude Code"
+        : needs === "broken"
+          ? "Press to see what is wrong"
+          : undefined;
+  return (
+    <li>
+      {state.tone === "good" ? (
+        <div className="provider-tile" data-provider="claude" data-state={state.tone} data-static="">
+          {body}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="provider-tile"
+          data-provider="claude"
+          data-state={state.tone}
+          title={title}
+          disabled={!props.status}
+          onClick={props.onPress}
+        >
+          {body}
+        </button>
+      )}
+    </li>
   );
 }
 
@@ -294,6 +421,8 @@ export function ProviderList(props: {
   actions: (info: ProviderInfo) => CardActions;
   /** The provider shown open at first. */
   open?: ProviderId | null;
+  /** Claude Code as a tile of its own, first among the programs: for a person who has not set anything up. */
+  claude?: { status: ClaudeStatus | null; onPress: () => void };
 }) {
   const [picked, setPicked] = useState<ProviderId | null>(props.open ?? null);
   const opened = PROVIDER_GROUPS.flatMap((group) => group.members).find((info) => info.id === picked);
@@ -306,6 +435,7 @@ export function ProviderList(props: {
             {group.title} <span className="hint">{group.about}</span>
           </h3>
           <ul className="provider-tiles">
+            {group.id === "program" && props.claude && <ClaudeTile {...props.claude} />}
             {group.members.map((info) => {
               const state = readiness(info, props.statuses?.find((s) => s.id === info.id));
               const StateIcon = STATE_ICON[state.tone];
@@ -353,11 +483,23 @@ export function ProviderList(props: {
 const say = (error: unknown) => showToast({ kind: "error", text: String(error) });
 
 /** The providers of this computer, asked about when the page opens. */
-export function Providers(props: { settings: Settings; onChange: (patch: Partial<Settings>) => void }) {
+export function Providers(props: {
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+  /** Claude Code as a tile too, when this is where a new person connects their first model. */
+  claude?: { status: ClaudeStatus | null; onPress: () => void };
+  /** Told what each provider is like, every time it is looked at again. */
+  onStatuses?: (found: ProviderStatus[]) => void;
+}) {
   const { settings, onChange } = props;
   const [statuses, setStatuses] = useState<ProviderStatus[] | null>(null);
+  const [installing, setInstalling] = useState<InstallKind | null>(null);
 
-  const load = () => api.providerStatus().then(setStatuses, say);
+  const load = () =>
+    api.providerStatus().then((found) => {
+      setStatuses(found);
+      props.onStatuses?.(found);
+    }, say);
   useEffect(() => {
     void load();
   }, []);
@@ -388,6 +530,8 @@ export function Providers(props: { settings: Settings; onChange: (patch: Partial
     },
     onTest: (model) => api.providerTest(info.id, model),
     onUse: (model) => onChange({ defaultModel: model }),
+    onInstall: setInstalling,
+    onSignIn: (kind) => api.installSignIn(kind),
   });
 
   // The address shown is the one chosen on this page, before the file is read again.
@@ -399,11 +543,23 @@ export function Providers(props: { settings: Settings; onChange: (patch: Partial
   });
 
   return (
-    <ProviderList
-      statuses={shown ?? null}
-      models={settings.providerModels}
-      defaultModel={settings.defaultModel}
-      actions={actions}
-    />
+    <>
+      <ProviderList
+        statuses={shown ?? null}
+        models={settings.providerModels}
+        defaultModel={settings.defaultModel}
+        actions={actions}
+        claude={props.claude}
+      />
+      {installing && (
+        <InstallDialog
+          key={installing}
+          kind={installing}
+          claude={null}
+          onChanged={() => void load()}
+          onClose={() => setInstalling(null)}
+        />
+      )}
+    </>
   );
 }

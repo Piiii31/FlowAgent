@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { pieceName } from "../flow/labels";
-import { EFFORT_NAMES, effortsFor, MODELS, type ModelChoice } from "../flow/models";
+import { EFFORT_NAMES, effortsFor } from "../flow/models";
 import { Sparkles } from "./icons";
 import { Menu } from "./kit/Menu";
 
@@ -135,41 +135,6 @@ export function NumberField(props: {
       onChange={(e) => type(e.target.value)}
       onBlur={() => setText(shown)}
     />
-  );
-}
-
-const GROUPS: [ModelChoice["group"], string][] = [
-  ["newest", "Newest"],
-  ["fixed", "A fixed version"],
-];
-
-export function ModelSelect(props: {
-  value: string | undefined;
-  onChange: (model: string) => void;
-  label: string;
-  /** What leaving it empty means here. Leave out when a model must be chosen. */
-  unset?: string | null;
-}) {
-  const custom = props.value && !MODELS.some((m) => m.id === props.value) ? props.value : null;
-  return (
-    <select
-      className="field"
-      aria-label={props.label}
-      value={props.value ?? ""}
-      onChange={(e) => props.onChange(e.target.value)}
-    >
-      {props.unset !== null && <option value="">{props.unset ?? "Default model"}</option>}
-      {GROUPS.map(([group, title]) => (
-        <optgroup key={group} label={title}>
-          {MODELS.filter((m) => m.group === group).map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
-        </optgroup>
-      ))}
-      {custom && <option value={custom}>{custom}</option>}
-    </select>
   );
 }
 

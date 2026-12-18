@@ -1,4 +1,4 @@
-//! Where FlowAgent keeps what it remembers between runs.
+//! Where Noon keeps what it remembers between runs.
 
 use std::path::PathBuf;
 

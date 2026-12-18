@@ -5,13 +5,13 @@ import { Check, FolderDuo as Folder, PlayDuo as Play, SparkleDuo as Sparkle } fr
 import { Waves } from "../Waves";
 
 const ICONS: Record<SetupId, ReactNode> = {
-  claude: <Sparkle size={17} aria-hidden="true" />,
+  model: <Sparkle size={17} aria-hidden="true" />,
   folder: <Folder size={17} aria-hidden="true" />,
   run: <Play size={17} aria-hidden="true" />,
   github: <GithubMark size={16} />,
 };
 
-/** The few things to do before FlowAgent is useful, each with its own button. */
+/** The few things to do before Noon is useful, each with its own button. */
 export function SetupCard(props: {
   steps: SetupStep[];
   done: number;
@@ -24,7 +24,7 @@ export function SetupCard(props: {
     <section className="card setup" aria-labelledby="setup-title">
       <Waves />
       <header>
-        <h2 id="setup-title">Set up FlowAgent</h2>
+        <h2 id="setup-title">Set up Noon</h2>
         <span className="hint">
           {props.done} of {props.total}
         </span>

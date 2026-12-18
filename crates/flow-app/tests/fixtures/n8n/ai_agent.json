@@ -1,0 +1,21 @@
+{
+  "name": "Mail assistant",
+  "nodes": [
+    {"id": "1", "name": "When chat message received", "type": "@n8n/n8n-nodes-langchain.chatTrigger", "typeVersion": 1.1, "position": [0, 0], "parameters": {}},
+    {"id": "2", "name": "AI Agent", "type": "@n8n/n8n-nodes-langchain.agent", "typeVersion": 1.7, "position": [240, 0],
+     "parameters": {"text": "={{ $json.chatInput }}", "options": {"systemMessage": "You help me answer my mail politely."}}},
+    {"id": "3", "name": "OpenAI Chat Model", "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi", "typeVersion": 1.2, "position": [160, 220],
+     "parameters": {"model": "gpt-4o"}, "credentials": {"openAiApi": {"id": "1", "name": "OpenAI"}}},
+    {"id": "4", "name": "Window Buffer Memory", "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow", "typeVersion": 1.3, "position": [300, 220], "parameters": {}},
+    {"id": "5", "name": "Gmail Tool", "type": "n8n-nodes-base.gmailTool", "typeVersion": 2.1, "position": [440, 220],
+     "parameters": {"operation": "getAll", "returnAll": false, "limit": 5}, "credentials": {"gmailOAuth2": {"id": "77", "name": "My Gmail account"}}},
+    {"id": "6", "name": "Calculator", "type": "@n8n/n8n-nodes-langchain.toolCalculator", "typeVersion": 1, "position": [580, 220], "parameters": {}}
+  ],
+  "connections": {
+    "When chat message received": {"main": [[{"node": "AI Agent", "type": "main", "index": 0}]]},
+    "OpenAI Chat Model": {"ai_languageModel": [[{"node": "AI Agent", "type": "ai_languageModel", "index": 0}]]},
+    "Window Buffer Memory": {"ai_memory": [[{"node": "AI Agent", "type": "ai_memory", "index": 0}]]},
+    "Gmail Tool": {"ai_tool": [[{"node": "AI Agent", "type": "ai_tool", "index": 0}]]},
+    "Calculator": {"ai_tool": [[{"node": "AI Agent", "type": "ai_tool", "index": 0}]]}
+  }
+}

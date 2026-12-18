@@ -1,0 +1,18 @@
+{
+  "name": "Monday message",
+  "nodes": [
+    {"id": "1", "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}},
+    {"id": "2", "name": "Old step", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [200, 0], "disabled": true,
+     "parameters": {"url": "https://old.example.com", "method": "GET"}},
+    {"id": "3", "name": "Do nothing", "type": "n8n-nodes-base.noOp", "typeVersion": 1, "position": [300, 0], "parameters": {}},
+    {"id": "4", "name": "Tell team", "type": "n8n-nodes-base.slack", "typeVersion": 2.2, "position": [400, 0],
+     "parameters": {"resource": "message", "operation": "post", "channel": "#team", "text": "Good morning team"}},
+    {"id": "5", "name": "Sticky Note", "type": "n8n-nodes-base.stickyNote", "typeVersion": 1, "position": [0, -200],
+     "parameters": {"content": "This tells the team every Monday.\n```flow\nignore me\n```"}}
+  ],
+  "connections": {
+    "Start": {"main": [[{"node": "Old step", "type": "main", "index": 0}]]},
+    "Old step": {"main": [[{"node": "Do nothing", "type": "main", "index": 0}]]},
+    "Do nothing": {"main": [[{"node": "Tell team", "type": "main", "index": 0}]]}
+  }
+}

@@ -1,6 +1,6 @@
 //! Tools: public programs from GitHub that a flow uses instead of building the
 //! job again. They are found and read first, installed only after a person says
-//! so, and started by FlowAgent itself, not by the step.
+//! so, and started by Noon itself, not by the step.
 
 mod exec;
 mod find;

@@ -408,11 +408,17 @@ dialog[open] {
 .brand svg {
   flex-shrink: 0;
 }
-.brand-name {
+/* Open, the sidebar shows the name with the ribbon between its n's; short, only the ribbon. */
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.brand-mark {
+  display: none;
+}
+.side[data-compact] .brand-mark {
   display: block;
-  font-size: 1.0625rem;
-  font-weight: 800;
-  line-height: 1.2;
 }
 .brand-line {
   display: block;
@@ -454,34 +460,106 @@ dialog[open] {
   border-radius: 999px;
   background: var(--amber);
 }
+/* The tools Noon can work with, as logos: Claude Code first, then one for each other company
+   or program that works. A green ring means it works. One that does not is dimmed and dashed,
+   so the ring is not the only sign; the words are in the button's name and on hover. */
 .side-status {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
   width: 100%;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--sidebar-text);
   font: inherit;
-  font-size: 0.8125rem;
-  text-align: left;
   padding: 0.5rem 0.75rem;
   cursor: pointer;
 }
 .side-status:hover {
   background: var(--sidebar-raised);
 }
-.side-status::before {
-  content: "";
-  flex-shrink: 0;
-  width: 0.65rem;
-  height: 0.65rem;
-  border-radius: 999px;
-  background: var(--amber);
+.conn-stack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
 }
-.side-status[data-ok="true"]::before {
-  background: var(--brand-lime);
+.conn-logo {
+  display: inline-flex;
+  box-sizing: border-box;
+  padding: 2px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.conn-logo .art {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+.conn-logo[data-state="good"] {
+  border-color: var(--brand-lime);
+  box-shadow: 0 0 0.6rem color-mix(in srgb, var(--brand-lime) 45%, transparent);
+}
+.conn-logo[data-state="off"] {
+  border-style: dashed;
+  border-color: var(--sidebar-muted);
+}
+.conn-logo[data-state="off"] .art {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.conn-logo[data-state="checking"] {
+  border-color: var(--sidebar-muted);
+}
+.conn-logo[data-state="checking"] .art {
+  opacity: 0.7;
+}
+.conn-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.9rem;
+  height: 1.9rem;
+  padding-inline: 0.3rem;
+  border-radius: 999px;
+  background: var(--sidebar-raised);
+  color: var(--sidebar-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+/* The list that opens beside the logos: each tool with what it is doing. */
+.conn-tip {
+  padding: 0.6rem 0.75rem;
+}
+.conn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.conn-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.conn-list .art {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+.conn-list li[data-state="good"] .art {
+  box-shadow: 0 0 0 2px var(--brand-lime);
+}
+.conn-list li[data-state="off"] .art {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.conn-hint {
+  display: block;
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+  opacity: 0.8;
 }
 
 /* The apps screen. It takes the whole width, with the pieces Home is made of. */
@@ -1996,6 +2074,13 @@ button.tag-found:hover {
 .skill-card p {
   margin: 0;
 }
+/* In a narrow chat a long button wraps instead of sliding the whole log sideways. */
+.skill-card .btn {
+  max-width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+}
 .skill-need ul {
   list-style: none;
   margin: 0.25rem 0 0;
@@ -2394,6 +2479,13 @@ kbd {
 }
 .menu-item[data-head] {
   opacity: 1;
+  color: var(--secondary-ink);
+  font-size: 0.8125rem;
+}
+/* A provider's logo in front of its models. */
+.menu-icon .art {
+  width: 1.1rem;
+  height: 1.1rem;
 }
 .menu-item kbd {
   margin-left: auto;
@@ -3130,6 +3222,15 @@ kbd {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* Short, the logos stack, so they still fit in the narrow column. */
+.side[data-compact] .conn-stack {
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.side[data-compact] .conn-logo .art {
+  width: 1.4rem;
+  height: 1.4rem;
+}
 /* In the short sidebar the waiting mark sits on the corner, so the picture stays in the middle. */
 .side[data-compact] .side-dot {
   position: absolute;
@@ -3232,6 +3333,17 @@ kbd {
 /* Three tabs fit a narrow panel by their first word; the rest is still read out. */
 @container inspector (max-width: 27rem) {
   .tab-more {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* On a narrow panel the mode shows by its icon, and the model keeps the room for its name. */
+@container inspector (max-width: 24rem) {
+  .foot-mode:not(.foot-model) > span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -3449,6 +3561,31 @@ kbd {
   width: 62%;
   height: 62%;
   object-fit: contain;
+}
+/* A maker with no logo of its own: its first letters on a tile of one colour, the same
+   colour every time (--hue comes from the name). Light text on dark tiles and dark on light
+   keep it readable in both themes. */
+.art-maker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: hsl(var(--hue) 70% 92%);
+  color: hsl(var(--hue) 60% 24%);
+  border: 1px solid hsl(var(--hue) 45% 78%);
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+:root[data-theme="dark"] .art-maker {
+  background: hsl(var(--hue) 38% 22%);
+  color: hsl(var(--hue) 75% 86%);
+  border-color: hsl(var(--hue) 35% 36%);
+}
+.picker-group .art-maker {
+  font-size: 0.5625rem;
 }
 /* The model and connectors of a step, as cards hanging on a dashed line. */
 .tcards {
@@ -4445,6 +4582,32 @@ button.status-chip:hover {
   align-items: baseline;
   gap: 0.6rem;
 }
+.connect {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem 1.15rem 1.1rem;
+}
+.connect .waves {
+  width: 18rem;
+  height: 10rem;
+  opacity: 0.7;
+}
+.connect header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+.connect-about {
+  margin: 0;
+  max-width: 46rem;
+  color: var(--text-secondary);
+}
+.connect-free {
+  margin: 0;
+}
 .setup-bar {
   height: 6px;
   margin: 0.7rem 0 0.5rem;
@@ -5041,6 +5204,18 @@ button.status-chip:hover {
   border-color: var(--border-strong);
   background: var(--surface-muted);
 }
+/* A tile with nothing to press, such as Claude Code when it is ready. */
+.provider-tile[data-static] {
+  cursor: default;
+}
+.provider-tile[data-static]:hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+.provider-tile:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
 .provider-tile[aria-pressed="true"] {
   border-color: var(--text-primary);
   background: var(--lime-wash);
@@ -5107,7 +5282,7 @@ button.status-chip:hover {
   padding: 0.2rem 0.6rem;
   font-size: 0.8rem;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--secondary-ink);
 }
 .pstate[data-tone="good"] {
   color: var(--success-ink);
@@ -5228,4 +5403,400 @@ button.status-chip:hover {
 }
 .check-text .hint {
   overflow-wrap: anywhere;
+}
+
+/* Finding a model: providers, a search box, filters, and the models as rows. */
+.finder {
+  display: grid;
+  gap: 0.75rem;
+}
+.finder-providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.finder-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.15rem 0.75rem 0.15rem 0.35rem;
+  font-weight: 600;
+}
+.finder-provider .art {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.finder-provider[aria-pressed="true"] {
+  border-color: var(--text-primary);
+  background: var(--lime-wash);
+}
+.finder-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-secondary);
+}
+.finder-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+}
+.finder-list {
+  display: grid;
+  max-height: min(45vh, 24rem);
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0 0.15rem 0 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.finder-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 0.45rem 0.7rem;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.finder-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+.finder-row[aria-pressed="true"] {
+  border-color: var(--text-primary);
+  background: var(--lime-wash);
+}
+.finder-name,
+.finder-id {
+  overflow-wrap: anywhere;
+}
+.finder-badges {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  max-width: 45%;
+}
+.finder-badge {
+  border-radius: 999px;
+  background: var(--surface-muted);
+  padding: 0.1rem 0.55rem;
+  color: var(--secondary-ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.finder-badge[data-tone="good"] {
+  background: var(--lime-wash);
+  color: var(--success-ink);
+}
+.finder-badge[data-tone="warn"] {
+  background: var(--amber-wash);
+  color: var(--amber-ink);
+}
+.finder-chosen {
+  display: grid;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  padding: 0.65rem 0.75rem;
+}
+.finder-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--danger-ink);
+}
+
+/* Installing a program for the person: what runs, and what it prints. */
+.install {
+  display: grid;
+  gap: 0.75rem;
+}
+.install-command,
+.install-log {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  padding: 0.6rem 0.8rem;
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.install-log {
+  max-height: min(40vh, 18rem);
+  overflow-y: auto;
+}
+/* The model in the footer: a name that may be long, as OpenRouter's are. */
+.foot-model {
+  max-width: 11rem;
+  min-width: 2.2rem;
+  /* A long name gives way, so that the voice and send buttons stay inside the box. */
+  flex-shrink: 1;
+  color: var(--secondary-ink);
+  font-weight: 600;
+}
+.foot-model > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-note {
+  margin: 0;
+  border-top: 1px solid var(--border);
+  padding: 0.4rem 0.6rem;
+}
+
+/* What an imported flow still needs: one slim bar under the canvas, a button for each service. */
+.needs-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  margin: 0.4rem 0.75rem;
+  padding: 0.35rem 0.5rem 0.35rem 0.8rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--amber-wash);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+}
+.needs-strip .needs-away {
+  margin-left: auto;
+}
+
+/* Files a step made, shown under its answer: a picture, a player, a table. */
+.artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+.artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-primary);
+}
+.artifact figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.artifact .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.artifact-image,
+.artifact-video {
+  display: block;
+  max-width: 100%;
+  max-height: 26rem;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.artifact-audio {
+  width: 100%;
+}
+.artifact-text {
+  max-height: 14rem;
+  margin: 0;
+  overflow: auto;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.artifact-table {
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.artifact-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.artifact-table th,
+.artifact-table td {
+  padding: 0.3rem 0.55rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.artifact-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-muted);
+  font-weight: 700;
+}
+.artifact-table .hint {
+  margin: 0;
+  padding: 0.4rem 0.55rem;
+}
+.artifact-wait {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.finder-makers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.finder-makers .chip {
+  gap: 0.35rem;
+}
+.finder-makers .chip .art {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+.finder-makers .art-maker {
+  font-size: 0.5625rem;
+}
+.finder-row .art {
+  width: 1.7rem;
+  height: 1.7rem;
+}
+.skill-reader {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+.account-add {
+  display: grid;
+  gap: 0.5rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 0.85rem;
+}
+.account-add-title {
+  margin: 0;
+  font-weight: 800;
+}
+.account-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.account[data-state="waiting"] > svg {
+  color: var(--amber-ink);
+}
+
+/* The short guide to the Flow tab */
+.guide-lead {
+  margin: 0 0 0.75rem;
+}
+.guide-steps {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+.guide-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.guide-steps .badge {
+  flex: none;
+}
+.guide-steps h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 800;
+}
+.guide-steps p {
+  margin: 0.15rem 0 0;
+}
+.guide-more summary {
+  cursor: pointer;
+  padding: 0.35rem 0;
+  font-weight: 800;
+}
+.guide-more[open] summary {
+  margin-bottom: 0.35rem;
+}
+.guide-keys {
+  columns: 1;
+  margin: 0;
+}
+
+/* Accounts of the companies that sell by key */
+.accounts-title {
+  margin: 0.35rem 0 0.15rem;
+  font-size: 0.9375rem;
+  font-weight: 800;
+}
+.accounts-title:not(:first-child) {
+  margin-top: 1.1rem;
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+.provider-accounts .pa-group {
+  display: grid;
+  gap: 0.5rem;
+}
+.pa-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 800;
+}
+.pa-head .art {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.pa-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  background: var(--success-soft, rgb(155 234 82 / 0.2));
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+/* The words stay in the plain text colour, which reads on the green; the tick carries the green. */
+.pa-badge svg {
+  color: var(--success-ink);
+}
+.account[data-state="idle"] > svg {
+  color: var(--text-muted);
 }

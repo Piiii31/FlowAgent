@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { sameFlow } from "../../flow/agent";
+import { afterPlan, chatModel } from "../../flow/chatModel";
 import { ago, money } from "../../flow/form";
 import type { Flow } from "../../flow/types";
 import type { Talk } from "../../useChat";
@@ -10,6 +11,7 @@ import { Check, ChevronDown, MessageSquare, MonitorSmartphone, Sparkles, SquareP
 import { IconButton } from "../kit/IconButton";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
+import { ConnectorCard, KeyCard, type ConnectorHand } from "./AskCards";
 import { Composer } from "./Composer";
 import { Proposal } from "./Proposal";
 import { SkillCard, type SkillHand } from "./SkillCard";
@@ -24,6 +26,7 @@ export interface CanvasHand {
   running: boolean;
   onApply: (flow: Flow) => void;
   skills: SkillHand;
+  connectors: ConnectorHand;
 }
 
 interface Props {
@@ -43,6 +46,7 @@ const IDEAS = {
 /** Claude, beside the work: what was said, and the box to say more in. */
 export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
   const { chat } = talk;
+  const who = chatModel(talk.options.model || defaultModel);
   const [skills, setSkills] = useState<SkillChoice[]>([]);
   /** Which question is on the screen. */
   const [asking, setAsking] = useState<"remote" | "forget" | null>(null);
@@ -84,7 +88,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
   const ideas = !canvas ? IDEAS.folder : canvas.flow.graph.nodes.length ? IDEAS.flow : IDEAS.blank;
 
   return (
-    <section className="agent" aria-label="Claude">
+    <section className="agent" aria-label={who.name}>
       <header className="agent-head">
         <Menu
           trigger={
@@ -102,9 +106,10 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
           </span>
         )}
         <IconButton
-          label={connected ? "Turn Remote Control off" : "Remote Control"}
+          label={connected ? "Turn Remote Control off" : who.byClaude ? "Remote Control" : "Remote Control (Claude models only)"}
           aria-pressed={connected}
           icon={<MonitorSmartphone size={17} aria-hidden="true" />}
+          disabled={!who.byClaude && !connected}
           onClick={toggleRemote}
         />
         <IconButton
@@ -143,11 +148,13 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
 
       <Transcript
         talk={talk}
+        who={who.name}
+        goesOn={afterPlan(talk.options.model || defaultModel)}
         welcome={
           <div className="agent-welcome">
             <Sparkles size={26} aria-hidden="true" />
             <p>
-              <strong>{canvas ? "What should this flow do?" : "What should Claude do here?"}</strong>
+              <strong>{canvas ? "What should this flow do?" : `What should ${who.name} do here?`}</strong>
             </p>
             <p className="hint">
               {canvas
@@ -162,7 +169,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
                   className="chip"
                   onClick={() => {
                     talk.setDraft(idea);
-                    document.querySelector<HTMLElement>('[aria-label="Message to Claude"]')?.focus();
+                    document.querySelector<HTMLElement>(".agent-box textarea")?.focus();
                   }}
                 >
                   {idea}
@@ -175,6 +182,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
           <Proposal
             file={file}
             about={about}
+            who={who.name}
             canvas={canvas}
             folder={folder}
             browser={talk.options.browser}
@@ -193,6 +201,17 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
             }
           />
         )}
+        connectors={(needs, about) => (
+          <ConnectorCard
+            needs={needs}
+            hand={
+              canvas && about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
+                ? canvas.connectors
+                : null
+            }
+          />
+        )}
+        keys={(providers) => <KeyCard providers={providers} />}
       />
 
       {elsewhere && (
@@ -233,7 +252,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
         >
           <p>You can then follow this conversation, and go on with it, from claude.ai and the Claude app.</p>
           <ul className="agent-remote-facts">
-            <li>Claude stays running on this computer, so FlowAgent has to stay open.</li>
+            <li>Claude stays running on this computer, so Noon has to stay open.</li>
             <li>
               Whoever is signed in to your claude.ai account can send it messages, and approve what it does in{" "}
               <span className="mono">{folder}</span>.
@@ -265,7 +284,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
             </>
           }
         >
-          <p>FlowAgent forgets its list of past conversations, in every folder. What Claude Code keeps is not touched.</p>
+          <p>Noon forgets its list of past conversations, in every folder. What Claude Code keeps is not touched.</p>
         </Dialog>
       )}
     </section>

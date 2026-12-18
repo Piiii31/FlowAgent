@@ -28,7 +28,8 @@ Step types:
 - checkpoint: message. A person approves or edits what arrives before it goes on.
 
 Choose for every step:
-- model: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
+- model: choose by what the step does, from the models you are told are ready, and do not prefer one company by habit. Claude: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
+- A model may name another provider as `provider:model`, such as `openrouter:google/gemini-2.5-flash`, `opencode:anthropic/claude-sonnet-4-5` or `ollama:llama3.1:8b`. Use one where the person asked for it, where you are told that provider is ready, or where it plainly fits the step: a cheap, free or local model for a step that only reads and writes words, one that takes tools for a step that uses files, connectors or programs. Say in the plan why you chose it.
 - effort, how much the model thinks: low (almost none), medium, high, xhigh, max. Use no more than the step needs.
 - mode: leave it out for a safe step, which uses only the listed permissions. `plan` for a step that changes files or takes actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.
 - browser: true only when a step has to use websites in the person's own browser.

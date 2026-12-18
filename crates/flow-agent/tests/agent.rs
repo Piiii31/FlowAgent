@@ -402,3 +402,163 @@ async fn a_planning_step_cannot_change_anything() {
     let tools: Value = fake.requests()[0]["tools"].clone();
     assert_eq!(tools.as_array().unwrap().len(), 1);
 }
+
+const NO_TOOLS: &str = r#"{"error":{"message":"No endpoints found that support tool use. To learn more about provider routing, visit: https://openrouter.ai/docs/provider-routing","code":404}}"#;
+
+#[tokio::test]
+async fn a_model_that_cannot_use_tools_is_asked_again_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        Reply::Status(404, NO_TOOLS.into(), None),
+        says("Answered in words"),
+    ]);
+    let mut req = request(
+        "openrouter:meta-llama/llama-3.3-70b-instruct:free",
+        "go",
+        dir.path(),
+    );
+    req.permissions = vec!["Read".into()];
+    let (result, _) = run(&engine(&fake, Provider::OpenRouter), req).await;
+    let result = result.unwrap();
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(result.text, "Answered in words");
+
+    let asked = fake.requests();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[0].get("tools").is_some());
+    assert!(asked[1].get("tools").is_none());
+    // The model is still told how to ask for a tool, in words.
+    let system = asked[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("<tool_call>"), "{system}");
+    // The model name sent is the one OpenRouter knows, with its tag.
+    assert_eq!(asked[1]["model"], "meta-llama/llama-3.3-70b-instruct:free");
+}
+
+#[tokio::test]
+async fn a_tool_written_in_words_still_runs_for_a_model_without_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "from disk").unwrap();
+    let fake = serve(vec![
+        Reply::Status(404, NO_TOOLS.into(), None),
+        says("<tool_call>{\"name\": \"Read\", \"arguments\": {\"file_path\": \"a.txt\"}}</tool_call>"),
+        says("It holds: from disk"),
+    ]);
+    let mut req = request("openrouter:x/y:free", "go", dir.path());
+    req.permissions = vec!["Read".into()];
+    let (result, _) = run(&engine(&fake, Provider::OpenRouter), req).await;
+    assert_eq!(result.unwrap().text, "It holds: from disk");
+    // Once it is known, later turns do not ask with tools again.
+    assert!(fake.requests()[2].get("tools").is_none());
+}
+
+#[tokio::test]
+async fn another_kind_of_refusal_is_not_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![Reply::Status(
+        404,
+        r#"{"error":{"message":"No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy"}}"#.into(),
+        None,
+    )]);
+    let mut req = request("openrouter:x/y:free", "go", dir.path());
+    req.permissions = vec!["Read".into()];
+    let (result, _) = run(&engine(&fake, Provider::OpenRouter), req).await;
+    let result = result.unwrap();
+    assert!(result.is_error);
+    assert!(result.text.contains("privacy"), "{}", result.text);
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_free_openrouter_model_costs_nothing_and_never_hits_the_spending_limit() {
+    let fake = serve(vec![Reply::Stream(vec![
+        json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}).to_string(),
+        json!({"choices":[],"usage":{"prompt_tokens":1_000_000,"completion_tokens":100_000}})
+            .to_string(),
+    ])]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(
+        "openrouter:meta-llama/llama-3.3-70b-instruct:free",
+        "go",
+        dir.path(),
+    );
+    req.max_budget_usd = Some(0.01);
+    let (result, _) = run(&engine(&fake, Provider::OpenRouter), req).await;
+    let result = result.unwrap();
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(result.cost_usd, 0.0);
+}
+
+/// The text the model was shown for the tool call of a request: the last tool message.
+fn tool_result(fake: &Fake, at: usize) -> String {
+    let asked = fake.requests();
+    asked[at]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_number_written_as_text_is_still_a_number_to_the_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let fake = serve(vec![
+        calls("Read", json!({"file_path": "a.txt", "limit": "1"})),
+        says("done"),
+    ]);
+    let mut req = request("ollama:m", "Read the first line", dir.path());
+    req.permissions = vec!["Read".into()];
+    run(&engine(&fake, Provider::Ollama), req).await.0.unwrap();
+    let shown = tool_result(&fake, 1);
+    assert!(shown.contains("one") && !shown.contains("two"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_call_that_leaves_out_what_is_needed_is_told_what_would_work() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello file").unwrap();
+    let fake = serve(vec![
+        calls("Read", json!({"path": "a.txt"})),
+        calls("Read", json!({"file_path": "a.txt"})),
+        says("It says hello file"),
+    ]);
+    let mut req = request("ollama:m", "Read a.txt", dir.path());
+    req.permissions = vec!["Read".into()];
+    let (result, _) = run(&engine(&fake, Provider::Ollama), req).await;
+    assert_eq!(result.unwrap().text, "It says hello file");
+    let refused = tool_result(&fake, 1);
+    assert!(
+        refused.contains("Read is missing required argument(s): file_path"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("path is not a parameter of Read"),
+        "{refused}"
+    );
+    assert!(refused.contains("NOT invoked"), "{refused}");
+    // The second try was run.
+    assert!(tool_result(&fake, 2).contains("hello file"));
+}
+
+#[tokio::test]
+async fn a_name_the_tool_does_not_have_is_told_after_its_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello file").unwrap();
+    let fake = serve(vec![
+        calls("Read", json!({"file_path": "a.txt", "encoding": "utf8"})),
+        says("ok"),
+    ]);
+    let mut req = request("ollama:m", "Read a.txt", dir.path());
+    req.permissions = vec!["Read".into()];
+    run(&engine(&fake, Provider::Ollama), req).await.0.unwrap();
+    let shown = tool_result(&fake, 1);
+    assert!(shown.contains("hello file"), "{shown}");
+    assert!(
+        shown.contains("encoding is not a parameter of Read"),
+        "{shown}"
+    );
+}

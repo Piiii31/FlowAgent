@@ -58,7 +58,7 @@ impl std::fmt::Debug for Approver {
 }
 
 /// Where the tools a flow uses are installed, and the program that serves one to
-/// a step. A step never starts a tool itself: FlowAgent runs it, in the tool's
+/// a step. A step never starts a tool itself: Noon runs it, in the tool's
 /// own folder, when the step asks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolHost {
@@ -153,11 +153,11 @@ pub enum PreflightError {
     MissingInput(String),
     #[error("this flow has no input called `{0}`")]
     UnknownInput(String),
-    #[error("node `{node}` uses `{server}`, which was one of your apps. Apps were removed in FlowAgent 0.2, so a step can no longer use it. Take it out of the step, or use a connector instead.")]
+    #[error("node `{node}` uses `{server}`, which was one of your apps. Apps were removed in Noon 0.2, so a step can no longer use it. Take it out of the step, or use a connector instead.")]
     AppRemoved { node: String, server: String },
-    #[error("node `{0}` uses a tool, which this program cannot run. Open the flow in the FlowAgent app or command line")]
+    #[error("node `{0}` uses a tool, which this program cannot run. Open the flow in the Noon app or command line")]
     NoToolHost(String),
-    #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the FlowAgent app, or with `flowagent tools install <file>`")]
+    #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`")]
     ToolMissing { node: String, tool: String },
     #[error("node `{0}` is a checkpoint or a plan step, so a person has to approve it (--auto-approve approves everything)")]
     NeedsApproval(String),
@@ -171,7 +171,7 @@ pub enum PreflightError {
     },
 }
 
-/// What a connector looked like when it named one of the apps FlowAgent used to
+/// What a connector looked like when it named one of the apps Noon used to
 /// have: nothing but `{"app": "<id>"}`.
 pub fn is_removed_app(config: &serde_json::Value) -> bool {
     config

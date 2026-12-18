@@ -57,7 +57,7 @@ impl ClaudeCli {
     pub fn discover() -> Result<Self, EngineError> {
         let program = match std::env::var_os("FLOWAGENT_CLAUDE") {
             Some(path) => path.into(),
-            None => which::which("claude").map_err(|_| EngineError::NotFound)?,
+            None => crate::locate::locate("claude").ok_or(EngineError::NotFound)?,
         };
         Ok(Self {
             program,

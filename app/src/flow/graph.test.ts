@@ -5,6 +5,7 @@ import {
   connect,
   disconnect,
   COLUMN,
+  PER_ROW,
   freeSpot,
   makeRoom,
   pinned,
@@ -181,6 +182,40 @@ describe("layout", () => {
     expect(apart([debate, agent("b")])).toBe(three);
     // Helpers need room of their own, on top.
     expect(apart([{ ...withTools("x"), helpers: true } as FlowNode, agent("b")])).toBeGreaterThan(one);
+  });
+
+  it("wraps a long chain into rows, so that it can be read and not scrolled along", () => {
+    const names = Array.from({ length: 15 }, (_, i) => `s${i}`);
+    const edges = names.slice(1).map((name, i) => `${names[i]} -> ${name}`);
+    const at = layout(flowWith(names.map((name) => agent(name)), edges).graph);
+    const xs = names.map((name) => at[name].x);
+    const width = Math.max(...xs) - Math.min(...xs);
+    // Never wider than a row holds, however long the chain.
+    expect(width).toBeLessThanOrEqual(COLUMN * (PER_ROW - 1));
+    // A row after another, each one reading left to right.
+    expect(at.s0.y).toBeLessThan(at[`s${PER_ROW}`].y);
+    expect(at[`s${PER_ROW}`].x).toBe(at.s0.x);
+    expect(at.s1.x).toBeGreaterThan(at.s0.x);
+    // No two boxes on top of each other.
+    const spots = new Set(names.map((name) => `${at[name].x},${at[name].y}`));
+    expect(spots.size).toBe(names.length);
+  });
+
+  it("leaves a short flow as it was: one row, centred", () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const edges = ["a -> b", "b -> c", "c -> d", "d -> e"];
+    const at = layout(flowWith(names.map((name) => agent(name)), edges).graph);
+    expect(new Set(names.map((name) => at[name].y)).size).toBe(1);
+    expect(at.e.x).toBe(COLUMN * 4);
+  });
+
+  it("keeps the branches of a long flow apart when it wraps", () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "x", "y"];
+    // A chain of eight, with a second branch beside its first and last.
+    const edges = ["a -> b", "b -> c", "c -> d", "d -> e", "e -> f", "f -> g", "g -> h", "a -> x", "x -> y", "y -> h"];
+    const at = layout(flowWith(names.map((name) => agent(name)), edges).graph);
+    const spots = new Set(names.map((name) => `${at[name].x},${at[name].y}`));
+    expect(spots.size).toBe(names.length);
   });
 
   it("copes with a cycle that is still being typed", () => {

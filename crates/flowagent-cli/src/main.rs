@@ -1,4 +1,5 @@
 mod history;
+mod import;
 mod printer;
 mod schedule;
 mod skills;
@@ -64,6 +65,16 @@ enum Command {
     History { id: Option<String> },
     /// Check a flow file and show what it would use, without running it
     Check { file: PathBuf },
+    /// Turn n8n workflow files into flows, and say what was kept and what was not
+    Import {
+        /// One or more n8n workflow files (.json)
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// A folder to write the flows in, or a file name for one workflow
+        /// [default: the current folder]
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Run a flow file
     Run {
         file: PathBuf,
@@ -107,6 +118,10 @@ async fn main() -> ExitCode {
     }
     match Cli::parse().command {
         Command::Check { file } => check(&file),
+        Command::Import { files, out } => match import::execute(&files, out.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err((code, message)) => fail(code, message),
+        },
         Command::History { id } => match history::show(&data_dir(), id.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(USAGE, e),

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use flow_app::n8n;
 use flow_app::providers::{
-    clean_address, clear_key, engine_for, models_of, save_key, statuses_now, test_of,
-    ProviderStatus, Tested,
+    catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans, statuses_now,
+    test_of, with_catalogs, ProviderStatus, Tested,
 };
 use flow_app::recovery::{self, Recovery};
 use flow_app::tools::{
@@ -18,22 +19,22 @@ use flow_app::tools::{
 use flow_app::{
     account, available_skills, changed_flow, claude_settings_file, claude_status, claude_status_as,
     filled_connector, global_skills, install_reviewed, keep_connector, list_folder, list_repo,
-    make_folder, parse_connector, pin_skills, problems, project_skills, read_claude_servers,
-    read_flow, readiness, review, set_token, stored_token, templates, web_hub, write_flow, Account,
-    Api, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus, CreateOptions, Draft, Entry,
-    Favorite, Favorites, History, Keychain, Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView,
-    Planner, Readiness, Review, RunRecord, Runs, Schedule, Schedules, Settings, Sink, StartRun,
-    SystemScheduler, Trusted, When,
+    make_folder, newly_unlisted, parse_connector, pin_skills, problems, project_skills,
+    providers_named, read_claude_servers, read_flow, readiness, review, set_token, stored_token,
+    templates, web_hub, write_flow, Account, Api, Approved, Chat, ChatMessage, ChatUpdate,
+    ClaudeStatus, CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Listing,
+    NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs,
+    Schedule, Schedules, Settings, Sink, StartRun, SystemScheduler, Trusted, Unlisted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
-use flow_app::{find_python, Saver};
+use flow_app::{find_python, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
-use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
-use flow_app::{sign_in, Profile, Profiles, OWN_ACCOUNT};
+use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices};
+use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
 use flow_core::{parse, to_markdown, Flow, McpServer};
 use flow_runner::{
-    describe, is_removed_app, AccountChange, ClaudeCli, Description, Hooked, LimitChoice, Provider,
-    Switch,
+    describe, is_removed_app, split_model, AccountChange, ClaudeCli, Description, Hooked,
+    LimitChoice, Provider, Switch,
 };
 use serde::{Deserialize, Serialize};
 use skill_hub::{installed, remove, Installed, RepoHit};
@@ -49,12 +50,14 @@ const CREATE_EVENT: &str = "create";
 const CHAT_EVENT: &str = "chat";
 /// What adding a tool is doing, one line at a time.
 const TOOL_EVENT: &str = "tool";
+const INSTALL_EVENT: &str = "install";
 
 pub struct App {
     pub models: ModelList,
     pub runs: Runs,
     pub planner: Planner,
     pub chat: Chat,
+    pub installing: flow_app::install::Installing,
     pub data: PathBuf,
 }
 
@@ -93,6 +96,27 @@ async fn skill_reader(data: &Path, models: &ModelList, claude: &ClaudeCli) -> St
         None => models.of(claude).await,
     };
     reading_model(chosen.as_deref(), &list)
+}
+
+/// What looks for skills and programs, and the model that reads what it finds: any
+/// provider the person chose, so that Claude Code is not needed. Without a choice, the
+/// cheapest Claude Code offers; with no Claude Code, the model the steps start with.
+async fn finder(state: &App) -> Answer<(AnyEngine, String)> {
+    let settings = Settings::load(&state.data);
+    let claude = claude_for_run(&state.data);
+    let model = match settings.claude_program().is_ok() {
+        true => skill_reader(&state.data, &state.models, &claude).await,
+        false => reading_without_claude(
+            settings.reading_model.as_deref(),
+            settings.default_model.as_deref().unwrap_or_default(),
+        ),
+    };
+    if model.is_empty() {
+        return Err(
+            "Choose a model for reading skills in Settings, or install Claude Code.".into(),
+        );
+    }
+    Ok((engine_for(&state.data, &settings, claude), model))
 }
 
 /// The token saver's hooks for a chat or a run, when the person turned it on.
@@ -134,7 +158,8 @@ pub fn saver_remove(state: State<'_, App>) -> Answer<()> {
 }
 
 /// Where agents work when no folder was chosen: a folder of their own, not the
-/// home folder with everything in it.
+/// home folder with everything in it. The folder keeps the name from before the app was
+/// called Noon: it may hold skills the person installed.
 #[tauri::command]
 pub fn default_folder() -> Answer<String> {
     let folder = std::env::home_dir()
@@ -183,11 +208,11 @@ pub async fn find_step_skills(
     needs: Vec<Need>,
     user_settings: bool,
 ) -> Answer<Search> {
-    let claude = claude(&state.data)?;
     let folder = PathBuf::from(folder);
+    let (engine, model) = finder(&state).await?;
     let reader = Reader {
-        model: skill_reader(&state.data, &state.models, &claude).await,
-        engine: &claude,
+        model,
+        engine: &engine,
         user_settings,
         workdir: &folder,
     };
@@ -205,11 +230,11 @@ pub async fn find_step_tools(
     needs: Vec<Need>,
     user_settings: bool,
 ) -> Answer<ToolSearch> {
-    let claude = claude(&state.data)?;
     let folder = PathBuf::from(folder);
+    let (engine, model) = finder(&state).await?;
     let reader = Reader {
-        model: skill_reader(&state.data, &state.models, &claude).await,
-        engine: &claude,
+        model,
+        engine: &engine,
         user_settings,
         workdir: &folder,
     };
@@ -269,6 +294,23 @@ pub fn open_flow(path: String) -> Answer<Flow> {
 #[tauri::command]
 pub fn parse_flow(text: String) -> Answer<Flow> {
     parse(&text).map_err(say)
+}
+
+/// n8n workflow files read as flows. The files are read here, and only the flows
+/// and what became of each node go to the window: never the file, never a key in it.
+#[tauri::command]
+pub fn n8n_read(paths: Vec<String>) -> Answer<n8n::Reading> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    n8n::read_files(&paths)
+}
+
+/// The same for text that was pasted, as n8n copies it from its canvas.
+#[tauri::command]
+pub fn n8n_read_text(text: String) -> Answer<n8n::Reading> {
+    Ok(n8n::Reading {
+        workflows: n8n::read_text(&text).map_err(say)?,
+        problems: Vec::new(),
+    })
 }
 
 /// A flow about to leave the app, with where its skills come from written in.
@@ -576,6 +618,29 @@ pub fn open_data_folder(app: AppHandle, state: State<'_, App>) -> Answer<()> {
         .map_err(say)
 }
 
+/// A file a step said it made, for the window to show. It is read only from inside the folder
+/// the flow worked in, and only up to a size the window can hold; see `flow_app::artifact`.
+#[tauri::command]
+pub async fn artifact_read(folder: String, path: String) -> Answer<flow_app::artifact::Artifact> {
+    tauri::async_runtime::spawn_blocking(move || {
+        flow_app::artifact::read(Path::new(&folder), &path)
+    })
+    .await
+    .map_err(say)?
+}
+
+/// Opens a file a step made with the program the system has for it, or shows where it is. A file
+/// that could run is only ever shown in its folder, never opened.
+#[tauri::command]
+pub fn artifact_open(app: AppHandle, folder: String, path: String, reveal: bool) -> Answer<()> {
+    let real = flow_app::artifact::resolve(Path::new(&folder), &path)?;
+    let shown = real.display().to_string();
+    if reveal || !flow_app::artifact::may_open(&shown) {
+        return app.opener().reveal_item_in_dir(&real).map_err(say);
+    }
+    app.opener().open_path(shown, None::<&str>).map_err(say)
+}
+
 #[derive(Serialize)]
 pub struct ScheduleView {
     #[serde(flatten)]
@@ -711,8 +776,8 @@ pub fn github_publish(flow: Flow, folder: String, public: bool) -> Answer<Publis
     let shared = share_ready(flow, &folder)?;
     let about = &shared.flow.meta.description;
     let description = match about.trim() {
-        "" => format!("{}, a FlowAgent flow", shared.flow.meta.name),
-        text => format!("{text} (a FlowAgent flow)"),
+        "" => format!("{}, a Noon flow", shared.flow.meta.name),
+        text => format!("{text} (a Noon flow)"),
     };
     publish_gist(
         &Api::default(),
@@ -734,7 +799,7 @@ pub fn open_token_page(app: AppHandle) -> Answer<()> {
 #[tauri::command]
 pub fn open_github_link(app: AppHandle, url: String) -> Answer<()> {
     if !is_github_link(&url) {
-        return Err("FlowAgent opens only pages on GitHub.".into());
+        return Err("Noon opens only pages on GitHub.".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(say)
 }
@@ -807,29 +872,127 @@ pub async fn create_propose(
     state: State<'_, App>,
     request: CreateRequest,
 ) -> Answer<PlanView> {
-    let folder = PathBuf::from(request.folder);
+    plan_turn(
+        app,
+        &state,
+        request.message,
+        request.restart,
+        request.options,
+        request.folder,
+        request.connectors,
+    )
+    .await
+}
+
+async fn plan_turn(
+    app: AppHandle,
+    state: &State<'_, App>,
+    message: String,
+    restart: bool,
+    options: CreateOptions,
+    folder: String,
+    connectors: Vec<McpServer>,
+) -> Answer<PlanView> {
+    let folder = PathBuf::from(folder);
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
-    let claude = claude(&state.data)?;
+    let settings = Settings::load(&state.data);
+    // A Claude model needs Claude Code. A model of another provider plans without it,
+    // and then reads skills by itself too, since it is the one that can be reached.
+    let by_claude = split_model(Some(&options.model)).provider == Provider::Claude;
+    let found = settings.claude_program().is_ok();
+    let claude = match by_claude {
+        true => claude(&state.data)?,
+        false => claude_for_run(&state.data),
+    };
+    let reading_model = match found {
+        true => skill_reader(&state.data, &state.models, &claude).await,
+        false => reading_without_claude(settings.reading_model.as_deref(), &options.model),
+    };
+    // Each ready provider's whole list, to check the models a plan names against. A
+    // list that cannot be had, such as with no network, only means no check.
+    let ready = ready_for_plans(&settings, &statuses_now(&settings));
+    let providers = {
+        let settings = settings.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            with_catalogs(ready, |provider| catalog_of(&settings, &Keychain, provider))
+        })
+        .await
+        .map_err(say)?
+    };
     let turn = PlanTurn {
-        message: request.message,
-        restart: request.restart,
-        options: request.options,
+        message,
+        restart,
+        options,
         folder,
         about_connectors: Default::default(),
-        connectors: request.connectors,
-        reading_model: skill_reader(&state.data, &state.models, &claude).await,
+        providers,
+        connectors,
+        reading_model,
     };
     let progress = move |line: String| {
         // A closed window is not a reason to stop planning; Stop is.
         let _ = app.emit(CREATE_EVENT, line);
     };
+    let engine = engine_for(&state.data, &settings, claude);
     state
         .planner
-        .turn(turn, &claude, &web_hub(), &progress)
+        .turn(turn, &engine, &web_hub(), &progress)
         .await
         .map_err(say)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct N8nPlanRequest {
+    drafts: Vec<n8n::Draft>,
+    goal: n8n::Goal,
+    /// What the person typed about the result, if anything.
+    #[serde(default)]
+    wish: String,
+    options: CreateOptions,
+    folder: String,
+    #[serde(default)]
+    connectors: Vec<McpServer>,
+}
+
+/// Claude mixes n8n workflows into one flow, or improves one. It is given the draft
+/// flows Noon already made, and what each workflow did, as data. This always starts
+/// a new plan; changes the person asks for after it go through `create_propose`.
+#[tauri::command]
+pub async fn n8n_plan(
+    app: AppHandle,
+    state: State<'_, App>,
+    request: N8nPlanRequest,
+) -> Answer<PlanView> {
+    let count = request.drafts.len();
+    if count == 0 {
+        return Err("There is no n8n workflow to work from.".into());
+    }
+    if count > n8n::MOST_WORKFLOWS {
+        return Err(format!(
+            "There are {count} n8n workflows here. Noon works with up to {} at a time.",
+            n8n::MOST_WORKFLOWS
+        ));
+    }
+    if request.goal == n8n::Goal::Mix && count < 2 {
+        return Err("Mixing needs two or more workflows.".into());
+    }
+    let message = n8n::brief(&request.drafts, request.goal, &request.wish);
+    if message.chars().count() > 2 * n8n::MOST_BRIEF {
+        return Err("These workflows are too big to give to Claude together. Try fewer.".into());
+    }
+    plan_turn(
+        app,
+        &state,
+        message,
+        true,
+        request.options,
+        request.folder,
+        request.connectors,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -932,13 +1095,97 @@ pub fn tool_env_save(flow: Flow, tool: String, var: String, value: String) -> An
 /// over; what happens meanwhile arrives as events.
 #[tauri::command]
 pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessage) -> Answer<()> {
-    let claude = claude(&state.data)?;
+    let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
+    // A model of another company does not need Claude Code on this computer.
+    let claude = match by_claude {
+        true => claude(&state.data)?,
+        false => claude_for_run(&state.data),
+    };
     let mut message = with_skills(message);
-    message.hooked = saver_hooked(&state, &claude).await;
+    // Hooks are Claude Code's; the others have none.
+    message.hooked = match by_claude {
+        true => saver_hooked(&state, &claude).await,
+        false => None,
+    };
+    let settings = Settings::load(&state.data);
+    // Whoever is chatting learns which models the person has connected.
+    message.providers = ready_for_plans(&settings, &statuses_now(&settings));
+    let chat = chat_for(&state.data, &settings, claude);
     state
         .chat
-        .send(message, &claude, chat_events(app))
+        .send(message, &chat, chat_events(app))
         .await
+        .map_err(say)
+}
+
+/// What installing a program would do here, to read before it is done.
+#[tauri::command]
+pub fn install_plan(kind: flow_app::install::Kind) -> flow_app::install::Plan {
+    flow_app::install::plan(
+        kind,
+        flow_app::install::Os::current(),
+        flow_app::install::Have::now(),
+    )
+}
+
+/// Installs one of the programs Noon works with, as the plan said. What
+/// it prints arrives as events, one line at a time. Nothing but the kind comes
+/// from the window: what runs is chosen here.
+#[tauri::command]
+pub async fn install_run(
+    app: AppHandle,
+    state: State<'_, App>,
+    kind: flow_app::install::Kind,
+) -> Answer<()> {
+    use flow_app::install::{found, run, Have, Os};
+    let (stop, _running) = state.installing.begin()?;
+    let said = app.clone();
+    let on_line: flow_app::install::Lines = Arc::new(move |line| {
+        // A closed window is not a reason to stop installing.
+        let _ = said.emit(
+            INSTALL_EVENT,
+            serde_json::json!({ "kind": kind, "line": line }),
+        );
+    });
+    run(kind, Os::current(), Have::now(), on_line, stop).await?;
+    match found(kind) {
+        Some(_) => Ok(()),
+        None => {
+            Err("It finished, but Noon cannot find it yet. Close Noon and open it again.".into())
+        }
+    }
+}
+
+/// Stops the install that is running.
+#[tauri::command]
+pub fn install_stop(state: State<'_, App>) -> bool {
+    state.installing.stop()
+}
+
+/// Opens the download page of a program that cannot be installed from here.
+/// The page comes from the plan, never from the window.
+#[tauri::command]
+pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()> {
+    let plan = flow_app::install::plan(
+        kind,
+        flow_app::install::Os::current(),
+        flow_app::install::Have::now(),
+    );
+    let page = plan.page.ok_or("This one has no download page.")?;
+    app.opener().open_url(page, None::<&str>).map_err(say)
+}
+
+/// Opens a terminal with Gemini CLI, Codex CLI or OpenCode in it, to sign in once.
+#[tauri::command]
+pub fn install_sign_in(kind: flow_app::install::Kind) -> Answer<()> {
+    use flow_app::install::{found, sign_in_terminal, Os};
+    let program = found(kind).ok_or("It is not installed yet.")?;
+    let (shell, args) = sign_in_terminal(kind, Os::current(), &program.to_string_lossy())
+        .ok_or("Open a terminal and run the program once to sign in.")?;
+    std::process::Command::new(shell)
+        .args(args)
+        .spawn()
+        .map(|_| ())
         .map_err(say)
 }
 
@@ -953,9 +1200,10 @@ pub async fn chat_remote_on(
     let claude = claude(&state.data)?;
     let mut message = with_skills(message);
     message.hooked = saver_hooked(&state, &claude).await;
+    let chat = chat_for(&state.data, &Settings::load(&state.data), claude);
     state
         .chat
-        .remote(message, &claude, chat_events(app))
+        .remote(message, &chat, chat_events(app))
         .await
         .map_err(say)
 }
@@ -984,13 +1232,43 @@ fn chat_events(app: AppHandle) -> impl FnMut(ChatUpdate) + Send {
 /// What the flow is allowed to do and may spend stay as the person set them.
 #[tauri::command]
 pub async fn flow_from_answer(
+    state: State<'_, App>,
     file: String,
     base: Flow,
     folder: String,
     browser: bool,
 ) -> Answer<Flow> {
     let folder = PathBuf::from(folder);
-    changed_flow(&file, &base, &folder, &available_skills(&folder), browser)
+    let flow = changed_flow(&file, &base, &folder, &available_skills(&folder), browser)?;
+    // A model of another provider that the provider does not offer would fail the
+    // step it is on. Only providers the flow names are asked for their list, so
+    // most changes reach no network.
+    let named = providers_named(&flow);
+    if named.is_empty() {
+        return Ok(flow);
+    }
+    let settings = Settings::load(&state.data);
+    let ready: Vec<_> = ready_for_plans(&settings, &statuses_now(&settings))
+        .into_iter()
+        .filter(|note| named.contains(&note.id))
+        .collect();
+    let providers = {
+        let settings = settings.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            with_catalogs(ready, |provider| catalog_of(&settings, &Keychain, provider))
+        })
+        .await
+        .map_err(say)?
+    };
+    let wrong = newly_unlisted(&flow, &base, &providers);
+    if wrong.is_empty() {
+        return Ok(flow);
+    }
+    Err(wrong
+        .iter()
+        .map(Unlisted::problem)
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// Opens a page on claude.ai, such as the one of a Remote Control session.
@@ -998,7 +1276,7 @@ pub async fn flow_from_answer(
 #[tauri::command]
 pub fn open_claude_link(app: AppHandle, url: String) -> Answer<()> {
     if !is_claude_link(&url) {
-        return Err("FlowAgent opens only pages on claude.ai.".into());
+        return Err("Noon opens only pages on claude.ai.".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(say)
 }
@@ -1035,7 +1313,7 @@ pub async fn connector_find(query: String) -> Answer<Vec<flow_app::registry::Fou
 }
 
 fn provider_named(id: &str) -> Answer<Provider> {
-    Provider::from_id(id).ok_or_else(|| format!("{id} is not a provider FlowAgent knows."))
+    Provider::from_id(id).ok_or_else(|| format!("{id} is not a provider Noon knows."))
 }
 
 /// Where each provider is and whether it has a key. A key is never in it.
@@ -1044,15 +1322,65 @@ pub fn provider_status(state: State<'_, App>) -> Vec<ProviderStatus> {
     statuses_now(&Settings::load(&state.data))
 }
 
-/// Keeps a key in the system keychain. It does not come back.
+/// Keeps a key in the system keychain. It does not come back. It replaces the key of the
+/// account in use, or makes the first account.
 #[tauri::command]
-pub fn provider_key_save(provider: String, key: String) -> Answer<()> {
-    save_key(&Keychain, provider_named(&provider)?, &key)
+pub fn provider_key_save(state: State<'_, App>, provider: String, key: String) -> Answer<()> {
+    ProviderAccounts::new(&state.data).save_in_use(&Keychain, provider_named(&provider)?, &key)
+}
+
+/// Forgets the key of the account in use; the next account, if there is one, takes over.
+#[tauri::command]
+pub fn provider_key_clear(state: State<'_, App>, provider: String) -> Answer<()> {
+    ProviderAccounts::new(&state.data).clear_in_use(&Keychain, provider_named(&provider)?)
+}
+
+/// The accounts of one company that sells its models by key. No key is in it.
+#[derive(Serialize)]
+pub struct ProviderAccountsView {
+    provider: String,
+    active: Option<String>,
+    accounts: Vec<ProviderAccount>,
+}
+
+/// The accounts of every provider that takes a key, with the one in use marked.
+#[tauri::command]
+pub fn provider_accounts_list(state: State<'_, App>) -> Vec<ProviderAccountsView> {
+    let all = ProviderAccounts::new(&state.data);
+    Provider::ALL
+        .into_iter()
+        .filter(|provider| provider.needs_key())
+        .map(|provider| {
+            let book = all.book(&Keychain, provider);
+            ProviderAccountsView {
+                provider: provider.id().into(),
+                active: book.active,
+                accounts: book.accounts,
+            }
+        })
+        .collect()
+}
+
+/// Adds an account with its key. The first one is put in use; later ones wait to be chosen.
+#[tauri::command]
+pub fn provider_account_add(
+    state: State<'_, App>,
+    provider: String,
+    name: String,
+    key: String,
+) -> Answer<ProviderAccount> {
+    ProviderAccounts::new(&state.data).add(&Keychain, provider_named(&provider)?, &name, &key)
+}
+
+/// Makes an account the one whose key is used from now on.
+#[tauri::command]
+pub fn provider_account_use(state: State<'_, App>, provider: String, id: String) -> Answer<()> {
+    ProviderAccounts::new(&state.data).use_account(&Keychain, provider_named(&provider)?, &id)
 }
 
 #[tauri::command]
-pub fn provider_key_clear(provider: String) -> Answer<()> {
-    clear_key(&Keychain, provider_named(&provider)?)
+pub fn provider_account_remove(state: State<'_, App>, provider: String, id: String) -> Answer<()> {
+    ProviderAccounts::new(&state.data).remove(&Keychain, provider_named(&provider)?, &id)
 }
 
 /// Makes a typed address ready to keep, or says what is wrong with it.
@@ -1067,6 +1395,20 @@ pub async fn provider_models(state: State<'_, App>, provider: String) -> Answer<
     let provider = provider_named(&provider)?;
     let settings = Settings::load(&state.data);
     tauri::async_runtime::spawn_blocking(move || models_of(&settings, &Keychain, provider))
+        .await
+        .map_err(say)?
+}
+
+/// The models a provider offers, each with its price, whether it is free and
+/// whether it takes tools, for the search on the canvas. Keys stay on this side.
+#[tauri::command]
+pub async fn provider_catalog(
+    state: State<'_, App>,
+    provider: String,
+) -> Answer<Vec<flow_app::providers::ModelInfo>> {
+    let provider = provider_named(&provider)?;
+    let settings = Settings::load(&state.data);
+    tauri::async_runtime::spawn_blocking(move || catalog_of(&settings, &Keychain, provider))
         .await
         .map_err(say)?
 }
@@ -1162,7 +1504,7 @@ pub async fn connector_status(
     folder: String,
     approve: bool,
 ) -> Answer<ConnectorStatus> {
-    // One of the apps FlowAgent used to have: nothing to start.
+    // One of the apps Noon used to have: nothing to start.
     if is_removed_app(&config) {
         return Ok(ConnectorStatus {
             status: "app-removed".into(),

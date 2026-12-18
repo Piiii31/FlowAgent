@@ -1,8 +1,9 @@
 import { brandOf } from "../flow/connectors";
 import { tileTone } from "../flow/labels";
 import { family as familyOf, type Family } from "../flow/models";
+import { makerOf } from "../flow/makers";
 import { type ProviderId, splitModel } from "../flow/providers";
-import { BrandArt, LOGOS, ProviderArt } from "./brand";
+import { BrandArt, LOGOS, MakerArt, ProviderArt } from "./brand";
 import { Plug } from "./icons";
 
 /* What stands for a thing picked from a list. The name is always written
@@ -17,14 +18,16 @@ export function ModelArt({ family }: { family: Family }) {
   );
 }
 
-/** The mark of whoever answers a model name: Claude's own, or the provider's. */
+/** Providers that carry other makers' models and write them as `maker/model`. */
+const CARRIERS: string[] = ["openrouter", "opencode"];
+
+/** The mark of whoever answers a model name: Claude's own, or the provider's. On a
+ *  provider that carries other makers' models, the maker of the model (Qwen, Google). */
 export function ModelMark({ model }: { model: string | undefined }) {
-  const { provider } = splitModel(model);
-  return provider === "claude" ? (
-    <ModelArt family={familyOf(model)} />
-  ) : (
-    <ProviderArt provider={provider as ProviderId} />
-  );
+  const { provider, model: name } = splitModel(model);
+  if (provider === "claude") return <ModelArt family={familyOf(model)} />;
+  const maker = CARRIERS.includes(provider) ? makerOf(name) : null;
+  return maker ? <MakerArt maker={maker} /> : <ProviderArt provider={provider as ProviderId} />;
 }
 
 /** A skill is known by its first letter, each in its own colour. A connector

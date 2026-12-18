@@ -1,4 +1,4 @@
-//! The FlowAgent flow format. No I/O and no processes live here.
+//! The Noon flow format. No I/O and no processes live here.
 
 mod command;
 mod markdown;

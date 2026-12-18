@@ -35,7 +35,7 @@ pub enum HubError {
     BadName(String),
     #[error("`{0}` is already installed (--force replaces it)")]
     Exists(String),
-    #[error("`{0}` was not installed by FlowAgent, so it is left alone")]
+    #[error("`{0}` was not installed by Noon, so it is left alone")]
     NotOurs(String),
     #[error("{0}")]
     Io(#[from] io::Error),

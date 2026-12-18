@@ -115,7 +115,7 @@ export function SkillReview(props: {
                 </p>
               ))}
               <details className="mt-2">
-                <summary>Instructions Claude will follow</summary>
+                <summary>Instructions the model will follow</summary>
                 <pre className="mono selectable scroll-box">{skill.instructions}</pre>
               </details>
               <details>

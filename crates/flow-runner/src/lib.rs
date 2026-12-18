@@ -1,4 +1,4 @@
-//! Runs FlowAgent flows on the user's own Claude Code.
+//! Runs Noon flows on the user's own Claude Code.
 
 mod chat;
 mod claude;
@@ -9,6 +9,7 @@ mod events;
 mod executor;
 mod hooked;
 mod limit;
+mod locate;
 mod models;
 mod preflight;
 mod provider;
@@ -28,6 +29,7 @@ pub use limit::{
     of_error, of_result, unix_now, wait_for, AccountChange, Limit, LimitChoice, LimitGate, Paused,
     RateLimit, Spend, Switch, DEFAULT_WAIT,
 };
+pub use locate::{locate, locate_in, Places};
 pub use models::{cheapest, ModelInfo};
 pub use preflight::{
     check, is_removed_app, preflight, Approver, Checkpoint, PreflightError, Ready, RunOptions,

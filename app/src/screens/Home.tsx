@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { api, type Example, type Favorite, type RunRecord } from "../api";
+import { api, type Example, type Favorite, type ProviderStatus, type RunRecord } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { ago, money } from "../flow/form";
 import { allNodes } from "../flow/graph";
 import { runLabel } from "../flow/runs";
-import { greeting, setupProgress, setupSteps, type SetupId } from "../flow/setup";
+import { connectShown, greeting, setupProgress, setupSteps, type SetupId } from "../flow/setup";
+import type { Settings } from "../flow/settings";
 import type { Flow } from "../flow/types";
 import { GithubMark } from "../ui/GithubMark";
+import { ConnectCard } from "../ui/home/ConnectCard";
 import { FlowCard } from "../ui/home/FlowCard";
 import { SetupCard } from "../ui/home/SetupCard";
 import {
@@ -52,13 +54,19 @@ interface Props {
   onStartEmpty: () => void;
   onRuns: () => void;
   onSettings: () => void;
+  /** Fixes Claude Code: installs it, or signs in. */
+  onClaude: () => void;
+  /** For the card that connects a model: the settings it saves into, and a way to tell the app what is ready. */
+  settings: Settings;
+  onChangeSettings: (patch: Partial<Settings>) => void;
+  onProviders: (found: ProviderStatus[]) => void;
 }
 
 const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
 
 const ACTIONS: { id: string; name: string; about: string; icon: IconType; tone: "lime" | "rose" | "amber" }[] = [
   { id: "new", name: "New flow", about: "Start from a blank canvas", icon: FilePlus, tone: "lime" },
-  { id: "create", name: "Create with Claude", about: "Say what you want", icon: Sparkles, tone: "rose" },
+  { id: "create", name: "Create with AI", about: "Say what you want", icon: Sparkles, tone: "rose" },
   { id: "open", name: "Open a file", about: "Or drop one on the window", icon: FolderOpen, tone: "amber" },
   { id: "templates", name: "Templates", about: "Ready-made flows", icon: LayoutTemplate, tone: "lime" },
 ];
@@ -88,14 +96,22 @@ function Chip(props: { state: "ok" | "warn" | "off"; icon: ReactNode; children: 
 export function Home(props: Props) {
   const [examples, setExamples] = useState<Example[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [runsKnown, setRunsKnown] = useState(false);
   const [hidden, setHidden] = useStoredFlag("flowagent.setupHidden", false);
+  const [connectHidden, setConnectHidden] = useStoredFlag("flowagent.connectHidden", false);
   // Coming back to Home animates in; the first time, the launch screen is still there.
   const [coming] = useState(() => !document.getElementById("splash"));
   const [wish, setWish] = useState("");
 
   useEffect(() => {
     api.examples().then(setExamples, () => setExamples([]));
-    api.historyList().then(setRuns, () => setRuns([]));
+    api.historyList().then(
+      (found) => {
+        setRuns(found);
+        setRunsKnown(true);
+      },
+      () => setRunsKnown(true),
+    );
   }, []);
 
   const steps = setupSteps({
@@ -110,8 +126,13 @@ export function Home(props: Props) {
   const now = Date.now();
   const recent = runs.slice(0, 4);
 
+  /** With the card on the page, go to it; without, fix Claude Code, the one thing that can be fixed from here. */
+  const toConnect = () => {
+    if (showConnect) document.getElementById("home-connect")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    else props.onClaude();
+  };
   const act = (id: SetupId) => {
-    if (id === "claude") props.onSettings();
+    if (id === "model") toConnect();
     else if (id === "folder") props.onPickFolder();
     else if (id === "github") props.onConnectGithub();
     else if (first) props.onExample(first.flow);
@@ -129,7 +150,17 @@ export function Home(props: Props) {
   };
 
   const claudeOk = props.claude?.state === "ready";
+  // Without Claude Code, another model that works is enough to start: say so, not "needs you".
+  const otherOk = !claudeOk && props.otherModel === true;
   const showSetup = !hidden && !progress.finished;
+  // A new person is shown every model they can connect, until they have run a flow or sent the card away.
+  const showConnect = connectShown({
+    hidden: connectHidden,
+    known: runsKnown,
+    checked: props.claude !== null,
+    modelReady: claudeOk || otherOk,
+    ran: runs.length > 0,
+  });
 
   return (
     <main className="screen home" data-enter={coming || undefined}>
@@ -140,12 +171,24 @@ export function Home(props: Props) {
         </div>
         <div className="home-chips" role="group" aria-label="Where things stand">
           <Chip
-            state={claudeOk ? "ok" : props.claude ? "warn" : "off"}
-            icon={claudeOk ? <CircleCheck size={15} /> : <CircleAlert size={15} />}
-            onPress={claudeOk ? undefined : props.onSettings}
-            title={claudeOk ? "Claude Code is ready" : "Open Settings to fix Claude Code"}
+            state={claudeOk || otherOk ? "ok" : props.claude ? "warn" : "off"}
+            icon={claudeOk || otherOk ? <CircleCheck size={15} /> : <CircleAlert size={15} />}
+            onPress={claudeOk ? undefined : otherOk ? props.onSettings : toConnect}
+            title={
+              claudeOk
+                ? "Claude Code is ready"
+                : otherOk
+                  ? "A model other than Claude is set up. Press to see your models in Settings."
+                  : "No model is connected yet. Press to choose one."
+            }
           >
-            {claudeOk ? "Claude Code ready" : props.claude ? "Claude Code needs you" : "Checking Claude Code"}
+            {claudeOk
+              ? "Claude Code ready"
+              : otherOk
+                ? "Model ready"
+                : props.claude
+                  ? "Connect a model"
+                  : "Checking your models"}
           </Chip>
           <Chip
             state={props.folderChosen ? "ok" : "off"}
@@ -191,7 +234,18 @@ export function Home(props: Props) {
         </button>
       </form>
 
-      {!claudeOk && props.claude && !showSetup && props.claudeProblem}
+      {showConnect && (
+        <ConnectCard
+          claude={props.claude}
+          settings={props.settings}
+          onChange={props.onChangeSettings}
+          onClaude={props.onClaude}
+          onStatuses={props.onProviders}
+          onHide={() => setConnectHidden(true)}
+        />
+      )}
+
+      {!claudeOk && !otherOk && props.claude && !showSetup && !showConnect && props.claudeProblem}
 
       {showSetup && (
         <SetupCard

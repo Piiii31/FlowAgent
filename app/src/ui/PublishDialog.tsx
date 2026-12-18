@@ -97,7 +97,7 @@ export function PublishDialog(props: {
           </p>
         )}
         <p className="hint mt-2">
-          Whoever has the link can copy the text from that page and paste it into FlowAgent.
+          Whoever has the link can copy the text from that page and paste it into Noon.
         </p>
       </Dialog>
     );
@@ -125,7 +125,7 @@ export function PublishDialog(props: {
     >
       <p>
         This puts <strong>{name}</strong> on GitHub as a Gist: one file that you can send as a link,
-        and that anyone can paste into FlowAgent.
+        and that anyone can paste into Noon.
         {account && <> It goes to the account <strong>{account.login}</strong>.</>}
       </p>
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { continueStep, endNotice, explain, finalSteps, limitNotice, progress, resumeFrom, runNotice } from "./result";
+import { continueStep, endNotice, errorDetails, explain, finalSteps, limitNotice, progress, resumeFrom, runNotice } from "./result";
 import { apply, started, type RunState } from "./runState";
 import type { Graph } from "./types";
 
@@ -15,6 +15,22 @@ describe("finalSteps", () => {
 
   test("every open end, in the order of the file", () => {
     expect(finalSteps(graph(["a", "b", "c"], ["a -> c", "a -> b"]))).toEqual(["b", "c"]);
+  });
+});
+
+describe("the details of a failure, to send to someone who can help", () => {
+  test("hold the flow, the step, the model and what was said, as it was said", () => {
+    const text = errorDetails({ flow: "Morning news", step: "write", model: "openrouter:acme/x:free", message: "openrouter rate limit reached (429)." });
+    expect(text).toContain("Flow: Morning news");
+    expect(text).toContain("Step: write");
+    expect(text).toContain("Model: openrouter:acme/x:free");
+    expect(text).toContain("openrouter rate limit reached (429).");
+  });
+
+  test("leave out what is not known", () => {
+    const text = errorDetails({ flow: "A", message: "went wrong" });
+    expect(text).not.toContain("Step:");
+    expect(text).not.toContain("Model:");
   });
 });
 
@@ -34,11 +50,29 @@ describe("explain", () => {
     ["openai refused the key. Check it in Settings, under Other models.", "provider"],
     ["Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then run gemini once to sign in.", "provider"],
     ["Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in.", "provider"],
-    ["node `find` uses the tool `scraper`, which is not installed here yet. Add it in the FlowAgent app, or with `flowagent tools install <file>`", "program"],
+    ["OpenCode is not installed. Install it with npm install -g opencode-ai, then run opencode auth login to sign in.", "provider"],
+    ["node `find` uses the tool `scraper`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`", "program"],
   ])("%s", (message, fix) => {
     const found = explain(message);
     expect(found.fix).toBe(fix);
     expect(found.title).not.toBe(message);
+  });
+
+  // What another company's server says is not Claude's trouble, and must not be said as if it were.
+  test.each([
+    ["openrouter rate limit reached (429). Free models have small limits for each minute and day, shared by everyone. Try again later.", "retry", "openrouter"],
+    ["openrouter is overloaded. (Provider returned error)", "retry", "openrouter"],
+    ["openrouter says qwen/qwen3-coder:free cannot use tools, and a step needs tools to work on this computer. Choose a model marked “Tools” when you search models.", "provider", "cannot use tools"],
+    ["openrouter says there are no credits left on this key. Add credits there, or choose a free model.", "provider", "credit"],
+    ["openrouter has no model called acme/gone-1.", "provider", "acme/gone-1"],
+    ["openrouter will not use this model with your privacy settings. Change them at the provider.", "provider", "privacy"],
+    ["stopped: the step took 40 turns and was not finished", "retry", "did not finish"],
+    ["the model did not answer in the shape that was asked for", "retry", "could not read"],
+  ])("%s", (message, fix, word) => {
+    const found = explain(message);
+    expect(found.fix).toBe(fix);
+    expect(found.title.toLowerCase()).toContain(word.toLowerCase());
+    expect(found.title).not.toContain("Claude");
   });
 
   test("anything else is shown as it is, with nothing to offer", () => {

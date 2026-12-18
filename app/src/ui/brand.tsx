@@ -21,8 +21,9 @@ import sentry from "../assets/logos/sentry.svg";
 import slack from "../assets/logos/slack.svg";
 import stripe from "../assets/logos/stripe.svg";
 import type { Brand } from "../flow/connectors";
+import { hueOf, makerLogo, monogram } from "../flow/makers";
 import type { ProviderId } from "../flow/providers";
-import { Box, Cpu } from "./icons";
+import { Box, Code, Cpu } from "./icons";
 
 /* The logos belong to their owners; see assets/ICONS.md. */
 export const LOGOS: Record<Brand, string> = {
@@ -51,8 +52,8 @@ export function BrandArt({ brand }: { brand: Brand }) {
   );
 }
 
-/** The logo of each provider that has one. LM Studio and a server of the
- *  person's own have none that is free to use, so they get a plain drawing. */
+/** The logo of each provider that has one. LM Studio, OpenCode and a server of
+ *  the person's own have none that is free to use, so they get a plain drawing. */
 export const PROVIDER_LOGOS: Partial<Record<ProviderId, string>> = {
   claude,
   gemini,
@@ -75,9 +76,36 @@ export function ProviderArt({ provider }: { provider: ProviderId }) {
         <img src={logo} alt="" draggable={false} />
       ) : provider === "lmstudio" ? (
         <Box size={15} />
+      ) : provider === "opencode" ? (
+        <Code size={15} />
       ) : (
         <Cpu size={15} />
       )}
+    </span>
+  );
+}
+
+/** The mark of whoever made a model, read from its name (`qwen/qwen3-coder`). A maker
+ *  whose logo Noon ships gets it on the usual light tile; any other gets its first
+ *  letters on a tile of its own colour, the same colour every time. Nothing is fetched. */
+export function MakerArt({ maker }: { maker: string }) {
+  const logoOf = makerLogo(maker);
+  const logo = logoOf ? PROVIDER_LOGOS[logoOf] : undefined;
+  if (logo) {
+    return (
+      <span className="art art-brand" data-maker={maker} aria-hidden="true">
+        <img src={logo} alt="" draggable={false} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="art art-maker"
+      data-maker={maker}
+      style={{ "--hue": hueOf(maker) } as React.CSSProperties}
+      aria-hidden="true"
+    >
+      {monogram(maker)}
     </span>
   );
 }

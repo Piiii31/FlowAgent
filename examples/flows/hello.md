@@ -10,7 +10,7 @@ budget_usd: 0.30
 
 Two small Haiku steps: the first proposes three ideas, the second picks the best.
 
-Without FlowAgent, you can paste this into Claude Code: "Give three project
+Without Noon, you can paste this into Claude Code: "Give three project
 ideas about my topic, then pick the best one and say why."
 
 ```flow

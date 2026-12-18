@@ -3,7 +3,7 @@ name = "flow-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "What the FlowAgent apps share: runs and history, schedules, drafting, connectors, settings and programs from GitHub."
+description = "What the Noon apps share: runs and history, schedules, drafting, connectors, settings and programs from GitHub."
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -21,7 +21,7 @@ sha2 = "0.11"
 skill-hub = { path = "../skill-hub" }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["macros", "process", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 ureq = "3.6.0"
 uuid = { version = "1.29", features = ["v4"] }
 

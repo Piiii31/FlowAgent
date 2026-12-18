@@ -10,12 +10,13 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::agent::{skills_text, AgentEngine};
 use crate::cli::{
-    codex_args, find_program, gemini_args, run_program, their_session, Codex, Gemini,
+    codex_args, find_program, gemini_args, opencode_args, run_program, their_session, Codex,
+    Gemini, OpenCode,
 };
 use crate::repair::repair_json;
 
-/// Claude Code for Claude, the other companies' command-line agents for Gemini
-/// and Codex, and FlowAgent's own agent for every model behind an address.
+/// Claude Code for Claude, the other command-line agents for Gemini, Codex and
+/// OpenCode, and Noon's own agent for every model behind an address.
 pub struct AnyEngine {
     pub claude: ClaudeCli,
     pub agent: AgentEngine,
@@ -49,9 +50,9 @@ impl Engine for AnyEngine {
                 req.model = target.model;
                 self.claude.run(req, events).await
             }
-            Provider::Gemini | Provider::Codex => {
+            Provider::Gemini | Provider::Codex | Provider::OpenCode => {
                 let limit = req.timeout;
-                let work = self.program(req, target.provider, target.model, events);
+                let work = self.program(req, target.provider, target.model, events, NODE_ROLE);
                 match limit {
                     Some(limit) => tokio::time::timeout(limit, work)
                         .await
@@ -65,30 +66,32 @@ impl Engine for AnyEngine {
 }
 
 impl AnyEngine {
-    async fn program(
+    /// Runs Gemini CLI, Codex CLI or OpenCode. `role` is what the program is told it is.
+    pub(crate) async fn program(
         &self,
         req: ClaudeRequest,
         provider: Provider,
         model: Option<String>,
         events: UnboundedSender<ClaudeEvent>,
+        role: &str,
     ) -> Result<NodeResult, EngineError> {
         let program: PathBuf = match find_program(provider) {
             Ok(program) => program,
             Err(text) => return Ok(failed(text)),
         };
-        let label = if provider == Provider::Gemini {
-            "Gemini CLI"
-        } else {
-            "Codex CLI"
+        let label = match provider {
+            Provider::Gemini => "Gemini CLI",
+            Provider::OpenCode => "OpenCode",
+            _ => "Codex CLI",
         };
         if !req.mcp_allow.is_empty() {
             return Ok(failed(format!(
-                "Steps run by {label} cannot use FlowAgent's connectors ({}) yet. Use a Claude model, or a model FlowAgent runs itself such as openrouter:google/gemini-2.5-pro, for a step that needs them.",
+                "Steps run by {label} cannot use Noon's connectors ({}) yet. Use a Claude model, or a model Noon runs itself such as openrouter:google/gemini-2.5-pro, for a step that needs them.",
                 req.mcp_allow.join(", ")
             )));
         }
 
-        let mut prompt = format!("{NODE_ROLE}\n\n{}", req.prompt);
+        let mut prompt = format!("{role}\n\n{}", req.prompt);
         prompt.push_str(&skills_text(&req));
         if let Some(schema) = &req.json_schema {
             prompt.push_str(&format!(
@@ -114,6 +117,7 @@ impl AnyEngine {
         };
         let args = match provider {
             Provider::Gemini => gemini_args(&req, model.as_deref(), resume.as_deref()),
+            Provider::OpenCode => opencode_args(&req, model.as_deref(), resume.as_deref()),
             _ => codex_args(
                 &req,
                 model.as_deref(),
@@ -125,6 +129,10 @@ impl AnyEngine {
         let mut result = match provider {
             Provider::Gemini => {
                 run_program::<Gemini>(&program, args, prompt, &req.cwd, hide, &events, session)
+                    .await?
+            }
+            Provider::OpenCode => {
+                run_program::<OpenCode>(&program, args, prompt, &req.cwd, hide, &events, session)
                     .await?
             }
             _ => {

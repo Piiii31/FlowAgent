@@ -57,6 +57,9 @@ pub struct ChatRequest {
     pub extra_plugins: Vec<PathBuf>,
     /// The one plugin whose hooks may run. Ignored with `user_settings`.
     pub hooked: Option<Hooked>,
+    /// What the conversation has cost before this turn. Claude Code reports a running
+    /// total; a model Noon runs itself reports the turn only, and adds this.
+    pub spent: f64,
 }
 
 /// The person's answer to a question.

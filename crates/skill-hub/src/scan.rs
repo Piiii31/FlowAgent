@@ -1,7 +1,7 @@
 //! What a skill would be able to do, told before it is installed.
 //!
 //! An installed skill is also used by the person's everyday Claude Code, where
-//! none of FlowAgent's limits apply.
+//! none of Noon's limits apply.
 
 use serde_yaml_ng::Value;
 

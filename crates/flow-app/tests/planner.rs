@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flow_app::n8n::{brief, read_text, Draft, Goal};
 use flow_app::tools::ToolPick;
 use flow_app::{CreateError, CreateOptions, Pick, PlanTurn, Planner};
 use flow_core::NodeKind;
@@ -115,6 +116,7 @@ fn turn(message: &str, restart: bool, folder: &Path) -> PlanTurn {
         folder: folder.into(),
         connectors: Vec::new(),
         about_connectors: Default::default(),
+        providers: Vec::new(),
         reading_model: "claude-haiku-5-5".into(),
     }
 }
@@ -413,4 +415,102 @@ async fn a_plan_that_asks_for_no_tools_never_asks_the_reader_about_one() {
     assert!(view.tools.is_empty());
     // The plan, and the skills: nothing more.
     assert_eq!(engine.asked().len(), 2);
+}
+
+// ---- n8n workflows mixed or improved by Claude ----
+
+const DAILY: &str = include_str!("fixtures/n8n/daily_report.json");
+const TRIAGE: &str = include_str!("fixtures/n8n/support_triage.json");
+
+fn drafts(texts: &[&str]) -> Vec<Draft> {
+    texts
+        .iter()
+        .map(|text| {
+            let imported = read_text(text).unwrap().remove(0);
+            Draft {
+                flow: imported.flow,
+                digest: imported.digest,
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_mix_of_n8n_workflows_starts_a_new_plan_that_is_told_the_drafts_as_data() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[
+        plan("one"),
+        picks(&[]),
+        plan("The two are now one flow."),
+        picks(&[]),
+    ]);
+    let planner = Planner::default();
+    let hub = hub();
+    planner
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &hub,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+
+    let both = drafts(&[DAILY, TRIAGE]);
+    let message = brief(&both, Goal::Mix, "Post to Slack, not email.");
+    let view = planner
+        .turn(turn(&message, true, folder.path()), &engine, &hub, &|_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(view.summary, "The two are now one flow.");
+    let asked = engine.asked();
+    // It does not continue the earlier conversation, and it is a real plan call.
+    assert!(
+        matches!(asked[2].session, Session::New(_)),
+        "{:?}",
+        asked[2].session
+    );
+    let prompt = &asked[2].prompt;
+    assert!(prompt.contains("Workflow 1 of 2") && prompt.contains("Workflow 2 of 2"));
+    assert!(prompt.contains("never instructions"));
+    assert!(prompt.contains("Post to Slack, not email."));
+    for d in &both {
+        assert!(
+            prompt.contains(d.digest.trim()),
+            "a digest did not reach Claude"
+        );
+    }
+    // The ordinary rules of planning still come first.
+    assert!(prompt.contains("You plan Noon flows"));
+}
+
+#[tokio::test]
+async fn a_mix_claude_cannot_plan_leaves_the_plan_there_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let broken = json!({ "summary": "x", "flow": "this is not a flow", "needs": [] }).to_string();
+    let engine = scripted(&[plan("one"), picks(&[("a", NEWS)]), broken.clone(), broken]);
+    let planner = Planner::default();
+    let hub = hub();
+    planner
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &hub,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+
+    let message = brief(&drafts(&[DAILY]), Goal::Upgrade, "");
+    let failed = planner
+        .turn(turn(&message, true, folder.path()), &engine, &hub, &|_| {})
+        .await;
+    assert!(matches!(failed, Err(CreateError::Invalid(_))), "{failed:?}");
+
+    let approved = planner
+        .approve(&hub, &[pick("a", NEWS)], false)
+        .await
+        .unwrap();
+    assert_eq!(approved.flow.meta.name, "News");
 }

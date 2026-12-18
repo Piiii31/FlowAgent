@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { api } from "./api";
 import { sameFlow } from "./flow/agent";
 import { chatReducer, EMPTY_CHAT, type About, type ChatMode } from "./flow/chat";
-import { supportsAuto, validEffort } from "./flow/models";
+import { chatAuto, chatSettings } from "./flow/chatModel";
 import { conversationOf, remember, storedConversations, type Conversation } from "./flow/talks";
 import type { Flow } from "./flow/types";
 
@@ -116,14 +116,7 @@ export function useChat() {
   /** How Claude is to be started, whatever is said to it. */
   const asked = (folder: string, defaultModel: string) => {
     const model = options.model || defaultModel;
-    return {
-      folder,
-      model,
-      effort: validEffort(model, options.effort) ?? null,
-      mode: options.mode === "auto" && !supportsAuto(model) ? ("ask" as const) : options.mode,
-      userSettings: options.userSettings,
-      browser: options.browser,
-    };
+    return { folder, model, ...chatSettings(model, options) };
   };
 
   /** Where the conversation shown goes on, or that another begins. */
@@ -167,9 +160,10 @@ export function useChat() {
   const answer = (id: string, allowed: boolean, always = false) => {
     const question = latest.current.items.find((item) => item.type === "ask" && item.id === id);
     dispatch({ type: "answered", id, allowed });
-    // Once its plan is approved, Claude goes on to do it.
+    // Once its plan is approved, it goes on to do it: in Auto where the model has it, so that
+    // it does not stop at every step, else asking before each change.
     if (allowed && question?.type === "ask" && question.tool === "ExitPlanMode") {
-      change({ mode: "ask" });
+      change({ mode: chatAuto(options.model || from.current.model) ? "auto" : "ask" });
     }
     api.chatAnswer(id, allowed, always).catch((e) => dispatch({ type: "failed", error: String(e) }));
   };

@@ -15,6 +15,11 @@ describe("provider in a model name", () => {
     });
     expect(splitModel("ollama:llama3.1:8b")).toEqual({ provider: "ollama", model: "llama3.1:8b" });
     expect(splitModel("Codex:gpt-5-codex").provider).toBe("codex");
+    // OpenCode's own names have a slash in them, and keep it.
+    expect(splitModel("opencode:anthropic/claude-sonnet-4-5")).toEqual({
+      provider: "opencode",
+      model: "anthropic/claude-sonnet-4-5",
+    });
     expect(splitModel("openrouter:")).toEqual({ provider: "openrouter", model: "" });
   });
 
