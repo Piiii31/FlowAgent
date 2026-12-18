@@ -4,9 +4,9 @@
   "version": "0.3.0",
   "description": "Noon desktop app: draw a job as a flow, run it on any AI, share it as one file.",
   "keywords": ["ai", "workflow", "agents", "llm", "claude-code", "gemini", "codex", "ollama", "mcp", "tauri", "automation"],
-  "homepage": "https://github.com/Piiii31/FlowAgent",
-  "repository": { "type": "git", "url": "git+https://github.com/Piiii31/FlowAgent.git" },
-  "bugs": { "url": "https://github.com/Piiii31/FlowAgent/issues" },
+  "homepage": "https://github.com/Piiii31/noons",
+  "repository": { "type": "git", "url": "git+https://github.com/Piiii31/noons.git" },
+  "bugs": { "url": "https://github.com/Piiii31/noons/issues" },
   "license": "MIT",
   "type": "module",
   "scripts": {

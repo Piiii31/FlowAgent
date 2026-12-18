@@ -8,6 +8,6 @@ default-members = ["crates/*"]
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/Piiii31/FlowAgent"
+repository = "https://github.com/Piiii31/noons"
 keywords = ["ai", "workflow", "agents", "llm", "automation"]
 categories = ["development-tools"]

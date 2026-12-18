@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Piiii31/FlowAgent/releases"><img alt="Beta v0.3" src="https://img.shields.io/badge/beta-v0.3-9BEA52?style=flat-square&labelColor=24262B"></a>
+  <a href="https://github.com/Piiii31/noons/releases"><img alt="Beta v0.3" src="https://img.shields.io/badge/beta-v0.3-9BEA52?style=flat-square&labelColor=24262B"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-FE3494?style=flat-square&labelColor=24262B"></a>
   <img alt="Windows tested" src="https://img.shields.io/badge/tested%20on-Windows-9BEA52?style=flat-square&labelColor=24262B">
   <img alt="Rust and React, on Tauri" src="https://img.shields.io/badge/Rust%20%2B%20React-Tauri-FE3494?style=flat-square&labelColor=24262B">
@@ -17,7 +17,7 @@
 
 <p align="center">
   <sub>The whole tour, with captions (1 min 57 s):
-  <a href="https://github.com/Piiii31/FlowAgent/releases/download/v0.3.0/Noon-tour.mp4">Noon-tour.mp4</a>.
+  <a href="https://github.com/Piiii31/noons/releases/download/v0.3.0/Noon-tour.mp4">Noon-tour.mp4</a>.
   Recorded on Windows. Every screen is the real app; the runs use a stand-in program in place of Claude, so they cost nothing.</sub>
 </p>
 
@@ -42,7 +42,7 @@ it tomorrow, or give it to a colleague. A flow is the job written down:
 ## Get it
 
 **Status: beta (v0.3), tried on Windows only.** Download the installer for your
-system from [Releases](https://github.com/Piiii31/FlowAgent/releases): `.exe` or
+system from [Releases](https://github.com/Piiii31/noons/releases): `.exe` or
 `.msi` for Windows, `.dmg` for macOS, `.AppImage`, `.deb` or `.rpm` for Linux. The
 macOS and Linux ones are built by CI, but nobody has used them yet.
 
@@ -50,8 +50,8 @@ Or build it yourself. You need [Rust](https://rustup.rs) and
 [Node.js](https://nodejs.org) 22 or newer:
 
 ```sh
-git clone https://github.com/Piiii31/FlowAgent.git
-cd FlowAgent/app
+git clone https://github.com/Piiii31/noons.git
+cd noons/app
 npm install
 npm run tauri dev       # run the desktop app
 npm run tauri build     # or make installers, in target/release/bundle
@@ -139,7 +139,7 @@ Press F1 in the app for a short guide to the screen you are on.
 
 > Claude steps are the best tried. The other models are written from their
 > documentation and tested against stand-in programs and a fake server, not real
-> installs, so please [open an issue](https://github.com/Piiii31/FlowAgent/issues)
+> installs, so please [open an issue](https://github.com/Piiii31/noons/issues)
 > if one does not behave.
 
 ## How it works
