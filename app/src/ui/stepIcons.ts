@@ -2,6 +2,7 @@ import type { NodeType } from "../flow/types";
 import {
   CombineDuo as Combine,
   MessagesSquareDuo as MessagesSquare,
+  Eye,
   PauseDuo as Pause,
   RepeatDuo as Repeat,
   SparkleDuo as Sparkle,
@@ -18,6 +19,7 @@ export const STEP_ICONS: Record<NodeType, IconType> = {
   merge: Combine,
   loop: Repeat,
   checkpoint: Pause,
+  output: Eye,
   flow: Workflow,
 };
 
@@ -31,4 +33,5 @@ export const STEP_TONES: Record<NodeType, "rose" | "lime" | "amber"> = {
   flow: "lime",
   loop: "lime",
   checkpoint: "amber",
+  output: "amber",
 };

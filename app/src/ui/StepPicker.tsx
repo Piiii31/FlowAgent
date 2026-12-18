@@ -4,7 +4,7 @@ import type { Point } from "../canvas/view";
 import type { Preset } from "../flow/presets";
 import type { NodeType } from "../flow/types";
 import { Search } from "./icons";
-import { Cards, sought, stepCards } from "./Palette";
+import { Cards, sought, stepGroups, type Card, type StepGroupId } from "./Palette";
 
 /** "What happens next?", opened where the person pressed or let go of a line. */
 export function StepPicker(props: {
@@ -14,6 +14,8 @@ export function StepPicker(props: {
   onPreset: (preset: Preset) => void;
   onAdd: (type: NodeType) => void;
   onAddFlow: () => void;
+  /** Step cards that came with a flow or were made, by group. */
+  extra?: Partial<Record<StepGroupId, Card[]>>;
   onClose: () => void;
 }) {
   const [wanted, setWanted] = useState("");
@@ -27,9 +29,9 @@ export function StepPicker(props: {
     [props.at],
   );
 
-  const { popular, advanced } = stepCards(props.onPreset, props.onAdd, props.onAddFlow);
+  const groups = stepGroups(props.onPreset, props.onAdd, props.onAddFlow, props.extra);
   const typed = wanted.trim().toLowerCase();
-  const found = sought([...popular, ...advanced], typed);
+  const found = sought(groups.flatMap((group) => group.cards), typed);
 
   return (
     <Popover.Root open onOpenChange={(open) => !open && props.onClose()}>
@@ -44,7 +46,7 @@ export function StepPicker(props: {
                 ref={search}
                 type="search"
                 aria-label="Search steps to add"
-                placeholder="Search"
+                placeholder="Search for a step…"
                 value={wanted}
                 onChange={(e) => setWanted(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && found[0]?.pick()}
@@ -56,13 +58,12 @@ export function StepPicker(props: {
                 {found.length === 0 && <p className="hint">Nothing here is called that.</p>}
               </div>
             ) : (
-              <>
-                <div className="mt-2">
-                  <Cards cards={popular} />
-                </div>
-                <p className="hint mt-2 mb-1">Shape the flow</p>
-                <Cards cards={advanced} />
-              </>
+              groups.map((group) => (
+                <section key={group.id} className="step-group" data-open>
+                  <h3 className="side-sub">{group.title}</h3>
+                  <Cards cards={group.cards} dense />
+                </section>
+              ))
             )}
           </Popover.Popup>
         </Popover.Positioner>

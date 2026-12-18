@@ -2,6 +2,7 @@
 // Nothing is lost: both sets of steps stay, and their lines are drawn by hand.
 
 import { allIds, bodyOf, freeId, graphAt, renameAll, ROW, withGraph, type Path } from "./graph";
+import { sameCard } from "./styles";
 import type { Flow, FlowNode, Graph, Meta } from "./types";
 import { wire } from "./wire";
 
@@ -25,6 +26,7 @@ function askedAs(node: FlowNode, from: string, to: string): FlowNode {
   const next = { ...node };
   if ("prompt" in next && next.prompt !== undefined) next.prompt = text(next.prompt);
   if (next.type === "checkpoint" && next.message !== undefined) next.message = text(next.message);
+  if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
   if (next.type === "loop") next.until = text(next.until);
   return next;
 }
@@ -74,6 +76,20 @@ export function addFlow(into: Flow, other: Flow): { flow: Flow; ids: string[] } 
     }
   }
 
+  // Step cards are the flow's own, so a card that clashes is kept under a new name.
+  const styles = { ...into.meta.styles };
+  const cardNames = new Set([...Object.keys(styles), ...Object.keys(other.meta.styles ?? {})]);
+  for (const [key, card] of Object.entries(other.meta.styles ?? {})) {
+    if (!styles[key]) styles[key] = card;
+    else if (!sameCard(styles[key], card)) {
+      const free = freeId(cardNames, key);
+      styles[free] = card;
+      graph = rewrite(graph, (node) =>
+        node.type === "agent" && node.style === key ? { ...node, style: free } : node,
+      );
+    }
+  }
+
   const skills = [...into.meta.requires.skills];
   for (const skill of other.meta.requires.skills)
     if (!skills.some((s) => same(s, skill))) skills.push(skill);
@@ -83,6 +99,7 @@ export function addFlow(into: Flow, other: Flow): { flow: Flow; ids: string[] } 
   const meta: Meta = {
     ...into.meta,
     requires: { skills, mcp },
+    ...(Object.keys(styles).length > 0 && { styles }),
     ...(Object.keys(inputs).length > 0 && { inputs }),
     ...(permissions.length > 0 && { permissions }),
     ...(budget !== undefined && { budget_usd: budget }),

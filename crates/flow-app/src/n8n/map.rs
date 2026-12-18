@@ -1191,6 +1191,7 @@ impl Conv<'_> {
                 description: format!("Imported from the n8n workflow \"{name}\"."),
                 inputs,
                 requires: Requires::default(),
+                styles: Default::default(),
                 permissions: self.permissions.iter().map(|p| (*p).to_string()).collect(),
                 budget_usd: None,
             },
@@ -1224,6 +1225,7 @@ impl Copy for StepInput<'_> {}
 fn agent(prompt: String, effort: Option<&str>) -> NodeKind {
     NodeKind::Agent(AgentNode {
         prompt,
+        style: None,
         model: None,
         effort: effort.map(str::to_string),
         mode: StepMode::Safe,

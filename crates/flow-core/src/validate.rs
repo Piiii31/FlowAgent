@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use crate::command::tool_problem;
-use crate::model::{Flow, Graph, Node, NodeKind, SplitMode};
+use crate::model::{Flow, Graph, Node, NodeKind, SplitMode, MAX_OUTPUT_NAME};
 use crate::order::{layers, Cycle};
+use crate::style::{style_problem, MAX_STYLES};
 use crate::template::{is_id, parts, reference, Part, Ref};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -47,6 +48,20 @@ pub enum ValidationError {
     BadSplit(String),
     #[error("merge `{0}` has nothing to merge; connect nodes to it")]
     BadMerge(String),
+    #[error(
+        "output `{0}` has nothing to show; connect a step to it, or write what to show in `from`"
+    )]
+    EmptyOutput(String),
+    #[error(
+        "output `{0}` needs a plain file name in `name`, such as report.pdf, with no folder in it"
+    )]
+    BadOutputName(String),
+    #[error("the flow carries more than {MAX_STYLES} step cards")]
+    TooManyStyles,
+    #[error("step card `{id}`: {why}")]
+    BadStyle { id: String, why: String },
+    #[error("node `{node}` is made from the step card `{style}`, which the flow does not carry")]
+    UnknownStyle { node: String, style: String },
     #[error("`{0}` is not a usable MCP server name, or it is declared twice")]
     BadMcp(String),
     #[error("node `{node}` uses the MCP server `{server}`, which the flow does not declare")]
@@ -74,6 +89,7 @@ pub fn validate(flow: &Flow) -> Result<(), Vec<ValidationError>> {
     check.budget("the flow", flow.meta.budget_usd);
     check.mcp_servers();
     check.tools();
+    check.styles();
     check.collect_ids(&flow.graph);
     check.graph(&flow.graph, &Seen::default());
 
@@ -120,6 +136,25 @@ impl<'a> Check<'a> {
             if let Some(why) = why {
                 self.errors.push(ValidationError::BadTool {
                     name: tool.name.clone(),
+                    why,
+                });
+            }
+        }
+    }
+
+    fn styles(&mut self) {
+        let styles = &self.flow.meta.styles;
+        if styles.len() > MAX_STYLES {
+            self.errors.push(ValidationError::TooManyStyles);
+        }
+        for (id, style) in styles {
+            let why = match is_id(id) {
+                false => Some("the id may only use letters, digits, `_` and `-`".to_string()),
+                true => style_problem(style),
+            };
+            if let Some(why) = why {
+                self.errors.push(ValidationError::BadStyle {
+                    id: id.clone(),
                     why,
                 });
             }
@@ -215,6 +250,25 @@ impl<'a> Check<'a> {
             NodeKind::Merge(_) if !has_input => {
                 self.errors.push(ValidationError::BadMerge(id.clone()));
             }
+            NodeKind::Output(o) => {
+                let says = o
+                    .from
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty());
+                if !says && !has_input {
+                    self.errors.push(ValidationError::EmptyOutput(id.clone()));
+                }
+                let plain = |name: &str| {
+                    !name.trim().is_empty()
+                        && name.chars().count() <= MAX_OUTPUT_NAME
+                        && !name.contains(['/', '\\', ':'])
+                        && !name.starts_with('.')
+                        && !name.chars().any(char::is_control)
+                };
+                if o.name.as_deref().is_some_and(|name| !plain(name)) {
+                    self.errors.push(ValidationError::BadOutputName(id.clone()));
+                }
+            }
             NodeKind::Debate(d) => {
                 let people = (2..=MAX_PARTICIPANTS).contains(&d.participants.len());
                 let rounds = (1..=MAX_ROUNDS).contains(&d.max_rounds);
@@ -248,11 +302,22 @@ impl<'a> Check<'a> {
                 }
                 self.uses(id, &a.mcp);
                 self.uses_tools(id, &a.tools);
+                if let Some(style) = a
+                    .style
+                    .as_ref()
+                    .filter(|s| !self.flow.meta.styles.contains_key(*s))
+                {
+                    self.errors.push(ValidationError::UnknownStyle {
+                        node: id.to_string(),
+                        style: style.clone(),
+                    });
+                }
                 self.template(id, &a.prompt, seen);
             }
             NodeKind::Split(s) => self.optional(id, &s.prompt, seen),
             NodeKind::Merge(m) => self.optional(id, &m.prompt, seen),
             NodeKind::Checkpoint(c) => self.optional(id, &c.message, seen),
+            NodeKind::Output(o) => self.optional(id, &o.from, seen),
             NodeKind::Debate(d) => {
                 for participant in &d.participants {
                     self.uses(id, &participant.mcp);

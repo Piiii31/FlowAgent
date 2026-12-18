@@ -15,6 +15,14 @@ export const WORDS: { word: string; means: string }[] = [
   { word: "Repeat", means: "A step that does other steps again until a goal is met." },
   { word: "Pause for me", means: "A step that stops the run until you approve." },
   {
+    word: "Output",
+    means: "A step that shows the result as what it is: text, a picture, a video, a table or a file. Click it to preview the result and save a copy.",
+  },
+  {
+    word: "Step card",
+    means: "A name, a colour and a small picture for a kind of step Noon does not ship. An AI can make one, and it travels with the flow, so the person who opens the flow can add it to their own list.",
+  },
+  {
     word: "Model",
     means:
       "The AI that does a step: Claude, a model from OpenRouter, Gemini, or one on your own computer. A cheap one is enough for an easy step.",

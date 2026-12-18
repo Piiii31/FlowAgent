@@ -343,6 +343,7 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
             NodeKind::Checkpoint(_) => {
                 needs.checkpoint.get_or_insert_with(|| node.id.clone());
             }
+            NodeKind::Output(_) => {}
         }
     }
     Ok(())

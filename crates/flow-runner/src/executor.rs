@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use flow_core::{
     ancestors, layers, refs, render, AgentNode, CheckpointNode, DebateNode, Flow, FlowStep, Graph,
-    LoopNode, MergeNode, MergeStrategy, Node, NodeKind, Ref, SplitMode, SplitNode, StepMode,
-    StopRule,
+    LoopNode, MergeNode, MergeStrategy, Node, NodeKind, OutputNode, Ref, SplitMode, SplitNode,
+    StepMode, StopRule,
 };
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
@@ -515,6 +515,7 @@ impl<E: Engine> Runner<'_, E> {
             NodeKind::Loop(looped) => self.looped(id, looped, &scope, &mut meter).await,
             NodeKind::Flow(step) => self.flow_step(id, step, &scope, &mut meter).await,
             NodeKind::Checkpoint(point) => self.checkpoint(graph, id, point, &scope).await,
+            NodeKind::Output(shown) => self.output(graph, id, shown, &scope),
         };
 
         match &result {
@@ -1525,6 +1526,22 @@ impl<E: Engine> Runner<'_, E> {
             ),
         );
         Ok(previous.into())
+    }
+
+    /// Hands on what it is given. It asks no model and costs nothing: it is where the flow's
+    /// result is shown, as what it is.
+    fn output(
+        &self,
+        graph: &Graph,
+        id: &str,
+        shown: &OutputNode,
+        scope: &Scope,
+    ) -> Result<Done, String> {
+        let text = match shown.from.as_deref().filter(|text| !text.trim().is_empty()) {
+            Some(from) => self.render(from, scope)?,
+            None => joined(&self.results(graph, id, scope)),
+        };
+        Ok(text.into())
     }
 
     async fn checkpoint(

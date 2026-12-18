@@ -345,6 +345,20 @@ describe("isInView", () => {
   });
 });
 
+describe("an Output step", () => {
+  it("starts blank, so it shows what the step before it made", () => {
+    const { flow, id } = addNode(emptyFlow(), [], "output");
+    expect(id).toBe("output");
+    expect(flow.graph.nodes[0]).toEqual({ id: "output", type: "output" });
+  });
+
+  it("follows the step it reads when that step is renamed", () => {
+    const flow = flowWith([agent("draft"), { id: "show", type: "output", from: "{{draft.output}}" }], ["draft -> show"]);
+    const next = renameNode(flow, "draft", "final");
+    expect(next.graph.nodes[1]).toMatchObject({ id: "show", from: "{{final.output}}" });
+  });
+});
+
 describe("duplicating a step", () => {
   it("copies its settings under a new name, fed by the same steps", () => {
     const flow = flowWith(

@@ -48,6 +48,8 @@ function who(node: FlowNode): string {
       return `Up to ${node.max_iterations} rounds, until ${node.until}`;
     case "checkpoint":
       return "Waits for you";
+    case "output":
+      return "Shows the result";
     case "flow":
       return `A flow of ${node.body.nodes.length} ${node.body.nodes.length === 1 ? "step" : "steps"}`;
   }

@@ -12,6 +12,7 @@ export const STEP_NAMES: Record<NodeType, string> = {
   merge: "Combine",
   loop: "Repeat",
   checkpoint: "Pause for me",
+  output: "Output",
   flow: "Flow",
 };
 
@@ -23,6 +24,7 @@ export const STEP_ABOUT: Record<NodeType, string> = {
   merge: "Joins branches into one answer",
   loop: "Does steps again until a goal is met",
   checkpoint: "Waits for your yes before going on",
+  output: "Shows the result, and lets you save it",
   flow: "A whole flow as one step",
 };
 
@@ -63,6 +65,7 @@ export function routes(node: FlowNode): Route[] {
     case "loop":
     case "flow":
     case "checkpoint":
+    case "output":
       return ["control"];
   }
 }
@@ -83,6 +86,8 @@ export function detail(node: FlowNode): string {
       return `Repeats up to ${node.max_iterations} ${node.max_iterations === 1 ? "time" : "times"}`;
     case "checkpoint":
       return "Waits for you";
+    case "output":
+      return "Shows the result";
     case "flow":
       return `A flow of ${node.body.nodes.length} ${node.body.nodes.length === 1 ? "step" : "steps"}`;
   }
@@ -101,9 +106,11 @@ export function preview(node: FlowNode): string {
       ? node.message
       : node.type === "flow"
         ? node.description
-        : "prompt" in node
-          ? node.prompt
-          : "";
+        : node.type === "output"
+          ? node.from
+          : "prompt" in node
+            ? node.prompt
+            : "";
   const text = written?.replace(/\s+/g, " ").trim();
   if (!text) return detail(node);
   return text.length > QUOTE ? `${text.slice(0, QUOTE)}…` : text;

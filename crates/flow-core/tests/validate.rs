@@ -330,3 +330,48 @@ fn step_limits_must_be_above_zero() {
         );
     }
 }
+
+#[test]
+fn an_output_step_shows_what_feeds_it_or_what_it_says() {
+    let fed = "nodes: [{id: a, type: agent, prompt: x},{id: o, type: output, show: image}]\nedges: [a -> o]";
+    assert_eq!(validate(&flow(fed)), Ok(()));
+    let said = "nodes: [{id: o, type: output, from: '{{inputs.topic}}'}]";
+    assert_eq!(validate(&flow(said)), Ok(()));
+}
+
+#[test]
+fn an_output_step_with_nothing_to_show_is_refused() {
+    let alone = "nodes: [{id: o, type: output}]";
+    assert!(errors(alone)
+        .iter()
+        .any(|e| matches!(e, ValidationError::EmptyOutput(id) if id == "o")));
+    let blank = "nodes: [{id: o, type: output, from: '   '}]";
+    assert!(errors(blank)
+        .iter()
+        .any(|e| matches!(e, ValidationError::EmptyOutput(_))));
+}
+
+#[test]
+fn an_output_name_is_a_plain_file_name() {
+    for bad in ["../x.png", "a/b.png", "c:\\\\x.png", ".hidden", "''"] {
+        let graph = format!(
+            "nodes: [{{id: a, type: agent, prompt: x}},{{id: o, type: output, name: {bad}}}]\nedges: [a -> o]"
+        );
+        assert!(
+            errors(&graph)
+                .iter()
+                .any(|e| matches!(e, ValidationError::BadOutputName(_))),
+            "{bad}"
+        );
+    }
+    let good = "nodes: [{id: a, type: agent, prompt: x},{id: o, type: output, name: report.pdf}]\nedges: [a -> o]";
+    assert_eq!(validate(&flow(good)), Ok(()));
+}
+
+#[test]
+fn an_output_step_may_only_use_what_ran_before_it() {
+    let graph = "nodes: [{id: o, type: output, from: '{{later.output}}'},{id: later, type: agent, prompt: x}]\nedges: [later -> o]";
+    assert_eq!(validate(&flow(graph)), Ok(()));
+    let lost = "nodes: [{id: o, type: output, from: '{{nowhere.output}}'}]";
+    assert!(!errors(lost).is_empty());
+}

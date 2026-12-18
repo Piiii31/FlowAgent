@@ -219,6 +219,7 @@ impl Walk {
                     self.checkpoints.push(node.id.clone());
                     "checkpoint".into()
                 }
+                NodeKind::Output(_) => "output".into(),
             };
             self.nodes.push(NodeInfo {
                 id: node.id.clone(),

@@ -94,6 +94,10 @@ Press F1 in the app for a short guide to the screen you are on.
   see exactly what it would add or remove before you press **Apply changes**.
 - **Bring in n8n workflows.** Drop an n8n `.json` file and it opens as a flow, with
   the services it needs shown as connectors.
+- **An Output step, and steps an AI invents.** Add **Output** to see the result as
+  what it is (text, picture, video, table, file) and save it. If no step fits, an AI
+  can make a new step card with its own name and picture. The card travels inside
+  the flow file, and whoever opens the flow can add it to their own list.
 
 **Run them on any model**
 

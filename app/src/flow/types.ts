@@ -36,12 +36,34 @@ export interface McpServer {
   config: unknown;
 }
 
+/** Where a step card is listed. */
+export type StyleGroup = "ai" | "tools" | "flow";
+export type StyleTone = "rose" | "lime" | "amber";
+
+/** A card for a kind of step the app does not ship. Plain data: words, a colour,
+ *  and lines to draw. A flow carries the ones its steps are made from. */
+export interface StepStyle {
+  name: string;
+  about?: string;
+  group?: StyleGroup;
+  tone?: StyleTone;
+  /** Lines of an SVG path, drawn in a 24 by 24 box. */
+  icon: string[];
+  /** What a new step made from the card says; `{{previous}}` is what comes before it. */
+  prompt?: string;
+  model?: string;
+  effort?: string;
+  skills?: string[];
+}
+
 export interface Meta {
   flowagent: number;
   name: string;
   description: string;
   inputs?: Record<string, InputSpec>;
   requires: { skills: SkillRef[]; mcp: McpServer[]; tools?: ToolRef[] };
+  /** Step cards the flow's steps are made from, by id. */
+  styles?: Record<string, StepStyle>;
   permissions?: string[];
   budget_usd?: number;
 }
@@ -65,6 +87,8 @@ export interface AgentNode {
   id: string;
   type: "agent";
   prompt: string;
+  /** The card this step was made from, a key of the flow's `styles`. */
+  style?: string;
   model?: string;
   effort?: string;
   mode?: StepMode;
@@ -143,6 +167,20 @@ export interface CheckpointNode {
   message?: string;
 }
 
+/** How an Output step shows what it is given. */
+export type OutputShow = "auto" | "text" | "image" | "video" | "audio" | "table" | "pdf" | "file";
+
+/** Where a flow's result is shown, as what it is, and saved from. It does no work of its own. */
+export interface OutputNode {
+  id: string;
+  type: "output";
+  /** What to show, with `{{step.output}}` pieces. Without it, whatever feeds this step. */
+  from?: string;
+  show?: OutputShow;
+  /** The name a saved copy starts with. */
+  name?: string;
+}
+
 export type FlowNode =
   | FlowStepNode
   | AgentNode
@@ -150,6 +188,7 @@ export type FlowNode =
   | DebateNode
   | MergeNode
   | LoopNode
-  | CheckpointNode;
+  | CheckpointNode
+  | OutputNode;
 
 export type NodeType = FlowNode["type"];

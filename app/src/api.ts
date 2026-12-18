@@ -12,7 +12,7 @@ import { readable } from "./flow/form";
 import type { ModelInfo } from "./flow/modelSearch";
 import type { N8nDraft, N8nReading } from "./flow/n8n";
 import type { Settings } from "./flow/settings";
-import type { Flow, InputKind, McpServer, SkillRef, ToolRef } from "./flow/types";
+import type { Flow, InputKind, McpServer, SkillRef, StepStyle, ToolRef } from "./flow/types";
 
 export interface Description {
   name: string;
@@ -558,6 +558,11 @@ export const api = {
   favoriteAdd: (flow: Flow, folder: string) => invoke<Favorite>("favorite_add", { flow, folder }),
   favoriteOpen: (id: string) => invoke<Flow>("favorite_open", { id }),
   favoriteRemove: (id: string) => invoke<void>("favorite_remove", { id }),
+  /** The step cards the person has added to their own app, by name. */
+  stylesList: () => invoke<Record<string, StepStyle>>("styles_list"),
+  /** Adds step cards; those already there are not added twice. Returns the names kept. */
+  stylesAdd: (styles: Record<string, StepStyle>) => invoke<string[]>("styles_add", { styles }),
+  styleRemove: (id: string) => invoke<void>("style_remove", { id }),
   /** The flows the person saved or opened, most recently written first. */
   libraryList: () => invoke<SavedFlow[]>("library_list"),
   /** Takes a flow off that list. Its file stays where it is. */

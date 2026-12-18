@@ -1263,3 +1263,19 @@ async fn a_changed_run_line_is_a_changed_step() {
     let other = TOOL_FRONT.replace("run: python main.py", "run: python other.py");
     assert_ne!(before, print(other).await);
 }
+
+#[tokio::test]
+async fn an_output_step_hands_on_what_feeds_it_without_asking_a_model() {
+    let graph = "nodes: [{id: a, type: agent, prompt: draw},{id: shown, type: output, show: image}]\nedges: [a -> shown]";
+    let engine = FakeEngine::default();
+    let ran = run_with(engine, flow("", graph), &[], |_| {}).await;
+    assert_eq!(ran.output("shown"), "out:draw");
+    assert!(ran.report().failed.is_empty());
+}
+
+#[tokio::test]
+async fn an_output_step_can_say_what_to_show() {
+    let graph = "nodes: [{id: a, type: agent, prompt: draw},{id: shown, type: output, from: 'Here it is: {{a.output}}'}]\nedges: [a -> shown]";
+    let ran = run_with(FakeEngine::default(), flow("", graph), &[], |_| {}).await;
+    assert_eq!(ran.output("shown"), "Here it is: out:draw");
+}

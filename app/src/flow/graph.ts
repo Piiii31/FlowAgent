@@ -140,6 +140,7 @@ function newNode(taken: Set<string>, type: NodeType, model: string): FlowNode {
       };
     }
     case "checkpoint":
+    case "output":
       return { id, type };
     case "flow": {
       const first = freeId(taken, "agent");
@@ -249,6 +250,7 @@ function renameIn(graph: Graph, from: string, to: string): Graph {
       if ("prompt" in next && next.prompt !== undefined) next.prompt = text(next.prompt);
       if (next.type === "checkpoint" && next.message !== undefined)
         next.message = text(next.message);
+      if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
       if (next.type === "loop") next.until = text(next.until);
       if (next.type === "loop" || next.type === "flow") next.body = renameIn(next.body, from, to);
       return next;
@@ -286,6 +288,7 @@ const REQUIRED: Record<NodeType, string[]> = {
   loop: ["body", "until", "max_iterations"],
   flow: ["body"],
   checkpoint: [],
+  output: [],
 };
 
 const isEmpty = (value: unknown) =>

@@ -244,3 +244,22 @@ fn an_unknown_input_kind_is_still_an_error() {
     let text = FLOW.replace("type: text, required: true", "type: video");
     assert!(parse(&text).is_err());
 }
+
+#[test]
+fn an_output_step_round_trips_and_unknown_fields_are_refused() {
+    let text = "---\nflowagent: 1\nname: t\n---\n```flow\nnodes:\n- id: a\n  type: agent\n  prompt: draw\n- id: shown\n  type: output\n  show: image\n  name: cat.png\nedges:\n- a -> shown\n```\n";
+    let flow = parse(text).unwrap();
+    let NodeKind::Output(out) = &flow.graph.nodes[1].kind else {
+        panic!("not an output step");
+    };
+    assert_eq!(out.show, OutputShow::Image);
+    assert_eq!(out.name.as_deref(), Some("cat.png"));
+    assert_eq!(parse(&to_markdown(&flow).unwrap()).unwrap(), flow);
+    // Plain text defaults leave the file short.
+    let plain = text.replace("  show: image\n  name: cat.png\n", "");
+    let again = to_markdown(&parse(&plain).unwrap()).unwrap();
+    assert!(!again.contains("show:"), "{again}");
+    // A word that means something else is not silently dropped.
+    assert!(parse(&text.replace("show: image", "shows: image")).is_err());
+    assert!(parse(&text.replace("show: image", "show: hologram")).is_err());
+}

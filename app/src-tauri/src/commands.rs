@@ -24,15 +24,15 @@ use flow_app::{
     templates, web_hub, write_flow, Account, Api, Approved, Chat, ChatMessage, ChatUpdate,
     ClaudeStatus, CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Library,
     Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord,
-    Runs, SavedFlow, Schedule, Schedules, Settings, Sink, StartRun, SystemScheduler, Trusted,
-    Unlisted, When,
+    Runs, SavedFlow, Schedule, Schedules, Settings, Shelf, Sink, StartRun, SystemScheduler,
+    Trusted, Unlisted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
 use flow_app::{find_python, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
 use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices};
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
-use flow_core::{parse, to_markdown, Flow, McpServer};
+use flow_core::{parse, to_markdown, Flow, McpServer, StepStyle};
 use flow_runner::{
     describe, is_removed_app, split_model, AccountChange, ClaudeCli, Description, Hooked,
     LimitChoice, Provider, Switch,
@@ -369,6 +369,27 @@ pub fn favorite_add(state: State<'_, App>, flow: Flow, folder: String) -> Answer
 #[tauri::command]
 pub fn favorite_open(state: State<'_, App>, id: String) -> Answer<Flow> {
     Favorites::new(&state.data).load(&id)
+}
+
+/// The step cards the person has added to their own app, by name.
+#[tauri::command]
+pub fn styles_list(state: State<'_, App>) -> BTreeMap<String, StepStyle> {
+    Shelf::new(&state.data).list()
+}
+
+/// Adds step cards that came with a flow, or that an AI made. Cards already
+/// there are not added twice. Returns the names the new ones were kept under.
+#[tauri::command]
+pub fn styles_add(
+    state: State<'_, App>,
+    styles: BTreeMap<String, StepStyle>,
+) -> Answer<Vec<String>> {
+    Shelf::new(&state.data).add(&styles)
+}
+
+#[tauri::command]
+pub fn style_remove(state: State<'_, App>, id: String) -> Answer<()> {
+    Shelf::new(&state.data).remove(&id)
 }
 
 #[tauri::command]

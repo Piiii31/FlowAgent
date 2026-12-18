@@ -1,8 +1,9 @@
 import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
 import { groupState, groupTools } from "../flow/permissions";
-import { aboutStep, modelName, STEP_NAMES } from "../flow/labels";
+import { aboutStep, modelName } from "../flow/labels";
 import { supportsAuto } from "../flow/models";
+import { OUTPUT_CHOICES } from "../flow/output";
 import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
 import type { AgentNode, DebateNode, Flow, FlowNode, McpServer, Participant, StepMode } from "../flow/types";
@@ -15,9 +16,11 @@ import { Switch } from "./kit/controls";
 import { IconButton } from "./kit/IconButton";
 import { Picker } from "./kit/Picker";
 import { MODE_HINTS } from "./modes";
+import { OutputPreview } from "./OutputPreview";
 import { EffortPicker, ModelPicker } from "./pickers";
 import { StepGuards } from "./StepGuards";
-import { STEP_ICONS, STEP_TONES } from "./stepIcons";
+import { lookOf } from "./look";
+import { STEP_ICONS } from "./stepIcons";
 
 interface Props {
   flow: Flow;
@@ -40,13 +43,16 @@ interface Props {
   onEnter: () => void;
   /** "Use the web" belongs to the flow, so it is set for every step at once. */
   onWeb: (on: boolean) => void;
+  /** What this step was given in the last run, for the one that shows the result. */
+  outcome?: string;
 }
 
 export function NodeSettings(props: Props) {
   const { node, onPatch } = props;
   const pieces = references(props.flow, props.path, node.id);
   const servers = props.flow.meta.requires.mcp;
-  const Icon = STEP_ICONS[node.type];
+  const look = lookOf(node, props.flow.meta.styles);
+  const Icon = look.Icon;
   // Whose new connector is being added: the step's, or a speaker's.
   const [connectorFor, setConnectorFor] = useState<"step" | number | null>(null);
 
@@ -64,11 +70,11 @@ export function NodeSettings(props: Props) {
   return (
     <div>
       <div className="step-head step-top">
-        <span className="badge badge-big" data-tone={STEP_TONES[node.type]}>
+        <span className="badge badge-big" data-tone={look.tone}>
           <Icon size={28} aria-hidden="true" />
         </span>
         <div className="grow">
-          <h2 className="sr-only">{STEP_NAMES[node.type]} step</h2>
+          <h2 className="sr-only">{look.name} step</h2>
           <CommitText
             label="Name"
             className="step-name"
@@ -77,6 +83,7 @@ export function NodeSettings(props: Props) {
             onCommit={(to) => props.onRename(to.trim())}
           />
           <p className="hint">{aboutStep(node)}.</p>
+          {look.custom && <p className="hint">Made from the step card “{look.name}”, which this flow carries.</p>}
         </div>
         <IconButton
           label="Delete step"
@@ -231,6 +238,35 @@ export function NodeSettings(props: Props) {
           references={pieces}
           onChange={(message) => onPatch({ message })}
         />
+      )}
+
+      {node.type === "output" && (
+        <>
+          <span className="label">Show it as</span>
+          <Picker
+            label="Show it as"
+            value={node.show ?? "auto"}
+            onChange={(show) => onPatch({ show })}
+            options={OUTPUT_CHOICES.map(({ value, label, about }) => ({ value, label, about }))}
+          />
+          <PromptField
+            label="What should it show?"
+            rows={3}
+            hint="Leave this empty to show what the step before it made."
+            value={node.from ?? ""}
+            references={pieces}
+            onChange={(from) => onPatch({ from })}
+          />
+          <span className="label">Name for a saved copy</span>
+          <CommitText
+            label="Name for a saved copy"
+            title="The name offered when you save a copy, such as report.pdf."
+            value={node.name ?? ""}
+            onCommit={(name) => onPatch({ name: name.trim() })}
+          />
+          <h3 className="side-sub">Preview</h3>
+          <OutputPreview text={props.outcome} show={node.show} name={node.name} folder={props.folder} />
+        </>
       )}
 
       {connectorFor !== null && (

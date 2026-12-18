@@ -1,11 +1,11 @@
 import type { KeyboardEvent } from "react";
-import { preview, STEP_NAMES } from "../flow/labels";
+import { preview } from "../flow/labels";
 import { runOrder } from "../flow/order";
 import type { RunState } from "../flow/runState";
-import type { Graph } from "../flow/types";
+import type { Graph, StepStyle } from "../flow/types";
 import { CircleAlert, Copy, Plus, Trash2 } from "./icons";
 import { IconButton } from "./kit/IconButton";
-import { STEP_ICONS, STEP_TONES } from "./stepIcons";
+import { lookOf } from "./look";
 
 const STATES = {
   running: "Running",
@@ -19,6 +19,8 @@ const STATES = {
 interface Props {
   /** The whole flow, Repeat steps and all. */
   graph: Graph;
+  /** The step cards the flow carries. */
+  styles?: Record<string, StepStyle>;
   selected: string | null;
   run: RunState | null;
   /** Steps to point out as needing a fix. */
@@ -57,7 +59,8 @@ export function StepList(props: Props) {
   return (
     <ol className="step-list" aria-label="Steps in the order they run">
       {runOrder(props.graph).map(({ node, depth, after }) => {
-        const Icon = STEP_ICONS[node.type];
+        const look = lookOf(node, props.styles);
+        const Icon = look.Icon;
         const waiting = props.run?.checkpoints.some((c) => c.node === node.id);
         const state = waiting ? "waiting" : props.run?.nodes[node.id]?.status;
         return (
@@ -72,7 +75,7 @@ export function StepList(props: Props) {
                 else move(event);
               }}
             >
-              <span className="badge" data-tone={STEP_TONES[node.type]} title={STEP_NAMES[node.type]}>
+              <span className="badge" data-tone={look.tone} title={look.name}>
                 <Icon size={18} aria-hidden="true" />
               </span>
               <span className="min-w-0 flex-1">

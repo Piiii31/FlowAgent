@@ -31,6 +31,7 @@ mod runs;
 pub mod saver;
 mod schedule;
 mod settings;
+mod shelf;
 mod skills;
 mod store;
 mod system;
@@ -80,6 +81,7 @@ pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};
 pub use schedule::{NewSchedule, Schedule, ScheduleError, Schedules, When};
 pub use settings::{ModelCost, Settings, Spacing, TextSize, Theme};
+pub use shelf::Shelf;
 pub use skills::available_skills;
 pub use store::{install_reviewed, list_repo, review, ListedSkill, Listing, Review, ReviewedSkill};
 pub use system::{

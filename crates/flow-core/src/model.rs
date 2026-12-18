@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
+use crate::style::StepStyle;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Flow {
     pub meta: FlowMeta,
@@ -22,6 +24,10 @@ pub struct FlowMeta {
     pub inputs: BTreeMap<String, InputSpec>,
     #[serde(default)]
     pub requires: Requires,
+    /// Cards for kinds of step the app does not ship, by id. A step names one in
+    /// its `style`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub styles: BTreeMap<String, StepStyle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,12 +193,17 @@ pub enum NodeKind {
     Loop(LoopNode),
     Flow(FlowStep),
     Checkpoint(CheckpointNode),
+    Output(OutputNode),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentNode {
     pub prompt: String,
+    /// The card this step was made from, a key of the flow's `styles`. It
+    /// changes the picture and name shown, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// One of `EFFORTS`; `off` asks for no thinking at all.
@@ -365,6 +376,47 @@ pub struct CheckpointNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
+
+/// Where a flow's result is shown, as what it is, and saved from. It does no work of its own:
+/// it hands on what it is given, so a flow can end on a picture or a table and not on a wall
+/// of text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputNode {
+    /// What to show. `{{step.output}}` pieces are filled in. Without it, whatever feeds this
+    /// step is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// How to show it. `auto` looks at what came out.
+    #[serde(default, skip_serializing_if = "OutputShow::is_auto")]
+    pub show: OutputShow,
+    /// The name a saved copy starts with, such as `report.pdf`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputShow {
+    #[default]
+    Auto,
+    Text,
+    Image,
+    Video,
+    Audio,
+    Table,
+    Pdf,
+    File,
+}
+
+impl OutputShow {
+    pub fn is_auto(&self) -> bool {
+        *self == OutputShow::Auto
+    }
+}
+
+/// The longest name a saved copy may start with.
+pub const MAX_OUTPUT_NAME: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

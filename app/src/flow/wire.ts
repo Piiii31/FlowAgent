@@ -69,6 +69,7 @@ function give(node: FlowNode, from: string): FlowNode {
       return { ...node, body: { ...node.body, nodes } };
     }
     case "checkpoint":
+    case "output":
       return node;
   }
 }
@@ -79,7 +80,7 @@ function take(node: FlowNode, from: string): FlowNode {
     const nodes = body.nodes.map((n) => take(n, from));
     return { ...node, body: { ...body, nodes } } as FlowNode;
   }
-  if (node.type === "checkpoint" || !("prompt" in node) || node.prompt === undefined) return node;
+  if (node.type === "checkpoint" || node.type === "output" || !("prompt" in node) || node.prompt === undefined) return node;
   const prompt = withoutAnswer(node.prompt, from);
   if (prompt === node.prompt) return node;
   if (prompt || node.type === "agent") return { ...node, prompt } as FlowNode;

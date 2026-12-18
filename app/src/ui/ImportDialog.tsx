@@ -70,9 +70,11 @@ export function ImportDialog(props: {
         ? `Stop when: ${node.until}`
         : node.type === "checkpoint"
           ? node.message
-          : node.type === "flow"
-            ? node.description
-            : node.prompt;
+          : node.type === "output"
+            ? node.from
+            : node.type === "flow"
+              ? node.description
+              : node.prompt;
     const roles =
       node.type === "debate"
         ? node.participants.flatMap((p) => (p.role ? [`Role: ${p.role}`] : []))

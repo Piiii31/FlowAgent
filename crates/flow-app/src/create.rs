@@ -397,7 +397,10 @@ fn step_models(flow: &Flow) -> Vec<(String, String)> {
                     .map(|participant| &participant.model)
                     .chain([&debate.judge_model])
                     .collect(),
-                NodeKind::Loop(_) | NodeKind::Flow(_) | NodeKind::Checkpoint(_) => Vec::new(),
+                NodeKind::Loop(_)
+                | NodeKind::Flow(_)
+                | NodeKind::Checkpoint(_)
+                | NodeKind::Output(_) => Vec::new(),
             };
             found.extend(
                 named

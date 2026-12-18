@@ -3425,7 +3425,7 @@ kbd {
   container: palette / inline-size;
 }
 /* The key hint goes first: it would cut the word "Search" in half. */
-@container palette (max-width: 12.5rem) {
+@container palette (max-width: 17rem) {
   .palette .search kbd {
     display: none;
   }
@@ -6012,6 +6012,76 @@ button.status-chip:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .drop-box {
+    transition: none;
+  }
+}
+
+/* The list of steps to add: three groups that fold, each a column of short rows. */
+.flip {
+  transform: scaleX(-1);
+}
+.step-group {
+  margin-top: 0.55rem;
+}
+.step-group-head {
+  margin: 0 0 0.3rem;
+  font-size: 0.8125rem;
+}
+.step-group-head button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--secondary-ink);
+  font: inherit;
+  font-weight: 800;
+  padding: 0.25rem 0.2rem;
+  cursor: pointer;
+}
+.step-group-head button:hover {
+  color: var(--text-primary);
+}
+.step-group-head svg {
+  transition: transform 0.15s ease;
+}
+.step-group:not([data-open]) .step-group-head svg {
+  transform: rotate(-90deg);
+}
+.step-group [hidden] {
+  display: none;
+}
+.preset[data-dense] {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.6rem;
+  margin-bottom: 0.3rem;
+  padding: 0.35rem 0.5rem;
+  border-color: transparent;
+  background: transparent;
+}
+.preset[data-dense]:hover {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  box-shadow: none;
+}
+.preset[data-dense][data-featured] {
+  border-color: transparent;
+  background: transparent;
+}
+.preset[data-dense] .badge {
+  width: 1.9rem;
+  height: 1.9rem;
+}
+.preset[data-dense] .preset-name {
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-group-head svg {
     transition: none;
   }
 }

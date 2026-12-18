@@ -23,7 +23,8 @@ import type { ProviderUse } from "../flow/providerState";
 import { usedBy, type ConnectorState } from "../flow/connectorStatus";
 import type { RunState } from "../flow/runState";
 import { suggestionsFor, type Finding, type Suggestion } from "../flow/skills";
-import type { Graph, McpServer, ToolRef } from "../flow/types";
+import type { Graph, McpServer, StepStyle, ToolRef } from "../flow/types";
+import { lookOf } from "../ui/look";
 import type { ToolState } from "../api";
 import { onlyAnswers } from "../flow/wire";
 import { HelpersDialog, type ShownHelper } from "../ui/HelpersDialog";
@@ -118,6 +119,8 @@ interface Props {
   selectAll: number;
   /** Whether dragging on empty space draws a box round steps, instead of moving the view. */
   selecting: boolean;
+  /** The step cards the flow carries, which change how their steps look. */
+  styles?: Record<string, StepStyle>;
   /** Steps to point out as needing a fix. */
   marked: ReadonlySet<string>;
   /** Every step with a problem, pointed out or not: the others are ready. */
@@ -261,6 +264,7 @@ export function Canvas(props: Props) {
           selected: group.length > 0 ? group.includes(node.id) : node.id === selected,
           data: {
             node,
+            look: lookOf(node, props.styles),
             state: waiting ? ("waiting" as const) : ran?.status,
             note: ran?.status === "running" ? ran.progress : undefined,
             kept: ran?.kept,
@@ -364,6 +368,7 @@ export function Canvas(props: Props) {
     props.finding,
     props.skillActions,
     props.connectors,
+    props.styles,
     group,
     setNodes,
     setEdges,

@@ -1,6 +1,6 @@
 import { Handle, NodeToolbar, Position, type Node, type NodeProps } from "@xyflow/react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { detail, preview, STEP_NAMES } from "../flow/labels";
+import { detail, preview } from "../flow/labels";
 import type { NodeStatus } from "../flow/runState";
 import { stepSkills, takesSkills, type Suggestion } from "../flow/skills";
 import { stepMarks } from "../flow/step";
@@ -24,13 +24,15 @@ import {
 import { IconButton } from "../ui/kit/IconButton";
 import { Menu } from "../ui/kit/Menu";
 import { MARKS } from "../ui/modes";
-import { STEP_ICONS, STEP_TONES } from "../ui/stepIcons";
+import { lookOf, type Look } from "../ui/look";
 import { HelperCards, type HelpersData } from "./HelperCards";
 import { ToolCards, type CardsData } from "./ToolCards";
 import type { Point } from "./view";
 
 export type StationData = {
   node: FlowNode;
+  /** Its picture, colour and kind, which a card the flow carries can change. */
+  look?: Look;
   state?: NodeStatus | "waiting";
   note?: string;
   /** What it is doing right now, in place of "Running". */
@@ -101,7 +103,8 @@ export function Station({ data, selected }: NodeProps<StationNode>) {
   const { node, state, note, problem, ready, bare, onAdd, onDuplicate, onRemove } = data;
   const skills = stepSkills(node);
   const offered = data.onSkill ? (data.offered ?? []) : [];
-  const Icon = STEP_ICONS[node.type];
+  const look = data.look ?? lookOf(node);
+  const Icon = look.Icon;
   const [StateIcon, word] = state ? STATES[state] : [null, ""];
   const said = bare ? "Say what to do with it" : preview(node);
   const kind = detail(node);
@@ -112,7 +115,7 @@ export function Station({ data, selected }: NodeProps<StationNode>) {
     <>
     <div className="station" data-kind={node.type} data-state={state} data-problem={problem || undefined}>
       <Handle type="target" position={Position.Left} />
-      <span className="badge" data-tone={STEP_TONES[node.type]} title={STEP_NAMES[node.type]}>
+      <span className="badge" data-tone={look.tone} title={look.name}>
         <Icon size={18} aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1">

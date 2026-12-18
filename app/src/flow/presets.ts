@@ -39,7 +39,7 @@ export const missing = (flow: Flow, preset: Preset): Group[] =>
   preset.needs.filter((group) => groupState(flow.meta.permissions ?? [], group) !== "on");
 
 /** A question asked before each run, shared by the cards that ask the same one. */
-function ask(flow: Flow, key: string, label: string): { flow: Flow; piece: string } {
+export function ask(flow: Flow, key: string, label: string): { flow: Flow; piece: string } {
   const inputs = flow.meta.inputs ?? {};
   let name = key;
   for (let n = 2; inputs[name] && inputs[name].label !== label; n++) name = `${key}-${n}`;

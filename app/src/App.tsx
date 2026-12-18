@@ -28,6 +28,7 @@ import type { Fix } from "./flow/result";
 import { dropNotice, dropped } from "./flow/dropped";
 import { shortcut } from "./flow/shortcuts";
 import { addPreset, missing, type Preset } from "./flow/presets";
+import { addStyled, newCards } from "./flow/styles";
 import { setGroup } from "./flow/permissions";
 import {
   bodyOf,
@@ -68,8 +69,10 @@ import {
   Star,
   X,
 } from "./ui/icons";
+import { StepCardsDialog } from "./ui/StepCardsDialog";
+import { styleCards } from "./ui/look";
 import { StepPicker } from "./ui/StepPicker";
-import type { Flow, Graph, McpServer, NodeType } from "./flow/types";
+import type { Flow, Graph, McpServer, NodeType, StepStyle } from "./flow/types";
 import { Home } from "./screens/Home";
 import { StartBox } from "./ui/StartBox";
 import { StepList } from "./ui/StepList";
@@ -184,6 +187,8 @@ type Ask =
   | { kind: "run"; answers?: Record<string, string>; resume?: Resume }
   /** A step card whose step needs something the flow does not allow yet. */
   | { kind: "allow"; preset: Preset; spot?: Spot }
+  /** Step cards a flow brought that the person does not keep yet. */
+  | { kind: "cards"; cards: [string, StepStyle][] }
   | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
   /** `start` is what was already typed and picked on the empty canvas. */
   | { kind: "describe"; start?: { description: string; connectors: McpServer[]; n8n?: N8nJob } }
@@ -255,6 +260,19 @@ export function App() {
   const [dropping, setDropping] = useState(false);
   const [fallback, setFallback] = useState("");
   const [ask, setAsk] = useState<Ask>(null);
+  /** The step cards the person keeps. `null` until they are read. */
+  const [shelf, setShelf] = useState<Record<string, StepStyle> | null>(null);
+  useEffect(() => {
+    api.stylesList().then(setShelf, () => setShelf({}));
+  }, []);
+  // A flow that was just opened or made may carry step cards the person does not have.
+  useEffect(() => {
+    if (!shelf) return;
+    const fresh = newCards(flow.meta.styles, shelf);
+    if (fresh.length > 0) setAsk((now) => now ?? { kind: "cards", cards: fresh });
+    // Only when another flow is opened, or once the shelf is known.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.serial, shelf === null]);
   /** Where the next step is being chosen on the canvas. */
   const [picking, setPicking] = useState<(Spot & { at: Point }) | null>(null);
   /** The short guide to the Flow tab. */
@@ -367,6 +385,16 @@ export function App() {
     setFlowAsked(false);
     setSideOpen(false);
   };
+  // A run that ends well shows its result where the flow says to: on the Output step.
+  const ended = run?.status === "succeeded" ? run.id : null;
+  useEffect(() => {
+    if (!ended || view !== "canvas") return;
+    const shown = flow.graph.nodes.find((n) => n.type === "output" && run?.nodes[n.id]?.status === "done");
+    if (!shown) return;
+    setLoops([]);
+    select(shown.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ended]);
 
   // Folding what holds the keys must not send them to the top of the page.
   const paletteBox = useRef<HTMLDivElement>(null);
@@ -813,6 +841,20 @@ export function App() {
     change({ ...added.flow, meta: { ...added.flow.meta, ...(permissions && { permissions }) } });
     setSelected(added.id);
   };
+  const addStyledCard = (key: string, style: StepStyle, spot?: Spot) => {
+    const model = settings.defaultModel ?? undefined;
+    const added = put(
+      flow,
+      loops,
+      spot ?? afterChosen(selected, loops),
+      (next, from) => addStyled(next, loops, key, style, from, model),
+      doc.moved,
+    );
+    place(added.places);
+    change(added.flow);
+    setSelected(added.id);
+  };
+  const cardsToAdd = shelf ? styleCards(shelf, flow.meta.styles, (key, style) => addStyledCard(key, style)) : {};
   const pickCard = (preset: Preset, spot?: Spot) => {
     if (missing(flow, preset).length > 0) setAsk({ kind: "allow", preset, spot });
     else addCard(preset, false, spot);
@@ -1466,6 +1508,7 @@ export function App() {
               onFold={() => setPalette(false)}
               favorites={favorites.list}
               onFavorite={openFavorite}
+              extra={cardsToAdd}
             />
           </div>
           <div className="middle">
@@ -1527,6 +1570,7 @@ export function App() {
                 )}
                 <Canvas
                   graph={graph}
+                  styles={flow.meta.styles}
                   grid={settings.canvasGrid}
                   selected={selected}
                   run={run}
@@ -1567,6 +1611,7 @@ export function App() {
               <div className="canvas">
                 <StepList
                   graph={flow.graph}
+                  styles={flow.meta.styles}
                   selected={selected}
                   run={run}
                   marked={marked}
@@ -1716,6 +1761,7 @@ export function App() {
                   setSelected(to);
                 }}
                 onRemove={() => removeStep(shown_.id)}
+                outcome={run?.nodes[shown_.id]?.status === "done" ? run.nodes[shown_.id].output : undefined}
                 onFindSkill={running ? undefined : () => findSkill(shown_.id)}
                 onEnter={() => {
                   setLoops([...loops, shown_.id]);
@@ -1850,6 +1896,10 @@ export function App() {
             setPicking(null);
             setAsk({ kind: "flowpicker", spot: picking });
           }}
+          extra={shelf ? styleCards(shelf, flow.meta.styles, (key, style) => {
+            setPicking(null);
+            addStyledCard(key, style, picking);
+          }) : {}}
           onClose={() => setPicking(null)}
         />
       )}
@@ -2005,6 +2055,23 @@ export function App() {
             void chooseFile(true, spot);
           }}
           onClose={() => setAsk(null)}
+        />
+      )}
+      {ask?.kind === "cards" && (
+        <StepCardsDialog
+          cards={ask.cards}
+          onNotNow={() => setAsk(null)}
+          onAdd={() => {
+            const chosen = Object.fromEntries(ask.cards);
+            setAsk(null);
+            api.stylesAdd(chosen).then(
+              (kept) => {
+                showToast({ kind: "done", text: kept.length === 1 ? "Added to your Add a step list." : "Added " + kept.length + " steps to your Add a step list." });
+                return api.stylesList().then(setShelf);
+              },
+              say,
+            );
+          }}
         />
       )}
       {ask?.kind === "allow" && (

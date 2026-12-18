@@ -26,6 +26,21 @@ Step types:
 - merge: strategy (combine, pick_best or vote), prompt, model, effort. It needs incoming edges.
 - loop: max_iterations (1 to 50), until (a condition a judge checks), body: { nodes, edges }. Inside the body {{loop-id.output}} is the previous round's result and {{loop-id.feedback}} says what to improve.
 - checkpoint: message. A person approves or edits what arrives before it goes on.
+- output: from (optional text, such as {{write.output}}; empty shows what the steps before it made), show (auto, text, image, video, audio, table, pdf or file; auto looks at what it is given), name (optional plain file name for a saved copy). It costs nothing and calls no model. Put one at the end of a flow so the person sees the result as what it is: a picture, a video, a table, a file. Give it an incoming edge.
+
+Step cards, for a step the app has no card for. When the person asks for a kind of step that does not exist (say "make a poster"), you may give it a card of its own: a name, a colour and a small picture. Write it in the front matter under `styles`, and name it in the step with `style`. The card is shared with the flow, so whoever opens the flow gets it.
+```
+styles:
+  poster:
+    name: Make a poster          # 1 to 40 letters
+    about: Turns a topic into a poster   # optional, up to 140 letters, one line
+    group: ai                    # ai, tools or flow: where the card is listed
+    tone: rose                   # rose, lime or amber: the colour behind the picture
+    icon: ["M4 4h16v16H4z", "M8 15l3-3 2 2 3-4"]   # 1 to 6 SVG path lines, drawn in a 24 by 24 box
+    prompt: "Design a poster for:\n{{previous}}"  # optional: what a new step from the card says
+    model: sonnet                # optional; effort and skills (a list of names) too
+```
+A step uses it with `{ id: poster, type: agent, style: poster, prompt: "..." }`. A card is only data: the picture is path text such as "M4 4h16v16H4z" (letters M L H V C S Q T A Z and numbers, nothing else: no tags, no colours, no links), and the only braces its `prompt` may use are `{{previous}}`. A step with a card still needs its own prompt. Use at most 24 cards, draw them simply with a stroke (not filled shapes), and make a card only when no step the app has fits.
 
 Choose for every step:
 - model: choose by what the step does, from the models you are told are ready, and do not prefer one company by habit. Claude: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
