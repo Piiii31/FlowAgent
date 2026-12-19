@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DialogLayer } from "./kit/layer";
 
 interface Props {
   title: string;
@@ -12,9 +13,12 @@ interface Props {
 
 export function Dialog({ title, onClose, actions, children, wide }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Lists and menus inside draw in here.
+  const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     const dialog = ref.current!;
+    setLayer(dialog);
     // Whoever had the keys goes back to them. The browser would do it, but React has
     // taken the dialog off the page by the time this runs, and then it does not.
     const before = document.activeElement as HTMLElement | null;
@@ -44,9 +48,11 @@ export function Dialog({ title, onClose, actions, children, wide }: Props) {
         onClose?.();
       }}
     >
-      <h2 className="dialog-title">{title}</h2>
-      <div className="dialog-body">{children}</div>
-      <div className="dialog-actions">{actions}</div>
+      <DialogLayer.Provider value={layer}>
+        <h2 className="dialog-title">{title}</h2>
+        <div className="dialog-body">{children}</div>
+        <div className="dialog-actions">{actions}</div>
+      </DialogLayer.Provider>
     </dialog>
   );
 }

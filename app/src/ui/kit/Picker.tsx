@@ -1,6 +1,7 @@
 import { Select } from "@base-ui/react/select";
 import type { ReactNode } from "react";
 import { Check, ChevronDown } from "../icons";
+import { useLayer } from "./layer";
 
 export interface PickerOption {
   value: string;
@@ -30,6 +31,7 @@ export function Picker(props: {
   /** Said before the choice while the list is closed, where nothing else names it. */
   prefix?: string;
 }) {
+  const layer = useLayer();
   const chosen = props.options.find((option) => option.value === props.value);
   const groups = [...new Set(props.options.map((option) => option.group))];
 
@@ -48,8 +50,13 @@ export function Picker(props: {
           <ChevronDown size={18} aria-hidden="true" />
         </Select.Icon>
       </Select.Trigger>
-      <Select.Portal>
-        <Select.Positioner className="layer" sideOffset={6} alignItemWithTrigger={false}>
+      <Select.Portal container={layer.container}>
+        <Select.Positioner
+          className="layer"
+          sideOffset={6}
+          alignItemWithTrigger={false}
+          positionMethod={layer.positionMethod}
+        >
           <Select.Popup className="picker-popup nokey">
             {groups.map((group) => (
               <Select.Group key={group ?? ""}>

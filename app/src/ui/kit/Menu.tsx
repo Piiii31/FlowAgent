@@ -1,5 +1,6 @@
 import { Menu as Base } from "@base-ui/react/menu";
 import type { ReactElement, ReactNode } from "react";
+import { useLayer } from "./layer";
 
 export interface MenuEntry {
   label: string;
@@ -56,11 +57,12 @@ export function MenuLines({ entries }: { entries: (MenuEntry | null)[] }) {
 }
 
 export function Menu({ trigger, entries }: Props) {
+  const layer = useLayer();
   return (
     <Base.Root>
       <Base.Trigger render={trigger} />
-      <Base.Portal>
-        <Base.Positioner sideOffset={4} align="start" className="layer">
+      <Base.Portal container={layer.container}>
+        <Base.Positioner sideOffset={4} align="start" className="layer" positionMethod={layer.positionMethod}>
           <Base.Popup className="menu">
             <MenuLines entries={entries} />
           </Base.Popup>
