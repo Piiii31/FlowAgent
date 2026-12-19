@@ -766,6 +766,59 @@ async fn without_skills_there_is_no_skill_tool() {
     assert!(!offered(&fake, 0).contains(&"Skill".to_string()));
 }
 
+fn instructions(fake: &Fake, at: usize) -> String {
+    fake.requests()[at]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_model_is_told_to_do_the_work_and_not_to_hand_it_back() {
+    // Small models explain how a thing is done unless they are told to do it.
+    let fake = serve(vec![says("ok")]);
+    let dir = tempfile::tempdir().unwrap();
+    talk(
+        &chat(&fake, Provider::Ollama, None),
+        request("make a notes folder", "ollama:m", dir.path()),
+        vec![],
+    )
+    .await
+    .0
+    .unwrap();
+    let told = instructions(&fake, 0);
+    assert!(told.contains("do it yourself with your tools"), "{told}");
+    assert!(
+        told.contains("plan a job of several parts as flows before you change a file"),
+        "{told}"
+    );
+    assert!(
+        told.contains("do not ask for permission in words"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_that_leaves_plan_mode_is_no_longer_told_to_only_plan() {
+    let saved = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![says("My plan: write b.txt."), says("ok")]);
+    let chat = chat(&fake, Provider::Ollama, Some(saved.path()));
+    let mut first = request("plan it", "ollama:m", dir.path());
+    first.mode = ChatMode::Plan;
+    talk(&chat, first, vec![]).await.0.unwrap();
+    assert!(instructions(&fake, 0).contains("only planning"));
+
+    let mut then = request("now do it", "ollama:m", dir.path());
+    then.session = Session::Resume("talk-1".into());
+    talk(&chat, then, vec![]).await.0.unwrap();
+    let told = instructions(&fake, 1);
+    assert!(!told.contains("only planning"), "{told}");
+    // What was said before is still there.
+    let all = fake.requests()[1]["messages"].to_string();
+    assert!(all.contains("My plan: write b.txt."), "{all}");
+}
+
 /// The stand-in program logs to one file named in the environment, so those tests take turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -783,7 +836,7 @@ fn programs() -> AnyChat {
 }
 
 #[tokio::test]
-async fn gemini_codex_and_opencode_answer_in_the_chat_but_never_change_anything() {
+async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselves() {
     let _turn = TURN.lock().await;
     let dir = tempfile::tempdir().unwrap();
     for (model, says_hi, flags) in [
@@ -840,6 +893,88 @@ async fn gemini_codex_and_opencode_answer_in_the_chat_but_never_change_anything(
     }
 }
 
+/// One turn with a program that is asked to write a file and make a folder.
+async fn making(
+    model: &str,
+    mode: ChatMode,
+    answers: Vec<Reply>,
+) -> (
+    NodeResult,
+    Vec<Seen>,
+    tempfile::TempDir,
+    Vec<(String, String)>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    std::env::set_var("FAKE_CLI_LOG", &log);
+    programs();
+    let mut agent = AgentEngine::new(Arc::new(|_| None));
+    agent.memory = Some(Memory::new(saved.path()));
+    let chat = AnyChat::new(
+        ClaudeCli {
+            program: "claude-is-not-used".into(),
+            hide_window: false,
+        },
+        agent,
+    );
+    let mut turn = request("make the notes", model, dir.path());
+    turn.mode = mode;
+    let (result, seen) = talk(&chat, turn, answers).await;
+    let rounds = rounds(&log);
+    (result.unwrap(), seen, dir, rounds)
+}
+
+#[tokio::test]
+async fn gemini_codex_and_opencode_change_files_and_folders_by_asking_noon() {
+    let _turn = TURN.lock().await;
+    for model in [
+        "gemini:gemini-2.5-pro",
+        "codex:gpt-5-codex",
+        "opencode:anthropic/claude-sonnet-4-5",
+    ] {
+        let answers = vec![Reply::Allow, Reply::Allow];
+        let (result, seen, dir, rounds) = making(model, ChatMode::Ask, answers).await;
+        assert_eq!(result.text, "Made.", "{model}");
+        // Each change is the person's to allow, as with every other model.
+        assert_eq!(asked(&seen), ["Write", "Bash"], "{model}: {seen:?}");
+        let written = std::fs::read_to_string(dir.path().join("notes/today.md"));
+        assert_eq!(written.unwrap(), "hello", "{model}");
+        assert!(dir.path().join("archive").is_dir(), "{model}");
+        let first = &rounds[0].1;
+        for part in ["- Write:", "- Edit:", "- Bash:", "can only read"] {
+            assert!(first.contains(part), "{model}: {part} is missing: {first}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_program_changes_nothing_when_the_person_says_no_or_is_only_planning() {
+    let _turn = TURN.lock().await;
+    let no = vec![Reply::Deny("Not now.".into())];
+    let (result, seen, dir, _) = making("codex:", ChatMode::Ask, no).await;
+    assert_eq!(result.text, "You said no.");
+    assert_eq!(asked(&seen), ["Write"]);
+    assert!(!dir.path().join("notes").exists());
+
+    let (result, seen, dir, _) = making("codex:", ChatMode::Plan, vec![]).await;
+    assert_eq!(result.text, "You said no.");
+    assert!(asked(&seen).is_empty(), "{seen:?}");
+    assert!(!dir.path().join("notes").exists());
+    assert_eq!(result.denials, ["Write"]);
+}
+
+#[tokio::test]
+async fn accepting_edits_lets_a_program_write_but_still_asks_for_a_command() {
+    let _turn = TURN.lock().await;
+    let no = vec![Reply::Deny("no".into())];
+    let (_, seen, dir, _) = making("gemini:", ChatMode::Edits, no).await;
+    assert_eq!(asked(&seen), ["Bash"], "{seen:?}");
+    assert!(dir.path().join("notes/today.md").is_file());
+    assert!(!dir.path().join("archive").exists());
+}
+
 #[tokio::test]
 async fn a_program_that_is_not_installed_says_how_to_get_it() {
     let _turn = TURN.lock().await;
@@ -884,6 +1019,10 @@ impl flow_runner::Toolbox for Flows {
                 looks: false,
             },
         ]
+    }
+
+    fn refuses(&self, _name: &str, input: &serde_json::Value) -> Option<String> {
+        (input["name"] == "broken").then(|| "there is no flow called broken".into())
     }
 
     fn call<'a>(
@@ -947,6 +1086,29 @@ async fn a_no_to_running_a_flow_does_not_run_it() {
     .await;
     assert_eq!(result.unwrap().text, "Understood.");
     assert!(flows.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_call_that_cannot_work_is_told_to_be_put_right_and_nobody_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("run_flow", json!({"name": "broken"})),
+        says("I will fix it."),
+    ]);
+    let flows = Arc::new(Flows::default());
+    let mut asked_for = request("go", "ollama:m", dir.path());
+    asked_for.toolbox = Some(flows.clone());
+    let (result, seen) = talk(&chat(&fake, Provider::Ollama, None), asked_for, vec![]).await;
+
+    assert_eq!(result.unwrap().text, "I will fix it.");
+    assert!(asked(&seen).is_empty(), "{:?}", said(&seen));
+    assert!(flows.calls.lock().unwrap().is_empty());
+    let told = fake.requests()[1]["messages"].to_string();
+    assert!(
+        told.contains("Error: there is no flow called broken"),
+        "{told}"
+    );
+    assert!(!told.contains("Do not try this again"), "{told}");
 }
 
 #[tokio::test]
@@ -1194,4 +1356,47 @@ async fn a_later_message_to_a_program_does_not_repeat_the_list_it_has() {
     assert!(later.0.contains("resume t-1"), "{}", later.0);
     assert!(later.1.contains("use the flows"), "{}", later.1);
     assert!(!later.1.contains("- run_flow:"), "{}", later.1);
+}
+
+#[tokio::test]
+async fn an_empty_reply_is_asked_again() {
+    // Free models sometimes send back nothing at all, in the middle of a job.
+    let fake = serve(vec![says(""), says("I made the folder.")]);
+    let dir = tempfile::tempdir().unwrap();
+    let done = talk(
+        &chat(&fake, Provider::OpenRouter, None),
+        request("make a folder", "openrouter:openrouter/free", dir.path()),
+        vec![],
+    )
+    .await
+    .0
+    .unwrap();
+    assert!(!done.is_error, "{}", done.text);
+    assert_eq!(done.text, "I made the folder.");
+    let again = fake.requests()[1]["messages"].to_string();
+    assert!(again.contains("Your reply was empty"), "{again}");
+}
+
+#[tokio::test]
+async fn a_model_that_only_ever_says_nothing_is_reported() {
+    let fake = serve(vec![says(""), says("  "), says("")]);
+    let dir = tempfile::tempdir().unwrap();
+    let done = talk(
+        &chat(&fake, Provider::OpenRouter, None),
+        request("make a folder", "openrouter:openrouter/free", dir.path()),
+        vec![],
+    )
+    .await
+    .0
+    .unwrap();
+    assert!(done.is_error);
+    assert!(done.text.contains("answered with nothing"), "{}", done.text);
+    assert_eq!(fake.requests().len(), 3);
+}
+
+#[test]
+fn openrouters_free_router_costs_nothing() {
+    let prices = flow_agent::price::Prices::default();
+    let spent = prices.cost(Provider::OpenRouter, "openrouter/free", 40_000, 4_000);
+    assert_eq!(spent, 0.0);
 }

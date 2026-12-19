@@ -1,5 +1,5 @@
 use flow_agent::permit::Rules;
-use flow_agent::tools::{clip, definitions, run, strip_html};
+use flow_agent::tools::{clip, definitions, run, strip_html, windows_bash};
 use flow_core::StepMode;
 use serde_json::json;
 
@@ -182,4 +182,45 @@ fn long_output_is_cut_and_html_loses_its_tags() {
     assert!(clip(&"x".repeat(50), 10).contains("[cut"));
     let page = "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Hi &amp; bye</h1><p>text</p></body></html>";
     assert_eq!(strip_html(page), "Hi & bye\ntext");
+}
+
+/// An empty file at `parts` under `root`, standing for a program.
+fn program(root: &std::path::Path, parts: &str) -> std::path::PathBuf {
+    let file = root.join(parts);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    file
+}
+
+#[test]
+fn the_launcher_of_the_linux_subsystem_is_never_the_shell() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = |file: &std::path::Path| file.parent().unwrap().to_path_buf();
+    let system = program(root.path(), "Windows/System32/bash.exe");
+    let store = program(root.path(), "Local/Microsoft/WindowsApps/bash.exe");
+    let git = program(root.path(), "Git/cmd/git.exe");
+    let git_bash = program(root.path(), "Git/bin/bash.exe");
+    // As Windows lists them: its own folders come before Git's.
+    let path = [folder(&system), folder(&git), folder(&store)];
+    assert_eq!(windows_bash(&path, &[]), Some(git_bash.clone()));
+    // Git's other folder of programs, which some installers put on the path.
+    let tools = program(root.path(), "Git/mingw64/bin/git.exe");
+    assert_eq!(windows_bash(&[folder(&tools)], &[]), Some(git_bash.clone()));
+    // Git that is not on the path is found where it is usually put.
+    let usual = [root.path().join("Git")];
+    assert_eq!(windows_bash(&path[..1], &usual), Some(git_bash));
+    // With no Git, a launcher is not a shell: there is none, so cmd.exe is used.
+    assert_eq!(windows_bash(&[folder(&system), folder(&store)], &[]), None);
+    // A bash that is really one, such as MSYS2's, is taken.
+    let other = program(root.path(), "msys64/usr/bin/bash.exe");
+    let path = [folder(&system), folder(&other)];
+    assert_eq!(windows_bash(&path, &[]), Some(other));
+}
+
+#[tokio::test]
+async fn reading_a_folder_says_it_is_one_and_what_to_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = run(&auto(dir.path()), "Read", &json!({"file_path": "."})).await;
+    assert!(said.contains("is a folder"), "{said}");
+    assert!(said.contains("Glob"), "{said}");
 }

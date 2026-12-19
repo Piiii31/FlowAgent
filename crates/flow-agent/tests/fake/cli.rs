@@ -118,6 +118,17 @@ fn asking(prompt: &str) -> Option<String> {
             call("mcp__noon__echo", r#"{"text": "again"}"#)
         } else if came("mcp__noon__echo") {
             "the connector said hi".into()
+        } else if came("Bash") {
+            "Made.".into()
+        } else if came("Write") && prompt.contains("Permission denied") {
+            "You said no.".into()
+        } else if came("Write") {
+            call("Bash", r#"{"command": "mkdir archive"}"#)
+        } else if prompt.contains("make the notes") {
+            call(
+                "Write",
+                r#"{"file_path": "notes/today.md", "content": "hello"}"#,
+            )
         } else if prompt.contains("keep calling") {
             call("mcp__noon__echo", r#"{"text": "again"}"#)
         } else if prompt.contains("use the connector") {

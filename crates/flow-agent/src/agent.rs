@@ -34,6 +34,11 @@ use crate::words;
 
 /// The most turns a step takes when nothing says fewer.
 pub(crate) const MOST_TURNS: u32 = 100;
+
+/// How often a reply with nothing in it is asked for again, and what the model is then told.
+const MOST_SILENT: u32 = 2;
+const SAID_NOTHING: &str = "Your reply was empty. Go on with the job: call a tool, or say in \
+words what you did and what is left.";
 /// Characters a token is counted as, when the server does not say.
 pub(crate) const CHARS_PER_TOKEN: usize = 4;
 /// What is left of an old tool result.
@@ -128,6 +133,8 @@ struct Setup {
     model: String,
     address: String,
     key: Option<String>,
+    /// How much the model may read, for a server that is told.
+    context: usize,
 }
 
 impl AgentEngine {
@@ -162,6 +169,7 @@ impl AgentEngine {
             model,
             address,
             key,
+            context: self.context_tokens,
         })
     }
 
@@ -203,11 +211,21 @@ impl AgentEngine {
             Session::New(id) | Session::Resume(id) => Some(id.clone()),
             Session::None => None,
         };
+        let told = self.system(&req, &setup, &known, &problems, talk);
+        let system = json!({ "role": "system", "content": told });
         let mut messages = match (&req.session, &self.memory, &session) {
             (Session::Resume(_), Some(memory), Some(id)) => memory.load(id),
             _ => None,
         }
-        .unwrap_or_else(|| vec![json!({ "role": "system", "content": self.system(&req, &setup, &known, &problems, talk) })]);
+        .unwrap_or_default();
+        // The instructions are this turn's: the person may have changed the mode since.
+        match messages
+            .first_mut()
+            .filter(|first| first["role"] == "system")
+        {
+            Some(first) => *first = system,
+            None => messages.insert(0, system),
+        }
         messages.push(json!({ "role": "user", "content": req.prompt }));
         if let Some(id) = &session {
             let _ = events.send(ClaudeEvent::Init {
@@ -220,6 +238,7 @@ impl AgentEngine {
         let mut cost = 0.0;
         let mut denials = Vec::new();
         let mut mended = false;
+        let mut silent = 0;
         // Whether the server takes tools. Many free models do not.
         let mut native_tools = true;
         for _ in 0..max_turns {
@@ -273,6 +292,22 @@ impl AgentEngine {
 
             let (calls, words) = calls_of(turn, &known);
             if calls.is_empty() {
+                // No words and no call is no answer: free models send that now and then.
+                if words.trim().is_empty() && req.json_schema.is_none() {
+                    if silent < MOST_SILENT {
+                        silent += 1;
+                        messages.push(json!({ "role": "user", "content": SAID_NOTHING }));
+                        continue;
+                    }
+                    let text = "the model answered with nothing, more than once. Send it again, \
+                                or choose another model";
+                    return Ok(with_costs(
+                        failed("error_during_execution", text),
+                        total,
+                        cost,
+                        denials,
+                    ));
+                }
                 // A step that must answer in a shape gets one chance to fix it.
                 if let Some(schema) = &req.json_schema {
                     match repair_json(&words) {
@@ -305,6 +340,7 @@ impl AgentEngine {
                 return Ok(finished(words, total, cost, denials));
             }
 
+            silent = 0;
             messages.push(assistant_message(&words, &calls));
             for call in &calls {
                 if stop.load(Ordering::Relaxed) {
@@ -426,19 +462,7 @@ impl AgentEngine {
         if !BUILT_IN.contains(&call.name.as_str()) {
             return format!("Error: there is no tool called {}.", call.name);
         }
-        match rules.check(&call.name, input) {
-            Verdict::Allow => {
-                // In a chat, what is not free is the person's to allow.
-                if let Some(talk) = talk.filter(|t| !t.is_free(&call.name, input)) {
-                    if let Reply::Deny(why) = talk.ask(&call.name, input, events).await {
-                        let why = why.trim().trim_end_matches('.').to_string();
-                        return denied(&call.name, why, events, denials);
-                    }
-                }
-                tools::run(rules, &call.name, input).await
-            }
-            Verdict::Deny(why) => denied(&call.name, why, events, denials),
-        }
+        use_built_in(rules, &call.name, input, events, denials, talk).await
     }
 
     /// Puts the plan to the person. If they approve it, the model may act.
@@ -620,6 +644,30 @@ pub(crate) fn box_definitions(toolbox: &dyn Toolbox) -> Vec<Value> {
         .collect()
 }
 
+/// Runs one of the built-in tools: the rules first, then, in a conversation, the
+/// person for what is not free.
+pub(crate) async fn use_built_in(
+    rules: &Rules,
+    name: &str,
+    input: &Value,
+    events: &UnboundedSender<ClaudeEvent>,
+    denials: &mut Vec<String>,
+    talk: Option<&Talk>,
+) -> String {
+    match rules.check(name, input) {
+        Verdict::Allow => {
+            if let Some(talk) = talk.filter(|t| !t.is_free(name, input)) {
+                if let Reply::Deny(why) = talk.ask(name, input, events).await {
+                    let why = why.trim().trim_end_matches('.').to_string();
+                    return denied(name, why, events, denials);
+                }
+            }
+            tools::run(rules, name, input).await
+        }
+        Verdict::Deny(why) => denied(name, why, events, denials),
+    }
+}
+
 /// Notes that a tool was refused, and tells the model so.
 pub(crate) fn denied(
     name: &str,
@@ -772,6 +820,7 @@ async fn ask_model(
     events: &UnboundedSender<ClaudeEvent>,
     stop: &Arc<AtomicBool>,
 ) -> Result<Turn, WireError> {
+    let (provider, context) = (setup.provider, setup.context);
     let (address, key, model) = (
         setup.address.clone(),
         setup.key.clone(),
@@ -780,19 +829,21 @@ async fn ask_model(
     let (messages, tools) = (messages.to_vec(), tools.to_vec());
     let (events, stop) = (events.clone(), stop.clone());
     tokio::task::spawn_blocking(move || {
-        wire::chat(
-            &Ask {
-                address: &address,
-                key: key.as_deref(),
-                model: &model,
-                messages: &messages,
-                tools: &tools,
-            },
-            |piece| {
-                let _ = events.send(ClaudeEvent::TextDelta(piece.into()));
-                !stop.load(Ordering::Relaxed)
-            },
-        )
+        let ask = Ask {
+            address: &address,
+            key: key.as_deref(),
+            model: &model,
+            messages: &messages,
+            tools: &tools,
+        };
+        let heard = |piece: &str| {
+            let _ = events.send(ClaudeEvent::TextDelta(piece.into()));
+            !stop.load(Ordering::Relaxed)
+        };
+        match provider {
+            Provider::Ollama => wire::chat_ollama(&ask, context, heard),
+            _ => wire::chat(&ask, heard),
+        }
     })
     .await
     .map_err(|e| WireError::Read(e.to_string()))?

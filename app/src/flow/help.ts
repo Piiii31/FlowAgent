@@ -112,7 +112,7 @@ export const TOPICS: Topic[] = [
     place: { view: "canvas", name: "Playground" },
     items: [
       q("How do I change the open flow with words?", "Say what to change on the Agent tab at the right. Nothing applies until you press Apply changes."),
-      q("Which model answers me in the chat?", "The one on the model button under the box. Claude Code and any model Noon runs itself (OpenRouter, OpenAI, a local one) can read your folder and, after you say yes, change it. Gemini, Codex and OpenCode only look at your files: a change they suggest comes as a flow for you to review. They can still run your flows, after you say yes."),
+      q("Which model answers me in the chat?", "The one on the model button under the box. Every model can read your folder, make and change files and folders, run commands and save flows, and Noon asks before a change unless you chose a mode that lets it go ahead. Gemini, Codex and OpenCode only read by themselves and ask Noon for each change."),
       q("How do I give the chat a file or a command?", "In its box, type @ for a file of the working folder, or / for commands and skills."),
       q("How do I choose how much it asks me?", "Use the mode button under the box, or press Shift+Tab in the box."),
       q("What do the modes mean?", "Manual asks before it changes anything. Accept edits changes files in your folder without asking. Plan makes a plan first and shows Approve and Change the plan: after you approve, it goes ahead. Auto goes ahead and asks only about risky things such as deleting, installing or sending. Claude decides what is risky for itself, and Noon checks it for the other models."),

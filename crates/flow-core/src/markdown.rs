@@ -53,6 +53,31 @@ fn yaml_error(section: &'static str) -> impl Fn(serde_yaml_ng::Error) -> ParseEr
     }
 }
 
+/// Models and people write `description: Builds a site: three pages`, which YAML alone takes
+/// for a key inside a value. What follows `name:` and `description:` is then read as words.
+fn quoted_words(front: &str) -> String {
+    let lines: Vec<String> = front
+        .lines()
+        .map(|line| {
+            let words = ["name: ", "description: "]
+                .iter()
+                .find_map(|key| Some((key, line.strip_prefix(*key)?.trim())))
+                .filter(|(_, value)| {
+                    (value.contains(": ") || value.ends_with(':'))
+                        && !value.starts_with(['"', '\'', '|', '>'])
+                });
+            match words {
+                Some((key, value)) => {
+                    let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+                    format!("{key}\"{value}\"")
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
 pub fn parse(md: &str) -> Result<Flow, ParseError> {
     // Files saved on Windows or pasted from chat arrive with a BOM or CRLF.
     let text = md.trim_start_matches('\u{feff}').replace("\r\n", "\n");
@@ -64,7 +89,9 @@ pub fn parse(md: &str) -> Result<Flow, ParseError> {
         .split_once("\n---\n")
         .ok_or(ParseError::MissingFrontMatter)?;
 
-    let front: Value = serde_yaml_ng::from_str(front).map_err(yaml_error("front matter"))?;
+    let front: Value = serde_yaml_ng::from_str(front)
+        .or_else(|first| serde_yaml_ng::from_str(&quoted_words(front)).map_err(|_| first))
+        .map_err(yaml_error("front matter"))?;
     if let Some(version) = front.get("flowagent").and_then(Value::as_u64) {
         if version != VERSION {
             return Err(ParseError::UnsupportedVersion(

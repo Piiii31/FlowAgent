@@ -36,6 +36,9 @@ const BUILTIN: [(&str, &str); 9] = [
     ),
 ];
 
+/// The flow file alone, for a model that writes flows and does not load skills by itself.
+pub(crate) const FLOW_FORMAT: &str = include_str!("../builtin/flows/file-format.md");
+
 /// The plugin lasts as long as the returned folder handle.
 pub fn builtin_plugin() -> io::Result<tempfile::TempDir> {
     let plugin = tempfile::Builder::new().prefix("flowagent-").tempdir()?;

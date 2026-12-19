@@ -1398,15 +1398,15 @@ impl Hands {
         flow_core::to_markdown(&flow).map_err(|e| e.to_string())
     }
 
-    fn write(&self, input: &Value) -> ToolAnswer {
+    /// The flow in what the model wrote, as it will be saved and as it will run, if it is one
+    /// that can be saved at all.
+    fn written(&self, input: &Value) -> Result<(Flow, Flow), String> {
         let text = text_of(input, "markdown")
             .ok_or("`markdown` is needed: the whole flow file, with its front matter and its ```flow block")?;
-        let overwrite = input["overwrite"].as_bool().unwrap_or(false);
         let flow: Flow = parse(&text).map_err(|e| format!("this is not a flow file: {e}"))?;
         // What is saved keeps its calls as calls; they are filled in only to check them.
-        let library = self.conductor.library();
         let mut whole = flow.clone();
-        library.expand(&mut whole)?;
+        self.conductor.library().expand(&mut whole)?;
         if let Err(errors) = validate(&whole) {
             let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
             return Err(format!(
@@ -1414,14 +1414,26 @@ impl Hands {
                 list.join("\n- ")
             ));
         }
-        let notes = problems(&whole, &self.folder);
+        // A name that is taken is only replaced when that was asked for.
+        let taken = self.saved_as(&flow.meta.name);
+        if let Some(saved) = taken.filter(|_| input["overwrite"].as_bool() != Some(true)) {
+            return Err(format!(
+                "a flow called {} is already saved ({}). To replace it send `overwrite: true`; otherwise give this one another name",
+                saved.name, saved.path
+            ));
+        }
+        Ok((flow, whole))
+    }
 
-        let same = flow.meta.name.trim().to_lowercase();
-        let existing = library
-            .list()
-            .into_iter()
-            .find(|s| !s.missing && s.name.trim().to_lowercase() == same);
-        let gained = self.gains(&whole, existing.as_ref().filter(|_| overwrite));
+    fn write(&self, input: &Value) -> ToolAnswer {
+        let (flow, whole) = self.written(input)?;
+        let overwrite = input["overwrite"].as_bool().unwrap_or(false);
+        let library = self.conductor.library();
+        let notes = problems(&whole, &self.folder);
+        // Without `overwrite`, a taken name was refused above.
+        let existing = self.saved_as(&flow.meta.name).filter(|_| overwrite);
+
+        let gained = self.gains(&whole, existing.as_ref());
         if !gained.is_empty() {
             return Err(format!(
                 "this would let {} {}, which the person has not allowed, so it was not saved",
@@ -1430,13 +1442,7 @@ impl Hands {
             ));
         }
         let path = match existing {
-            Some(saved) if overwrite => PathBuf::from(saved.path),
-            Some(saved) => {
-                return Err(format!(
-                    "a flow called {} is already saved ({}). To replace it send `overwrite: true`; otherwise give this one another name",
-                    saved.name, saved.path
-                ))
-            }
+            Some(saved) => PathBuf::from(saved.path),
             None => {
                 let folder = self.folder.join("flows");
                 std::fs::create_dir_all(&folder)
@@ -1458,6 +1464,15 @@ impl Hands {
             said.push_str(&format!("\nIt may not run yet: {}", notes.join("; ")));
         }
         Ok(said)
+    }
+
+    /// The saved flow of this name, however it is written.
+    fn saved_as(&self, name: &str) -> Option<SavedFlow> {
+        let same = name.trim().to_lowercase();
+        let saved = self.conductor.library().list().into_iter();
+        saved
+            .filter(|flow| !flow.missing)
+            .find(|flow| flow.name.trim().to_lowercase() == same)
     }
 
     /// What a flow saved over another may do that the other could not, and that the person
@@ -2363,11 +2378,7 @@ impl Toolbox for Hands {
                 let Some(mut flow) = text_of(input, "markdown").and_then(|t| parse(&t).ok()) else {
                     return Vec::new();
                 };
-                let same = flow.meta.name.trim().to_lowercase();
-                let replaced = library
-                    .list()
-                    .into_iter()
-                    .find(|s| !s.missing && s.name.trim().to_lowercase() == same);
+                let replaced = self.saved_as(&flow.meta.name);
                 if library.expand(&mut flow).is_err() {
                     return Vec::new();
                 }
@@ -2379,6 +2390,7 @@ impl Toolbox for Hands {
 
     fn refuses(&self, name: &str, input: &Value) -> Option<String> {
         match name {
+            "write_flow" => self.written(input).err(),
             "propose_mission" => self.proposed(input).err(),
             "continue_mission" => self.kept(input).err(),
             _ => None,

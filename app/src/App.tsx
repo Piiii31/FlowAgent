@@ -7,7 +7,10 @@ import { api, type AccountView, type Favorite, type InstallKind, type ProviderAc
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
-import { flowUses } from "./flow/cards";
+import { asksClaude, flowUses } from "./flow/cards";
+import { modelName } from "./flow/models";
+import { providerOf } from "./flow/providers";
+import { standInModel } from "./flow/standIn";
 import { connectorProblems, withConnector } from "./flow/connectorStatus";
 import { toolProblems } from "./flow/tools";
 import { serverSummary } from "./flow/developer";
@@ -321,6 +324,25 @@ export function App() {
   const favorites = useFavorites(say);
   const claude = useClaude(loaded ? settings.claudePath : undefined);
   const talk = useChat();
+  // Without Claude Code, a connected model takes Claude's place, so that a key is all it takes.
+  const noClaude = claude.status?.state === "notFound";
+  const claudeIsDefault = providerOf(settings.defaultModel ?? undefined) === "claude";
+  /** The model that stands in for Claude's, once there is one. */
+  const standIn = noClaude && !claudeIsDefault ? (settings.defaultModel ?? undefined) : undefined;
+  useEffect(() => {
+    if (!loaded || !noClaude || !claudeIsDefault) return;
+    const model = standInModel(providerStatuses, modelCatalogs, settings.providerModels, settings.modelCost);
+    if (!model) return;
+    updateSettings({ defaultModel: model });
+    // A Claude model the chat was left on could not answer.
+    if (talk.options.model && providerOf(talk.options.model) === "claude") talk.change({ model: "" });
+    showToast({
+      kind: "info",
+      text: `Claude Code is not installed, so Noon now uses ${modelName(model)}. You can change it in Settings.`,
+    });
+    // Looked at again when what is connected changes, not each time the chat does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, noClaude, claudeIsDefault, providerStatuses, modelCatalogs, settings.providerModels, settings.modelCost]);
   // The mission approved in the chat, asked for again when something in the chat has happened.
   const [mission, setMission] = useState<MissionView | null>(null);
   const news = missionNews(talk.chat.items);
@@ -1965,6 +1987,10 @@ export function App() {
             onPickFolder={pickFolder}
             claude={claudeBanner}
             onChooseClaude={chooseClaude}
+            onProviders={(found) => {
+              setProviders(usesOfProviders(found));
+              setProviderStatuses(found);
+            }}
             at={settingsAt}
             onArrived={() => setSettingsAt(undefined)}
           />
@@ -2177,6 +2203,7 @@ export function App() {
       )}
       {ask?.kind === "describe" && (
         <CreateDialog
+          standIn={standIn}
           folder={folder}
           discards={doc.dirty}
           start={ask.start}
@@ -2256,7 +2283,14 @@ export function App() {
           resume={ask.resume}
           answers={ask.answers}
           limits={{ dailyLimitUsd: settings.dailyLimitUsd, monthlyLimitUsd: settings.monthlyLimitUsd }}
-          notes={plugged.notes}
+          notes={
+            standIn && asksClaude(flow)
+              ? [
+                  ...plugged.notes,
+                  `Claude Code is not installed, so steps that ask for a Claude model run on ${modelName(standIn)}.`,
+                ]
+              : plugged.notes
+          }
           onRecheck={() => flow.meta.requires.mcp.forEach((server) => {
             const status = connectors.states[server.name]?.status;
             if (status === "failed" || status === "needs-auth") connectors.ask(server);

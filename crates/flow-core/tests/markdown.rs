@@ -294,3 +294,24 @@ fn a_group_of_steps_writes_no_call_fields() {
         "{written}"
     );
 }
+
+#[test]
+fn a_colon_in_the_name_or_description_is_read_as_words() {
+    // What a model wrote for a real job: YAML alone reads the second colon as a mistake.
+    let text = "---\nflowagent: 1\nname: Bakery: the site\ndescription: Builds a site in a folder: a \"home\" page and a menu\n---\n```flow\nnodes:\n  - { id: a, type: agent, prompt: \"hi\" }\n```\n";
+    let flow = parse(text).unwrap();
+    assert_eq!(flow.meta.name, "Bakery: the site");
+    assert_eq!(
+        flow.meta.description,
+        "Builds a site in a folder: a \"home\" page and a menu"
+    );
+    // Anything else that is wrong is still said as it was.
+    let broken = text.replace("flowagent: 1", "flowagent: [1");
+    assert!(matches!(
+        parse(&broken),
+        Err(ParseError::Yaml {
+            section: "front matter",
+            ..
+        })
+    ));
+}

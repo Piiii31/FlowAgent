@@ -5714,11 +5714,6 @@ button.status-chip:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-note {
-  margin: 0;
-  border-top: 1px solid var(--border);
-  padding: 0.4rem 0.6rem;
-}
 
 /* What an imported flow still needs: one slim bar under the canvas, a button for each service. */
 .needs-strip {

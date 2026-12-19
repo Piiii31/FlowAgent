@@ -3,11 +3,11 @@ use std::sync::Mutex;
 
 use flow_app::providers::{
     best_models, catalog_with, clean_address, clear_key, find_key_with, keys_with,
-    parse_program_models, program_signed_in, ready_for_plans, save_key, statuses, with_catalogs,
-    KeySource, ModelInfo, ProviderStatus,
+    parse_program_models, program_signed_in, ready_for_plans, save_key, stand_in, statuses,
+    with_catalogs, KeySource, ModelInfo, ProviderStatus,
 };
 use flow_app::{ModelCost, Settings, Vault};
-use flow_runner::Provider;
+use flow_runner::{ClaudeCli, Provider};
 
 #[derive(Default)]
 struct Store(Mutex<HashMap<String, String>>);
@@ -624,4 +624,26 @@ fn what_the_person_allows_reaches_every_provider_a_plan_may_use() {
     let notes = ready_for_plans(&settings, &statuses);
     assert!(!notes.is_empty());
     assert!(notes.iter().all(|note| note.cost == ModelCost::Free));
+}
+
+#[test]
+fn another_model_stands_in_for_claude_only_on_a_computer_without_claude_code() {
+    let installed = tempfile::NamedTempFile::new().unwrap();
+    let claude = |program: &std::path::Path| ClaudeCli {
+        program: program.into(),
+        hide_window: false,
+    };
+    let missing = claude(std::path::Path::new("claude-that-is-not-there"));
+    let mut settings = Settings {
+        default_model: Some("openrouter:openrouter/free".into()),
+        ..Settings::default()
+    };
+    assert_eq!(
+        stand_in(&settings, &missing).as_deref(),
+        Some("openrouter:openrouter/free")
+    );
+    assert_eq!(stand_in(&settings, &claude(installed.path())), None);
+    // The usual model is still one of Claude's: there is nothing to put in its place.
+    settings.default_model = Some("sonnet".into());
+    assert_eq!(stand_in(&settings, &missing), None);
 }

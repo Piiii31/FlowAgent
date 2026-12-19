@@ -2,18 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
+use flow_core::StepMode;
 use flow_runner::{
-    split_model, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
-    Session, NODE_ROLE, TOOLBOX_SERVER,
+    split_model, ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult,
+    Provider, Session, NODE_ROLE, TOOLBOX_SERVER,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::agent::{
-    box_definitions, denied, mend, names_of, schemas_of, skills_text, AgentEngine, MOST_TURNS,
+    box_definitions, denied, mend, names_of, schemas_of, skills_text, use_built_in, AgentEngine,
+    MOST_TURNS,
 };
 use crate::args;
-use crate::chat::Talk;
+use crate::chat::{rights, Talk};
 use crate::cli::{
     codex_args, find_program, gemini_args, opencode_args, run_program, their_session, Codex,
     Gemini, OpenCode,
@@ -21,21 +23,37 @@ use crate::cli::{
 use crate::mcp::Pool;
 use crate::permit::Rules;
 use crate::repair::{repair_json, written_calls};
+use crate::tools;
 use crate::words;
 
 /// Why a program asks for Noon's tools in words.
 const WHY_IN_WORDS: &str = "These are not among your own tools: Noon runs them for you.";
+
+/// The same in a conversation, where the program is only let to read.
+const WHY_IN_A_CHAT: &str = "Your own tools here can only read. To write or change a file, or to \
+run a command, which is also how folders are made, moved and deleted, ask Noon with the tools \
+below: Noon asks the person, so this is allowed although your own mode only reads. These are not \
+among your own tools: Noon runs them for you.";
+
+/// The built-in tools a program asks Noon for in a conversation. It reads with its own.
+const CHANGING: [&str; 3] = ["Write", "Edit", "Bash"];
 
 /// Claude Code for Claude, the other command-line agents for Gemini, Codex and
 /// OpenCode, and Noon's own agent for every model behind an address.
 pub struct AnyEngine {
     pub claude: ClaudeCli,
     pub agent: AgentEngine,
+    /// The model that answers a step meant for Claude on a computer without Claude Code.
+    pub stand_in: Option<String>,
 }
 
 impl AnyEngine {
     pub fn new(claude: ClaudeCli, agent: AgentEngine) -> Self {
-        Self { claude, agent }
+        Self {
+            claude,
+            agent,
+            stand_in: None,
+        }
     }
 }
 
@@ -50,8 +68,8 @@ fn failed(text: impl Into<String>) -> NodeResult {
 
 /// Noon's tools a program is given in words, and how each is run.
 enum Offered<'a> {
-    /// A conversation: the flow tools, under its rules.
-    Chat(&'a Talk),
+    /// A conversation: the flow tools and the ones that change something, under its rules.
+    Chat(&'a Talk, Rules),
     /// A step that runs flows: Noon's own connector, under the step's rules.
     Step(Pool, Rules),
     Nothing,
@@ -60,10 +78,17 @@ enum Offered<'a> {
 impl Offered<'_> {
     fn definitions(&self) -> Vec<Value> {
         match self {
-            Offered::Chat(talk) => talk
-                .toolbox
-                .as_ref()
-                .map_or_else(Vec::new, |toolbox| box_definitions(toolbox.as_ref())),
+            Offered::Chat(talk, rules) => {
+                let mut all = talk
+                    .toolbox
+                    .as_ref()
+                    .map_or_else(Vec::new, |toolbox| box_definitions(toolbox.as_ref()));
+                all.extend(tools::definitions(rules).into_iter().filter(|one| {
+                    let name = one["function"]["name"].as_str();
+                    name.is_some_and(|name| CHANGING.contains(&name))
+                }));
+                all
+            }
             Offered::Step(pool, rules) => pool.definitions(rules),
             Offered::Nothing => Vec::new(),
         }
@@ -78,10 +103,15 @@ impl Offered<'_> {
     ) -> String {
         let unknown = || format!("Error: there is no tool called {name}.");
         match self {
-            Offered::Chat(talk) => match talk.use_toolbox(name, input, events).await {
+            Offered::Chat(talk, rules) => match talk.use_toolbox(name, input, events).await {
                 Some(Ok(text)) => text,
                 Some(Err(why)) => denied(name, why, events, denials),
-                None => unknown(),
+                None if !CHANGING.contains(&name) => unknown(),
+                None if talk.planning() => {
+                    let why = "the chat is in Plan mode, so nothing is changed: put the plan in your answer";
+                    denied(name, why.into(), events, denials)
+                }
+                None => use_built_in(rules, name, input, events, denials, Some(talk)).await,
             },
             Offered::Step(pool, rules) => match pool.find(name) {
                 Some((server, tool)) if rules.mcp_allowed(server, tool) => {
@@ -148,7 +178,11 @@ impl Engine for AnyEngine {
         mut req: ClaudeRequest,
         events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
-        let target = split_model(req.model.as_deref());
+        let mut target = split_model(req.model.as_deref());
+        if target.provider == Provider::Claude && self.stand_in.is_some() {
+            req.model.clone_from(&self.stand_in);
+            target = split_model(req.model.as_deref());
+        }
         match target.provider {
             Provider::Claude => {
                 // `claude:opus` is `opus` to Claude Code.
@@ -197,7 +231,12 @@ impl AnyEngine {
             _ => "Codex CLI",
         };
         let offered = match talk {
-            Some(talk) => Offered::Chat(talk),
+            Some(talk) => {
+                // Listed in every mode, since the program is told of them only once.
+                let listed = rights(ChatMode::Ask).0;
+                let rules = Rules::new(&listed, StepMode::Safe, true, &req.cwd, &[]);
+                Offered::Chat(talk, rules)
+            }
             None => match for_step(&req, label).await {
                 Ok(offered) => offered,
                 Err(text) => return Ok((failed(text), 0)),
@@ -222,7 +261,11 @@ impl AnyEngine {
         // A conversation that goes on where it was already has the list.
         let has_list = their_session(&req, self.agent.memory.as_ref()).is_some();
         if !definitions.is_empty() && !has_list {
-            first.push_str(&words::sheet(WHY_IN_WORDS, &definitions));
+            let why = match offered {
+                Offered::Chat(..) => WHY_IN_A_CHAT,
+                _ => WHY_IN_WORDS,
+            };
+            first.push_str(&words::sheet(why, &definitions));
         }
 
         let ours = match &req.session {

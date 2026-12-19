@@ -252,10 +252,25 @@ model chip under the box, or search every model with **Search all models…**. A
 model Noon runs itself reads and searches the folder by itself, asks you
 before it changes a file, runs a command or opens a page, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
-when a job needs one. Gemini CLI, Codex CLI and OpenCode can only look at your
-files from the chat, since they cannot be asked from there. They can still run your
-flows: they ask for one in words, and Noon does it under the same rules as for any
-model. Remote Control stays with Claude.
+when a job needs one. Gemini CLI, Codex CLI and OpenCode are only let to read by
+themselves, since they cannot ask you from there. To write a file, run a command or
+work with your flows they ask Noon in words, and Noon does it under the same rules as
+for any model. Remote Control stays with Claude.
+
+**A job with several parts is planned as flows first.** Ask for a site with a few
+pages, say, and the model looks at your saved flows, writes what is missing (one
+flow for each kind of work and one that calls them, or a mission for a big job),
+puts your installed skills on the steps they fit, and runs them. You approve each
+flow before it is saved or run. A small one-step change is simply done. For this,
+a model is told the names and short descriptions of your installed skills. Small
+free models may need a few tries, and may make up details you did not give, so
+read what they made.
+
+A model that cannot use tools through its server is told what there is and asks in
+words, which Noon reads in the ways small models write it. Ollama is asked for
+32,000 tokens of room (its own default is 4,000 on most computers, too little for a
+model to see its tools), so a very small computer answers slower; change
+`agentContextTokens` in `settings.json` if yours cannot hold that much.
 
 **Every model gets the same brain.** The chat, the planner that builds a flow and
 the step that reads skills are all given the same short handbook about Noon:

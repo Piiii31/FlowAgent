@@ -21,7 +21,6 @@ tokio = { version = "1.54.1", features = ["process", "io-util", "macros", "rt-mu
 ureq = "3.6.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 walkdir = "2.5"
-which = "8.0.7"
 
 [[bin]]
 name = "fake-cli"

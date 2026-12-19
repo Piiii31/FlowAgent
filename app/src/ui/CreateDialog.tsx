@@ -4,6 +4,7 @@ import { money } from "../flow/form";
 import { jobDescription, type N8nJob } from "../flow/n8n";
 import { effortsFor, modelName, validEffort } from "../flow/models";
 import { providerOf } from "../flow/providers";
+import { plannerModel } from "../flow/standIn";
 import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
@@ -64,6 +65,8 @@ export function CreateDialog(props: {
   folder: string;
   /** Whether opening a new flow would throw away unsaved changes. */
   discards: boolean;
+  /** The model that plans in Claude's place on a computer without Claude Code. */
+  standIn?: string;
   /** Already described and chosen elsewhere: the words wait here, with the model, until it is started. */
   start?: { description: string; connectors: McpServer[]; n8n?: N8nJob };
   /** What the steps may cost, from Settings, and how to change it. */
@@ -75,7 +78,10 @@ export function CreateDialog(props: {
   const [description, setDescription] = useState(props.start?.description ?? "");
   const [connectors, setConnectors] = useState<McpServer[]>(props.start?.connectors ?? []);
   const [change, setChange] = useState("");
-  const [options, setOptions] = useState(remembered);
+  const [options, setOptions] = useState(() => {
+    const kept = remembered();
+    return { ...kept, model: plannerModel(kept.model, props.standIn) };
+  });
   const [how, setHow] = useState(rememberedHow);
   /** Why a plan was not built at once, when the person asked for that. */
   const [held, setHeld] = useState<string | null>(null);

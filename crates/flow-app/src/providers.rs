@@ -11,7 +11,7 @@ use flow_agent::cli::find_program;
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
 use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices};
-use flow_runner::{ClaudeCli, Provider, Reach};
+use flow_runner::{split_model, ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
 use crate::{Keychain, ModelCost, ProviderNote, Settings, Vault};
@@ -393,7 +393,23 @@ where
 
 /// The engine for runs: Claude Code for Claude, and the rest for the rest.
 pub fn engine_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyEngine {
-    AnyEngine::new(claude, agent_engine(data, settings, Keychain))
+    let other = stand_in(settings, &claude);
+    let mut engine = AnyEngine::new(claude, agent_engine(data, settings, Keychain));
+    engine.stand_in = other;
+    engine
+}
+
+/// The model that answers for Claude's on a computer without Claude Code: the person's usual
+/// model, when that is another company's. Flows name Claude's models, and still have to run.
+pub fn stand_in(settings: &Settings, claude: &ClaudeCli) -> Option<String> {
+    // Without one found, the program is only the word `claude`, which is no file.
+    if claude.program.is_file() {
+        return None;
+    }
+    settings
+        .default_model
+        .clone()
+        .filter(|name| split_model(Some(name)).provider != Provider::Claude)
 }
 
 /// The chat for any model: Claude Code for Claude, the other companies' programs for

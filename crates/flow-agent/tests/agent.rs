@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use common::{calls, says, serve, Fake, Reply};
-use flow_agent::{AgentEngine, Memory};
+use flow_agent::{AgentEngine, AnyEngine, Memory};
 use flow_core::StepMode;
-use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider, Session};
+use flow_runner::{
+    ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider, Session,
+};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
@@ -606,4 +608,30 @@ async fn a_model_without_tools_is_told_what_there_is_and_what_each_takes() {
         said.contains("<tool_call>") && said.contains("a.txt"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn without_claude_code_a_claude_step_is_answered_by_the_model_that_stands_in() {
+    let fake = serve(vec![says("From the other model"), says("From it again")]);
+    let dir = tempfile::tempdir().unwrap();
+    let claude = ClaudeCli {
+        program: "there-is-no-claude".into(),
+        hide_window: false,
+    };
+    let mut any = AnyEngine::new(claude, engine(&fake, Provider::OpenRouter));
+    any.stand_in = Some("openrouter:openrouter/free".into());
+
+    // A step that names a Claude model, as the examples do, and one that names none.
+    for named in [Some("sonnet"), None] {
+        let mut req = request("", "Say hi", dir.path());
+        req.model = named.map(str::to_string);
+        let (tx, _rx) = unbounded_channel();
+        let result = Engine::run(&any, req, tx).await.unwrap();
+        assert!(!result.is_error, "{}", result.text);
+    }
+
+    let asked = fake.requests();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["model"], "openrouter/free");
+    assert_eq!(asked[1]["model"], "openrouter/free");
 }

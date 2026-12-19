@@ -1244,3 +1244,102 @@ async fn with_no_turn_running_there_is_nobody_to_ask() {
         Err(oneshot::error::TryRecvError::Closed)
     ));
 }
+
+/// A skill in the working folder, which a step of a flow run from there may use.
+fn folder_skill(folder: &Path, name: &str, about: &str) {
+    let dir = folder.join(".claude/skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!("---\nname: {name}\ndescription: {about}\n---\nDo it well.\n");
+    std::fs::write(dir.join("SKILL.md"), text).unwrap();
+}
+
+#[tokio::test]
+async fn whoever_has_the_flow_tools_is_told_which_skills_a_step_may_use() {
+    for model in [
+        "sonnet",
+        "openrouter:openrouter/free",
+        "gemini:gemini-2.5-pro",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        folder_skill(
+            dir.path(),
+            "aa-bakery-style",
+            "How bakery pages are written",
+        );
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let about = |text: &str| ChatMessage {
+            model: Some(model.into()),
+            toolbox: Some(Arc::new(Tools)),
+            ..message(dir.path(), text)
+        };
+
+        turn(&chat, &claude, about("build me a site"), NO).await;
+        turn(&chat, &claude, about("and?"), NO).await;
+
+        let requests = claude.requests.lock().unwrap();
+        let said = |at: usize| requests[at].message.as_str();
+        assert!(
+            said(0).contains("Installed skills a step may use"),
+            "{model}: {}",
+            said(0)
+        );
+        assert!(
+            said(0).contains("aa-bakery-style: How bakery pages are written"),
+            "{model}: {}",
+            said(0)
+        );
+        assert_eq!(said(1), "and?", "{model}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_is_not_claude_is_given_what_it_needs_to_write_a_flow() {
+    for model in [
+        "openrouter:openrouter/free",
+        "gemini:gemini-2.5-pro",
+        "sonnet",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let message = ChatMessage {
+            model: Some(model.into()),
+            toolbox: Some(Arc::new(Tools)),
+            ..message(dir.path(), "build me a site")
+        };
+
+        turn(&chat, &claude, message, NO).await;
+
+        let said = claude.requests.lock().unwrap()[0].message.clone();
+        // Claude loads the format as a skill, and names Claude's own models.
+        let other = model != "sonnet";
+        assert_eq!(said.contains("Step types:"), other, "{model}: {said}");
+        assert_eq!(
+            said.contains("give each step `model: strong` or `model: cheap`"),
+            other,
+            "{model}: {said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_open_flow_and_the_flow_tools_do_not_say_the_same_thing_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let message = ChatMessage {
+        model: Some("openrouter:openrouter/free".into()),
+        toolbox: Some(Arc::new(Tools)),
+        ..about_flow(dir.path(), "make it better", OPEN)
+    };
+
+    turn(&chat, &claude, message, NO).await;
+
+    let said = claude.requests.lock().unwrap()[0].message.clone();
+    assert_eq!(said.matches("Step types:").count(), 1, "{said}");
+    assert_eq!(
+        said.matches("skills a step may use").count()
+            + said.matches("No skills are installed").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("`model: strong` or `model: cheap`"), "{said}");
+}

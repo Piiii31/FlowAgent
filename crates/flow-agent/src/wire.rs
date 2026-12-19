@@ -1,11 +1,14 @@
-//! Talking to a server that speaks the OpenAI chat way: Ollama, LM Studio,
-//! llama.cpp, OpenRouter, OpenAI, DeepSeek, Groq, Mistral and more. The answer
-//! streams in, so the person sees words as they come and a stop is quick.
+//! Talking to a server that speaks the OpenAI chat way: LM Studio, llama.cpp,
+//! OpenRouter, OpenAI, DeepSeek, Groq, Mistral and more. Ollama is asked in its
+//! own way, the only one that says how much a model may read. The answer streams
+//! in, so the person sees words as they come and a stop is quick.
 
 use std::io::BufRead;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use crate::repair::repair_json;
 
 /// A tool the model asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,8 +205,8 @@ pub fn request_body(ask: &Ask<'_>) -> Value {
     body
 }
 
-/// Sends the request and reads the answer as it arrives.
-pub fn chat(ask: &Ask<'_>, on_text: impl FnMut(&str) -> bool) -> Result<Turn, WireError> {
+/// Sends a request, and says what a server that would not take it said.
+fn send(url: &str, key: Option<&str>, body: &Value) -> Result<impl BufRead, WireError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -212,12 +215,11 @@ pub fn chat(ask: &Ask<'_>, on_text: impl FnMut(&str) -> bool) -> Result<Turn, Wi
         .user_agent("flowagent")
         .build()
         .into();
-    let url = format!("{}/chat/completions", ask.address.trim_end_matches('/'));
-    let mut request = agent.post(&url).header("Content-Type", "application/json");
-    if let Some(key) = ask.key {
+    let mut request = agent.post(url).header("Content-Type", "application/json");
+    if let Some(key) = key {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
-    let body = request_body(ask).to_string();
+    let body = body.to_string();
     let mut response = request
         .send(body.as_str())
         .map_err(|e| WireError::Reach(e.to_string()))?;
@@ -241,6 +243,132 @@ pub fn chat(ask: &Ask<'_>, on_text: impl FnMut(&str) -> bool) -> Result<Turn, Wi
             retry_after,
         });
     }
-    let reader = std::io::BufReader::new(response.into_body().into_reader());
-    read_stream(reader, on_text)
+    Ok(std::io::BufReader::new(response.into_body().into_reader()))
+}
+
+/// Sends the request and reads the answer as it arrives.
+pub fn chat(ask: &Ask<'_>, on_text: impl FnMut(&str) -> bool) -> Result<Turn, WireError> {
+    let url = format!("{}/chat/completions", ask.address.trim_end_matches('/'));
+    read_stream(send(&url, ask.key, &request_body(ask))?, on_text)
+}
+
+/// The conversation as Ollama's own API writes it: what a tool is given is an
+/// object, not text, and what came of it names the tool.
+fn for_ollama(messages: &[Value]) -> Vec<Value> {
+    let mut names: Vec<(Value, Value)> = Vec::new();
+    messages
+        .iter()
+        .map(|message| {
+            let mut out = message.clone();
+            if out["content"].is_null() {
+                out["content"] = json!("");
+            }
+            if let Some(calls) = out["tool_calls"].as_array_mut() {
+                for call in calls {
+                    names.push((call["id"].clone(), call["function"]["name"].clone()));
+                    let arguments = call["function"]["arguments"]
+                        .as_str()
+                        .and_then(repair_json)
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
+                    call["function"]["arguments"] = arguments;
+                }
+            }
+            if out["role"] == "tool" {
+                let called = names
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == out["tool_call_id"]);
+                if let Some((_, name)) = called {
+                    out["tool_name"] = name.clone();
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Reads Ollama's own stream: one JSON object a line, the last one with `done`.
+fn read_ollama(
+    reader: impl BufRead,
+    mut on_text: impl FnMut(&str) -> bool,
+) -> Result<Turn, WireError> {
+    let mut turn = Turn::default();
+    let mut heard = false;
+    for line in reader.lines() {
+        let line = line.map_err(|e| WireError::Read(e.to_string()))?;
+        let Ok(chunk) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        heard = true;
+        match &chunk["error"] {
+            Value::Null => {}
+            Value::String(text) => return Err(WireError::Api(text.clone())),
+            other => return Err(WireError::Api(api_error(other))),
+        }
+        let message = &chunk["message"];
+        if let Some(words) = message["content"].as_str().filter(|w| !w.is_empty()) {
+            turn.text.push_str(words);
+            if !on_text(words) {
+                return Err(WireError::Stopped);
+            }
+        }
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            let arguments = match &call["function"]["arguments"] {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            turn.calls.push(Call {
+                id: call["id"].as_str().unwrap_or_default().into(),
+                name: call["function"]["name"].as_str().unwrap_or_default().into(),
+                arguments,
+            });
+        }
+        if chunk["done"] == true {
+            turn.finish = chunk["done_reason"].as_str().map(str::to_string);
+            turn.usage = chunk["prompt_eval_count"].as_u64().map(|prompt| Usage {
+                prompt,
+                completion: chunk["eval_count"].as_u64().unwrap_or(0),
+            });
+            break;
+        }
+    }
+    if !heard {
+        return Err(WireError::Read(
+            "the server sent no answer. The model may be busy or switched off".into(),
+        ));
+    }
+    Ok(turn)
+}
+
+/// [`chat`] with Ollama in its own way, with room for `context` tokens. The
+/// common way gives a model 4,000 on most computers and drops the rest without a
+/// word, which is the end of an agent: its tools are in what is dropped. A server
+/// with no such API is asked the common way.
+pub fn chat_ollama(
+    ask: &Ask<'_>,
+    context: usize,
+    mut on_text: impl FnMut(&str) -> bool,
+) -> Result<Turn, WireError> {
+    let Some(root) = ask.address.trim_end_matches('/').strip_suffix("/v1") else {
+        return chat(ask, on_text);
+    };
+    let mut body = json!({
+        "model": ask.model,
+        "messages": for_ollama(ask.messages),
+        "stream": true,
+        "options": { "num_ctx": context },
+    });
+    if !ask.tools.is_empty() {
+        body["tools"] = Value::Array(ask.tools.to_vec());
+    }
+    match send(&format!("{root}/api/chat"), ask.key, &body) {
+        Ok(reader) => read_ollama(reader, on_text),
+        // A missing model is also a 404, but says so.
+        Err(WireError::Status {
+            code: 404, body, ..
+        }) if !body.contains("model") => chat(ask, &mut on_text),
+        Err(error) => Err(error),
+    }
 }

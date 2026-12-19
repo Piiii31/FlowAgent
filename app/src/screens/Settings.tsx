@@ -1,6 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { api, type ProviderStatus } from "../api";
 import { WAIT_CHOICES } from "../flow/limits";
 import { COSTS, DEFAULTS, type Settings as Chosen } from "../flow/settings";
 import { Accounts } from "../ui/Accounts";
@@ -50,6 +50,8 @@ interface Props {
   /** What the app says about Claude Code. */
   claude: ReactNode;
   onChooseClaude: () => void;
+  /** Told what each provider is like once a key is saved or a program signed in. */
+  onProviders: (found: ProviderStatus[]) => void;
   /** A section to scroll to when the page opens, such as one a button elsewhere pointed at. */
   at?: string;
   /** Said once the page has gone there, so the next visit starts at the top. */
@@ -75,7 +77,7 @@ const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
 
 const icon = (Icon: IconType) => <Icon size={19} aria-hidden="true" />;
 
-export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude, at, onArrived }: Props) {
+export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude, onProviders, at, onArrived }: Props) {
   const [version, setVersion] = useState("");
   const [asking, setAsking] = useState<"history" | "reset" | null>(null);
   const [active, setActive] = useState<string>(SECTIONS[0].id);
@@ -311,7 +313,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             icon={icon(Cpu)}
             tone="rose"
           >
-            <Providers settings={settings} onChange={onChange} />
+            <Providers settings={settings} onChange={onChange} onStatuses={onProviders} />
           </SectionCard>
 
           <SectionCard

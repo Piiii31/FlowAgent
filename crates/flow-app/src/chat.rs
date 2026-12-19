@@ -17,11 +17,12 @@ use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill};
+use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill, FLOW_FORMAT};
 use crate::conductor::Asker;
 use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
 use crate::rights::said;
+use crate::skills::available_skills;
 
 /// The tools "always allow edits" speaks about. Commands are always asked.
 const EDITS: [&str; 3] = ["Write", "Edit", "NotebookEdit"];
@@ -35,6 +36,21 @@ a flow file is and how this app takes a change.";
 /// The same for a model that has no tool to load a skill with: the guide itself.
 const FLOW_GUIDE_IN_FULL: &str = "The person has a Noon flow open on the canvas beside this \
 chat. This says what a flow file is and how this app takes a change:";
+
+/// Goes before the flow file format, for a model that does not load skills by itself.
+const FORMAT_FIRST: &str = "This is the flow file that `write_flow` takes. You have it here, so \
+you need not load `flowagent:flows` to write one:";
+
+/// Claude's names would send a model of another company's flow to Claude.
+const OWN_MODELS: &str = "In a flow you write, give each step `model: strong` or `model: cheap`, \
+which are the person's own usual and small model on this computer. Name a company's model only \
+when the person asked for it.";
+
+/// How many installed skills are named with what each is for, how many are named at all,
+/// and how much is said of one.
+const SKILLS_DESCRIBED: usize = 40;
+const SKILLS_NAMED: usize = 150;
+const SKILL_ABOUT: usize = 100;
 
 /// An earlier conversation to go on with.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -286,6 +302,11 @@ impl Chat {
         }
         if message.folder.is_empty() || !folder.is_dir() {
             return Err(ChatError::NoFolder);
+        }
+        let mut message = message;
+        // Whoever can write a flow is told the skills its steps may use, open flow or not.
+        if message.toolbox.is_some() && message.skills.is_empty() {
+            message.skills = available_skills(&folder);
         }
 
         let (stop, mut stopped) = oneshot::channel();
@@ -870,15 +891,23 @@ fn dressed(
             ));
         }
     }
+    let file = message.flow.as_ref().and_then(shown_file);
+    let writes_flows = fresh && message.toolbox.is_some();
     // Every model, whoever makes it, learns what this app is and what it can offer.
     if fresh {
         parts.push(handbook().to_string());
         // Whoever has the tools for flows is told how to manage them.
-        if message.toolbox.is_some() {
+        if writes_flows {
             parts.push(guidance("conduct").to_string());
+            // With a flow open, what follows gives the format and the skills itself.
+            if file.is_none() {
+                if !by_claude {
+                    parts.push(format!("{FORMAT_FIRST}\n\n{FLOW_FORMAT}"));
+                }
+                parts.push(step_skills(&message.skills));
+            }
         }
     }
-    let file = message.flow.as_ref().and_then(shown_file);
     if let Some(file) = &file {
         match seen {
             Some(seen) if seen == file => {}
@@ -892,7 +921,7 @@ fn dressed(
                 };
                 parts.push(format!(
                     "{guide}\n\n{}\n\n{}\n\nThis is the flow the person has open now:\n\n{file}",
-                    skill_names(&message.skills),
+                    step_skills(&message.skills),
                     model_menu(&message.providers)
                 ));
             }
@@ -901,17 +930,36 @@ fn dressed(
             parts.push(format!("The step chosen on the canvas is `{step}`."));
         }
     }
+    // Last, so that it outweighs the examples above it.
+    if writes_flows && !by_claude {
+        parts.push(OWN_MODELS.to_string());
+    }
     parts.push(message.text.clone());
     (parts.join("\n\n---\n\n"), file)
 }
 
 /// The skills a step may be given.
-fn skill_names(skills: &[(String, String)]) -> String {
+fn step_skills(skills: &[(String, String)]) -> String {
     if skills.is_empty() {
         return "No skills are installed, so add none.".into();
     }
-    let names: Vec<&str> = skills.iter().take(150).map(|(n, _)| n.as_str()).collect();
-    format!("Installed skills a step may use: {}.", names.join(", "))
+    let mut text = String::from(
+        "Installed skills a step may use. Put one on a step it fits, with `skills: [name]`:",
+    );
+    for (name, about) in skills.iter().take(SKILLS_DESCRIBED) {
+        let about: String = about.chars().take(SKILL_ABOUT).collect();
+        text.push_str(&format!("\n- {name}: {about}"));
+    }
+    let more: Vec<&str> = skills
+        .iter()
+        .take(SKILLS_NAMED)
+        .skip(SKILLS_DESCRIBED)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !more.is_empty() {
+        text.push_str(&format!("\nAlso installed: {}.", more.join(", ")));
+    }
+    text
 }
 
 fn forgotten(error: &EngineError) -> bool {

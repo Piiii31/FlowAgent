@@ -8,8 +8,7 @@ describe("what a chat can do with a model", () => {
       const one = chatModel(model);
       expect(one.name, String(model)).toBe("Claude");
       expect(one.byClaude).toBe(true);
-      expect(one.looksOnly).toBe(false);
-      expect(one.note).toBeNull();
+      expect(one.byProgram).toBe(false);
     }
   });
 
@@ -19,21 +18,12 @@ describe("what a chat can do with a model", () => {
     expect(chatModel("openai:gpt-5-mini").byClaude).toBe(false);
   });
 
-  it("lets a model Noon runs itself work with the files, asking first", () => {
-    for (const model of ["ollama:m", "openrouter:a/b", "openai:gpt-5-mini", "deepseek:deepseek-chat"]) {
-      const one = chatModel(model);
-      expect(one.looksOnly, model).toBe(false);
-      expect(one.note, model).toBeNull();
-    }
-  });
-
-  it("says that Gemini, Codex and OpenCode only look from the chat", () => {
+  it("knows which models come as a program of their own", () => {
     for (const model of ["gemini:gemini-2.5-pro", "gemini:", "codex:gpt-5-codex", "opencode:anthropic/claude-sonnet-4-5"]) {
-      const one = chatModel(model);
-      expect(one.looksOnly, model).toBe(true);
-      expect(one.note, model).toMatch(/cannot change/);
-      expect(one.note, model).toMatch(/run your flows/);
-      expect(one.note, model).toContain(one.name);
+      expect(chatModel(model).byProgram, model).toBe(true);
+    }
+    for (const model of ["ollama:m", "openrouter:a/b", "openai:gpt-5-mini", "deepseek:deepseek-chat"]) {
+      expect(chatModel(model).byProgram, model).toBe(false);
     }
   });
 });
@@ -129,10 +119,11 @@ describe("how a chat is started for a model", () => {
     expect(chatAuto("openrouter:a/b")).toBe(true);
   });
 
-  it("has no mode for the programs that only look, so no Auto either", () => {
-    expect(chatAuto("gemini:gemini-2.5-pro")).toBe(false);
-    expect(chatAuto("opencode:anthropic/claude-sonnet-4-5")).toBe(false);
-    expect(chatSettings("codex:gpt-5-codex", options).mode).toBe("ask");
+  it("has the same modes for Gemini, Codex and OpenCode, which ask Noon for each change", () => {
+    expect(chatAuto("gemini:gemini-2.5-pro")).toBe(true);
+    expect(chatAuto("opencode:anthropic/claude-sonnet-4-5")).toBe(true);
+    expect(chatSettings("codex:gpt-5-codex", options).mode).toBe("auto");
+    expect(autoHint("gemini:gemini-2.5-pro")).toContain("Noon checks");
   });
 
   it("says in words what Auto is for the model that has it", () => {

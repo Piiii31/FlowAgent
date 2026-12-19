@@ -215,8 +215,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         write(rest);
       },
     })),
-    // Gemini, Codex and OpenCode only look at files from here, so there is no mode to choose.
-    ...(who.looksOnly ? [] : MODES.filter((each) => auto || each.id !== "auto")).map((each): Choice => ({
+    ...MODES.filter((each) => auto || each.id !== "auto").map((each): Choice => ({
       id: `mode:${each.id}`,
       section: "Mode",
       label: each.name,
@@ -446,12 +445,6 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         </ul>
       )}
 
-      {who.note && (
-        <p className="hint agent-note" role="note">
-          {who.note}
-        </p>
-      )}
-
       <div className="agent-box">
         <textarea
           ref={box}
@@ -553,28 +546,26 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
             }
             entries={modelEntries}
           />
-          {!who.looksOnly && (
-            <Menu
-              trigger={
-                <button
-                  type="button"
-                  className="foot-mode"
-                  aria-label={`Mode: ${current.name}`}
-                  title={`${hintOf(current)} Shift+Tab changes it.`}
-                >
-                  <ModeIcon size={15} aria-hidden="true" />
-                  <span>{current.name}</span>
-                </button>
-              }
-              entries={MODES.map((each) => ({
-                label: each.name,
-                hint: hintOf(each),
-                icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
-                disabled: each.id === "auto" && !auto,
-                run: () => talk.change({ mode: each.id }),
-              }))}
-            />
-          )}
+          <Menu
+            trigger={
+              <button
+                type="button"
+                className="foot-mode"
+                aria-label={`Mode: ${current.name}`}
+                title={`${hintOf(current)} Shift+Tab changes it.`}
+              >
+                <ModeIcon size={15} aria-hidden="true" />
+                <span>{current.name}</span>
+              </button>
+            }
+            entries={MODES.map((each) => ({
+              label: each.name,
+              hint: hintOf(each),
+              icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
+              disabled: each.id === "auto" && !auto,
+              run: () => talk.change({ mode: each.id }),
+            }))}
+          />
           {voiceTypingHere(navigator.userAgent) && (
             <button
               type="button"

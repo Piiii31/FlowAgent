@@ -70,8 +70,10 @@ impl Prices {
         if let Some(price) = self.own.get(&name) {
             return *price;
         }
-        // OpenRouter marks the models it gives away with a `:free` tag.
-        if provider == Provider::OpenRouter && model.ends_with(":free") {
+        // OpenRouter marks the models it gives away with a `:free` tag, and
+        // `openrouter/free` answers with one of those.
+        let given = model.ends_with(":free") || model == "openrouter/free";
+        if provider == Provider::OpenRouter && given {
             return p(0.0, 0.0);
         }
         // OpenRouter names a model by its maker, such as `openai/gpt-5`.

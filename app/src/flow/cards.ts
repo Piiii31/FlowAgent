@@ -157,6 +157,13 @@ function modelsOf(node: FlowNode): (string | undefined)[] {
   }
 }
 
+/** Whether any step would ask Claude: one that names a Claude model, or names none. A role such
+ *  as `strong` is not Claude's: it is whatever the person chose. */
+export const asksClaude = (flow: Flow): boolean =>
+  everyStep(flow.graph)
+    .flatMap(modelsOf)
+    .some((model) => model !== "strong" && model !== "cheap" && splitModel(model).provider === "claude");
+
 /** The connectors the steps of a flow use, each once, then the providers of its models. */
 export function flowUses(
   flow: Flow,

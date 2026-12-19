@@ -107,9 +107,14 @@ pub struct Written {
 }
 
 /// Finds calls written out as `<tool_call>{...}</tool_call>`, which Hermes-style
-/// models do, or as `[TOOL_CALLS][{...}]`, which Mistral's do. Only tools in
-/// `known` count. The second part is the answer without those calls.
+/// models do, as `<function=...>` tags, which Qwen's coding models do, as
+/// `[TOOL_CALLS][{...}]`, which Mistral's do, or as nothing but the JSON of one
+/// call, which Llama's do. Only tools in `known` count. The second part is the
+/// answer without those calls.
 pub fn written_calls(text: &str, known: &[&str]) -> (Vec<Written>, String) {
+    if let Some(call) = whole_call(text, known) {
+        return (vec![call], String::new());
+    }
     let mut calls = Vec::new();
     let mut rest = String::new();
     let mut left = text;
@@ -124,6 +129,7 @@ pub fn written_calls(text: &str, known: &[&str]) -> (Vec<Written>, String) {
         left = after;
     }
     rest.push_str(left);
+    let mut rest = without_tagged(&rest, known, &mut calls);
     if let Some(at) = rest.find("[TOOL_CALLS]") {
         let list = rest[at + "[TOOL_CALLS]".len()..].to_string();
         if let Some(Value::Array(items)) = repair_json(&list) {
@@ -136,8 +142,69 @@ pub fn written_calls(text: &str, known: &[&str]) -> (Vec<Written>, String) {
     (calls, rest.trim().to_string())
 }
 
+const FUNCTION: &str = "<function=";
+
 fn call_from(text: &str, known: &[&str]) -> Option<Written> {
+    if text.trim_start().starts_with(FUNCTION) {
+        return tagged_call(text, known);
+    }
     call_of(&repair_json(text)?, known)
+}
+
+/// A call that is all the model answered, with nothing around it: it has to be
+/// whole and shaped as a call, so that JSON a person asked for is left alone.
+fn whole_call(text: &str, known: &[&str]) -> Option<Written> {
+    let text = text.trim();
+    let text = text.strip_prefix("<|python_tag|>").unwrap_or(text).trim();
+    let value: Value = serde_json::from_str(strip_fence(text)).ok()?;
+    if value.get("arguments").is_none() && value.get("parameters").is_none() {
+        return None;
+    }
+    call_of(&value, known)
+}
+
+/// `<function=Name><parameter=key>value</parameter></function>`.
+fn tagged_call(text: &str, known: &[&str]) -> Option<Written> {
+    let (name, mut body) = text.trim().strip_prefix(FUNCTION)?.split_once('>')?;
+    let name = name.trim();
+    if !known.contains(&name) {
+        return None;
+    }
+    let mut arguments = serde_json::Map::new();
+    while let Some((_, after)) = body.split_once("<parameter=") {
+        let (key, after) = after.split_once('>')?;
+        let (value, left) = after.split_once("</parameter>")?;
+        // The line breaks beside the tags are how it is laid out, not the value.
+        let value = value.strip_prefix('\n').unwrap_or(value);
+        let value = value.strip_suffix('\n').unwrap_or(value);
+        arguments.insert(key.trim().into(), value.into());
+        body = left;
+    }
+    Some(Written {
+        name: name.into(),
+        arguments: Value::Object(arguments),
+    })
+}
+
+/// Takes the tagged calls that stand on their own out of an answer.
+fn without_tagged(text: &str, known: &[&str], calls: &mut Vec<Written>) -> String {
+    let mut kept = String::new();
+    let mut left = text;
+    while let Some(start) = left.find(FUNCTION) {
+        let end = left[start..]
+            .find("</function>")
+            .map_or(left.len(), |at| start + at + "</function>".len());
+        match tagged_call(&left[start..end], known) {
+            Some(call) => {
+                kept.push_str(&left[..start]);
+                calls.push(call);
+            }
+            None => kept.push_str(&left[..end]),
+        }
+        left = &left[end..];
+    }
+    kept.push_str(left);
+    kept
 }
 
 fn call_of(value: &Value, known: &[&str]) -> Option<Written> {

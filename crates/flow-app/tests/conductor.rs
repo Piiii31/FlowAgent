@@ -755,3 +755,27 @@ async fn a_new_flow_may_be_saved_with_rights_since_saving_runs_nothing() {
     assert!(bench.tools.wants("write_flow", &new).is_empty());
     bench.call("write_flow", new).await.unwrap();
 }
+
+#[test]
+fn a_flow_that_cannot_be_saved_is_refused_before_the_person_is_asked() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let refused = |markdown: String| {
+        bench
+            .tools
+            .refuses("write_flow", &json!({"markdown": markdown}))
+    };
+    let lost = "nodes:\n  - { id: a, type: agent, prompt: \"{{nobody.output}}\" }";
+    let why = refused(file("Bad", "", lost)).expect("not valid");
+    assert!(why.contains("not valid"), "{why}");
+    let why = refused("just words".into()).expect("not a flow");
+    assert!(why.contains("not a flow file"), "{why}");
+    assert_eq!(refused(file("Fresh", TOPIC, ONE)), None);
+    assert!(!bench.folder.path().join("flows").exists());
+
+    // Nor is one whose name is taken, unless it is to replace that one.
+    bench.save("taken.md", &file("Taken", TOPIC, ONE));
+    let why = refused(file("Taken", TOPIC, ONE)).expect("taken");
+    assert!(why.contains("overwrite"), "{why}");
+    let replace = json!({"markdown": file("Taken", TOPIC, ONE), "overwrite": true});
+    assert_eq!(bench.tools.refuses("write_flow", &replace), None);
+}

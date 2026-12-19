@@ -180,3 +180,22 @@ fn the_guides_say_how_work_is_checked_and_what_happens_when_it_fails() {
     );
     assert!(flows.contains("`retry`"), "{flows}");
 }
+
+#[test]
+fn the_conduct_skill_says_to_plan_a_job_of_several_parts_as_flows_before_doing_it() {
+    let plugin = builtin_plugin().unwrap();
+    let text = skill(plugin.path(), "conduct");
+    for words in [
+        "Plan before you act",
+        "before any file is changed",
+        "one flow that calls them",
+        // Written out, as a small model otherwise only names the flow in words.
+        "type: flow, calls: bakery-page, with:",
+        "`skills: [name]`",
+        "a mission",
+        // Small jobs are still just done.
+        "a small change of one step",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+}

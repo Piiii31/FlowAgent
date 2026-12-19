@@ -270,9 +270,14 @@ fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn read(rules: &Rules, input: &Value) -> Result<String, String> {
     let path = rules.resolve(text(input, "file_path")?);
-    let size = fs::metadata(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?
-        .len();
+    let found = fs::metadata(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    if found.is_dir() {
+        return Err(format!(
+            "{} is a folder. Use Glob to see what is in it.",
+            path.display()
+        ));
+    }
+    let size = found.len();
     if size > MOST_FILE {
         return Err(format!(
             "{} is {size} bytes, too big to read whole. Read part of it with offset and limit, or search it with Grep.",
@@ -446,13 +451,54 @@ fn grep(rules: &Rules, input: &Value) -> Result<String, String> {
     Ok(answer)
 }
 
+/// The bash of a Windows computer: Git's, or another real one on the path. The
+/// `bash.exe` that Windows itself puts first on the path only starts the Linux
+/// subsystem, which fails when there is none and works somewhere else when there
+/// is. `path` is the folders of the PATH, `usual` where Git is normally installed.
+pub fn windows_bash(path: &[PathBuf], usual: &[PathBuf]) -> Option<PathBuf> {
+    let launches_linux = |dir: &Path| {
+        dir.components().any(|part| {
+            let part = part.as_os_str().to_string_lossy().to_lowercase();
+            ["system32", "syswow64", "sysnative", "windowsapps"].contains(&part.as_str())
+        })
+    };
+    let under = |git: &Path| Some(git.join("bin").join("bash.exe")).filter(|bash| bash.is_file());
+    // Git is on the path as `Git\cmd`, `Git\bin` or `Git\mingw64\bin`.
+    let beside_git = path
+        .iter()
+        .filter(|dir| dir.join("git.exe").is_file())
+        .find_map(|dir| dir.ancestors().skip(1).take(2).find_map(under));
+    beside_git
+        .or_else(|| usual.iter().find_map(|git| under(git)))
+        .or_else(|| {
+            path.iter()
+                .filter(|dir| !launches_linux(dir))
+                .map(|dir| dir.join("bash.exe"))
+                .find(|bash| bash.is_file())
+        })
+}
+
 /// The program that runs a command line: Git's bash where there is one.
 fn shell() -> (PathBuf, &'static str) {
     #[cfg(windows)]
     {
-        match which::which("bash") {
-            Ok(bash) => (bash, "-c"),
-            Err(_) => (PathBuf::from("cmd"), "/C"),
+        let path: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
+        let folder = |variable: &str, inside: &str| {
+            std::env::var_os(variable).map(|root| PathBuf::from(root).join(inside))
+        };
+        let usual: Vec<PathBuf> = [
+            folder("ProgramFiles", "Git"),
+            folder("ProgramFiles(x86)", "Git"),
+            folder("LOCALAPPDATA", "Programs\\Git"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        match windows_bash(&path, &usual) {
+            Some(bash) => (bash, "-c"),
+            None => (PathBuf::from("cmd"), "/C"),
         }
     }
     #[cfg(not(windows))]

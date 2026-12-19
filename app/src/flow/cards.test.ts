@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flowUses, labelOf, modelCard, reachOf, toolCards, usesWords } from "./cards";
+import { asksClaude, flowUses, labelOf, modelCard, reachOf, toolCards, usesWords } from "./cards";
 import { emptyFlow } from "./graph";
 import type { Flow, FlowNode, McpServer } from "./types";
 
@@ -205,5 +205,20 @@ describe("a provider the person does not have set up", () => {
 
   it("does not list Claude: it is how every flow worked before", () => {
     expect(flowUses(flowOf(agent("a", undefined, { model: "opus" })), {}, providers)).toEqual([]);
+  });
+});
+
+describe("whether a flow asks for a Claude model", () => {
+  const flow = (...nodes: FlowNode[]): Flow => ({ ...emptyFlow(), graph: { nodes, edges: [] } });
+  const step = (model?: string): FlowNode => ({ id: "a", type: "agent", prompt: "Do it", model });
+
+  it("does when a step names one, or names none", () => {
+    expect(asksClaude(flow(step("sonnet")))).toBe(true);
+    expect(asksClaude(flow(step()))).toBe(true);
+  });
+
+  it("does not when every step names another company's", () => {
+    expect(asksClaude(flow(step("openrouter:openrouter/free")))).toBe(false);
+    expect(asksClaude(flow())).toBe(false);
   });
 });

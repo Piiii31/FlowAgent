@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 pub enum Reply {
     /// Lines of `data:` for the stream, without the `data: ` start.
     Stream(Vec<String>),
+    /// Lines as Ollama's own API streams them: one JSON object each.
+    Lines(Vec<String>),
     Status(u16, String, Option<u64>),
     /// Never finishes.
     Hang,
@@ -47,9 +49,19 @@ pub fn calls(name: &str, arguments: Value) -> Reply {
     ])
 }
 
-fn handle(mut stream: TcpStream, asked: &Mutex<Vec<Value>>, replies: &Mutex<Vec<Reply>>) {
+fn handle(
+    mut stream: TcpStream,
+    ollama: bool,
+    asked: &Mutex<Vec<Value>>,
+    replies: &Mutex<Vec<Reply>>,
+) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut length = 0;
+    let mut first = String::new();
+    if reader.read_line(&mut first).unwrap_or(0) == 0 {
+        return;
+    }
+    let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -64,7 +76,21 @@ fn handle(mut stream: TcpStream, asked: &Mutex<Vec<Value>>, replies: &Mutex<Vec<
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    // A server that only speaks the common way has no API of Ollama's, and that
+    // question is not one of those the test counts.
+    if !ollama && path.ends_with("/api/chat") {
+        let body = "404 page not found";
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        return;
+    }
+    let mut request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if ollama {
+        request["path"] = Value::String(path);
+    }
     asked.lock().unwrap().push(request);
     let reply = {
         let mut replies = replies.lock().unwrap();
@@ -87,6 +113,14 @@ fn handle(mut stream: TcpStream, asked: &Mutex<Vec<Value>>, replies: &Mutex<Vec<
                 text.len()
             );
         }
+        Reply::Lines(lines) => {
+            let text = lines.join("\n") + "\n";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            );
+        }
         Reply::Status(code, body, retry) => {
             let retry = retry.map_or(String::new(), |s| format!("Retry-After: {s}\r\n"));
             let _ = write!(
@@ -99,7 +133,17 @@ fn handle(mut stream: TcpStream, asked: &Mutex<Vec<Value>>, replies: &Mutex<Vec<
     }
 }
 
+/// A server that answers as an OpenAI-style one does.
 pub fn serve(replies: Vec<Reply>) -> Fake {
+    answer_with(replies, false)
+}
+
+/// A server that answers as Ollama does, and keeps the path it was asked at.
+pub fn serve_ollama(replies: Vec<Reply>) -> Fake {
+    answer_with(replies, true)
+}
+
+fn answer_with(replies: Vec<Reply>, ollama: bool) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -108,7 +152,7 @@ pub fn serve(replies: Vec<Reply>) -> Fake {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (asked, replies) = (seen.clone(), replies.clone());
-            std::thread::spawn(move || handle(stream, &asked, &replies));
+            std::thread::spawn(move || handle(stream, ollama, &asked, &replies));
         }
     });
     Fake { address, asked }

@@ -84,6 +84,63 @@ fn a_tool_that_is_not_offered_is_not_called() {
 }
 
 #[test]
+fn a_call_that_is_the_whole_answer_is_read_without_any_tags() {
+    // Llama models answer like this when their server did not read the call.
+    let call = r#"{"name": "Write", "parameters": {"file_path": "a.txt", "content": "x"}}"#;
+    for text in [
+        call.to_string(),
+        format!("<|python_tag|>{call}"),
+        format!("```json\n{call}\n```"),
+    ] {
+        let (calls, rest) = written_calls(&text, &["Write"]);
+        assert_eq!(calls.len(), 1, "{text}");
+        assert_eq!(calls[0].name, "Write");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"file_path": "a.txt", "content": "x"})
+        );
+        assert_eq!(rest, "", "{text}");
+    }
+}
+
+#[test]
+fn json_that_is_only_part_of_an_answer_is_not_a_call() {
+    for text in [
+        r#"A call looks like {"name": "Write", "arguments": {}}."#,
+        r#"{"name": "Ada", "arguments": {}}"#,
+        r#"{"name": "Write", "age": 3}"#,
+        r#"{"name": "Write", "arguments": {"file_path": "a.tx"#,
+    ] {
+        let (calls, rest) = written_calls(text, &["Write"]);
+        assert!(calls.is_empty(), "{text}");
+        assert_eq!(rest, text);
+    }
+}
+
+#[test]
+fn a_call_written_with_function_tags_is_read() {
+    // Qwen3 Coder writes its calls like this, with or without the outer tags.
+    let inside = "<function=Write>\n<parameter=file_path>\nnotes/a.txt\n</parameter>\n<parameter=content>\n{\"first\": 1}\n  second\n</parameter>\n</function>";
+    for text in [
+        format!("I will write it.\n<tool_call>\n{inside}\n</tool_call>"),
+        format!("I will write it.\n{inside}"),
+    ] {
+        let (calls, rest) = written_calls(&text, &["Write"]);
+        assert_eq!(calls.len(), 1, "{text}");
+        assert_eq!(calls[0].name, "Write");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"file_path": "notes/a.txt", "content": "{\"first\": 1}\n  second"})
+        );
+        assert_eq!(rest, "I will write it.", "{text}");
+    }
+    // A tool that is not offered stays words.
+    let (calls, rest) = written_calls("<function=Explode>\n</function>", &["Write"]);
+    assert!(calls.is_empty());
+    assert_eq!(rest, "<function=Explode>\n</function>");
+}
+
+#[test]
 fn models_on_this_computer_are_free() {
     let prices = Prices::default();
     for provider in [Provider::Ollama, Provider::LmStudio, Provider::Local] {

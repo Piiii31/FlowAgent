@@ -1,7 +1,7 @@
 // What a conversation in the Flow tab can do with the model it talks to. Claude has
-// Claude Code behind it; a model Noon runs itself works with the files and asks
-// before a change; Gemini, Codex and OpenCode only look at files, since they cannot be asked from
-// here. All of them can run flows: Noon does that, and asks.
+// Claude Code behind it. Every other model works with the files and the flows too, and
+// Noon asks before a change: a model Noon runs itself uses Noon's tools, and Gemini,
+// Codex and OpenCode, which only read by themselves, ask Noon for each change.
 
 import type { ChatMode } from "./chat";
 import { aboutWords, featuredModels, shortName, type ModelInfo } from "./modelSearch";
@@ -14,24 +14,17 @@ export interface ChatModel {
   name: string;
   /** Claude Code's own features: Auto mode, Remote Control, Chrome, the person's setup. */
   byClaude: boolean;
-  /** Reads and answers, and changes nothing. */
-  looksOnly: boolean;
-  /** Said under the box when there is something to know. */
-  note: string | null;
+  /** Gemini, Codex or OpenCode: a program of its own, with no plan to put to the person. */
+  byProgram: boolean;
 }
 
 export function chatModel(model: string | undefined): ChatModel {
   const { provider } = splitModel(model);
-  const { label } = providerInfo(provider);
-  const looksOnly = provider === "gemini" || provider === "codex" || provider === "opencode";
   return {
     provider,
-    name: label,
+    name: providerInfo(provider).label,
     byClaude: provider === "claude",
-    looksOnly,
-    note: looksOnly
-      ? `${label} reads your files and can run your flows, asking you first. It cannot change files from this chat: choose a Claude model, or one that Noon runs itself, for that.`
-      : null,
+    byProgram: provider === "gemini" || provider === "codex" || provider === "opencode",
   };
 }
 
@@ -97,13 +90,10 @@ export function chatModelGroups(
 
 /**
  * Auto goes on without asking where it is safe. Claude Code decides that for a Claude model; for
- * a model Noon runs itself, Noon's own check does. The programs that only look have
- * no modes at all.
+ * every other model Noon's own check does.
  */
 export function chatAuto(model: string | undefined): boolean {
-  const who = chatModel(model);
-  if (who.looksOnly) return false;
-  return who.byClaude ? supportsAuto(model) : true;
+  return chatModel(model).byClaude ? supportsAuto(model) : true;
 }
 
 /** What Auto means for this model, in a line. */
@@ -115,7 +105,7 @@ export function autoHint(model: string | undefined): string {
 
 /** What happens once a plan is approved, in a line. Empty where there is no plan to approve. */
 export function afterPlan(model: string | undefined): string {
-  if (chatModel(model).looksOnly) return "";
+  if (chatModel(model).byProgram) return "";
   return chatAuto(model)
     ? "Then it goes ahead in Auto, so it does the plan without asking about each step."
     : "Then it goes ahead and asks before each change.";
