@@ -35,6 +35,10 @@ interface Props {
   defaultModel: string;
   /** Left out where there is no flow to talk about. */
   canvas?: CanvasHand;
+  /** Opens the file of a flow the model ran. */
+  onOpenFlow?: (path: string) => void;
+  /** Opens what the model did in this chat as one new flow. */
+  onKeep?: (flow: Flow) => void;
 }
 
 const IDEAS = {
@@ -44,7 +48,7 @@ const IDEAS = {
 };
 
 /** Claude, beside the work: what was said, and the box to say more in. */
-export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
+export function AgentPanel({ talk, folder, defaultModel, canvas, onOpenFlow, onKeep }: Props) {
   const { chat } = talk;
   const who = chatModel(talk.options.model || defaultModel);
   const [skills, setSkills] = useState<SkillChoice[]>([]);
@@ -212,6 +216,15 @@ export function AgentPanel({ talk, folder, defaultModel, canvas }: Props) {
           />
         )}
         keys={(providers) => <KeyCard providers={providers} />}
+        onOpenFlow={onOpenFlow}
+        onKeep={
+          onKeep
+            ? () =>
+                api.jobsAsFlow().then(onKeep, (e) =>
+                  showToast({ kind: "error", text: String(e) }),
+                )
+            : undefined
+        }
       />
 
       {elsewhere && (

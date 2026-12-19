@@ -20,6 +20,7 @@ const question = heard({
   summary: "dir",
   input: { command: "dir" },
   risky: false,
+  wants: [],
 });
 
 describe("a conversation", () => {

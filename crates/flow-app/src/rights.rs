@@ -1,0 +1,155 @@
+//! What a flow could do besides look at things, said in words. A model can write a flow, so
+//! what its steps may do is worked out here, from the flow itself, and the person is asked.
+
+use std::collections::BTreeSet;
+
+use flow_core::{Flow, Graph, NodeKind, StepMode};
+use flow_runner::Right;
+use serde_json::Value;
+
+/// Tools that change nothing and send nothing away. With a condition on one, it is asked about,
+/// since a condition can point outside the folder.
+const LOOKS: [&str; 4] = ["Read", "Glob", "Grep", "TodoWrite"];
+
+/// Everything in `flow` that the person has to allow. Its calls must be filled in, so that
+/// what a called flow may do counts too.
+pub(crate) fn rights_of(flow: &Flow) -> Vec<Right> {
+    let mut rights = permission_rights(&flow.meta.permissions);
+    let mut used = Used::default();
+    walk(&flow.graph, &mut used);
+    // A connector or program no step names is never started.
+    for server in &flow.meta.requires.mcp {
+        if used.connectors.contains(&server.name) {
+            rights.push(right(
+                format!("connector {} {}", server.name, server.config),
+                format!(
+                    "start the connector {} ({})",
+                    server.name,
+                    line_of(&server.config)
+                ),
+            ));
+        }
+    }
+    for tool in &flow.meta.requires.tools {
+        if used.tools.contains(&tool.name) {
+            rights.push(right(
+                format!(
+                    "program {}",
+                    serde_json::to_string(tool).unwrap_or_default()
+                ),
+                format!(
+                    "start the program {} from GitHub ({})",
+                    tool.name, tool.repo
+                ),
+            ));
+        }
+    }
+    if used.auto {
+        rights.push(auto_right());
+    }
+    if used.browser {
+        rights.push(browser_right());
+    }
+    rights
+}
+
+/// What the permissions of a flow let its steps do.
+pub(crate) fn permission_rights(permissions: &[String]) -> Vec<Right> {
+    permissions
+        .iter()
+        .filter(|p| !LOOKS.contains(&p.as_str()))
+        .map(|p| right(format!("permission {p}"), words(p)))
+        .collect()
+}
+
+pub(crate) fn auto_right() -> Right {
+    right(
+        "auto".into(),
+        "use any tool a step chooses (Auto mode)".into(),
+    )
+}
+
+pub(crate) fn browser_right() -> Right {
+    right("browser".into(), "use your Chrome browser".into())
+}
+
+/// The rights in words, each once.
+pub(crate) fn said(rights: &[Right]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for right in rights {
+        if !out.contains(&right.says) {
+            out.push(right.says.clone());
+        }
+    }
+    out
+}
+
+fn right(key: String, says: String) -> Right {
+    Right { key, says }
+}
+
+fn words(permission: &str) -> String {
+    let (tool, only) = match permission.split_once('(') {
+        Some((tool, rest)) => (tool, rest.strip_suffix(')')),
+        None => (permission, None),
+    };
+    match (tool, only) {
+        ("Bash" | "PowerShell", None) => "run any command on this computer".into(),
+        ("Bash" | "PowerShell", Some(only)) => format!("run commands matching `{only}`"),
+        ("Write" | "Edit" | "NotebookEdit", None) => "create and change files".into(),
+        ("Write" | "Edit" | "NotebookEdit", Some(only)) => {
+            format!("change files matching `{only}`")
+        }
+        ("WebFetch", None) => "open web addresses".into(),
+        ("WebSearch", None) => "search the web".into(),
+        _ => format!("use {permission}"),
+    }
+}
+
+/// A connector as the command it runs or the address it reaches. Its environment and headers
+/// are left out: they can hold keys.
+fn line_of(config: &Value) -> String {
+    if let Some(url) = config["url"].as_str() {
+        return url.to_string();
+    }
+    let args = config["args"].as_array().into_iter().flatten();
+    config["command"]
+        .as_str()
+        .into_iter()
+        .chain(args.filter_map(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What the steps of a graph name.
+#[derive(Default)]
+struct Used {
+    connectors: BTreeSet<String>,
+    tools: BTreeSet<String>,
+    auto: bool,
+    browser: bool,
+}
+
+fn walk(graph: &Graph, used: &mut Used) {
+    for node in &graph.nodes {
+        match &node.kind {
+            NodeKind::Agent(a) => {
+                used.connectors.extend(a.mcp.iter().cloned());
+                used.tools.extend(a.tools.iter().cloned());
+                used.auto |= a.mode == StepMode::Auto;
+                used.browser |= a.browser;
+            }
+            NodeKind::Debate(d) => {
+                for who in &d.participants {
+                    used.connectors.extend(who.mcp.iter().cloned());
+                }
+            }
+            NodeKind::Loop(l) => walk(&l.body, used),
+            NodeKind::Flow(f) => walk(&f.body, used),
+            NodeKind::Split(_)
+            | NodeKind::Merge(_)
+            | NodeKind::Checkpoint(_)
+            | NodeKind::Output(_) => {}
+        }
+    }
+}

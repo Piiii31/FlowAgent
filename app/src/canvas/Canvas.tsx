@@ -14,7 +14,8 @@ import {
   useViewportStore,
   type NodeChangeset,
 } from "@xyflow/react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { NOTE_SIZE, noteIndex, notePlaces, zoneRect, type Box } from "../flow/board";
 import { ends, NOTIFY, START } from "../flow/ends";
 import { canConnect, isInView, layout, parseEdge } from "../flow/graph";
 import { modelCard, toolCards, type Use } from "../flow/cards";
@@ -23,26 +24,28 @@ import type { ProviderUse } from "../flow/providerState";
 import { usedBy, type ConnectorState } from "../flow/connectorStatus";
 import type { RunState } from "../flow/runState";
 import { suggestionsFor, type Finding, type Suggestion } from "../flow/skills";
-import type { Graph, McpServer, StepStyle, ToolRef } from "../flow/types";
+import type { Graph, McpServer, Note, StepStyle, ToolRef, Zone } from "../flow/types";
 import { lookOf } from "../ui/look";
 import type { ToolState } from "../api";
 import { onlyAnswers } from "../flow/wire";
 import { HelpersDialog, type ShownHelper } from "../ui/HelpersDialog";
-import { Merge, Trash2 } from "../ui/icons";
+import { Merge, SquareDashedMousePointer, Trash2 } from "../ui/icons";
 import { End, type EndNode } from "./End";
 import { Link, type LinkData } from "./Link";
 import { Station, type StationNode } from "./Station";
+import { Sticky, type StickyNode } from "./Sticky";
+import { ZoneArea, type ZoneNode } from "./ZoneArea";
 import { UsesStrip } from "./UsesStrip";
 import { FIT, type Point } from "./view";
 
-const nodeTypes = { station: Station, end: End };
+const nodeTypes = { station: Station, end: End, sticky: Sticky, zone: ZoneArea };
 const edgeTypes = { link: Link };
 
 /** Where the pointer is, for a mouse or a finger. */
 const pointer = (event: MouseEvent | TouchEvent) =>
   "changedTouches" in event ? event.changedTouches[0] : event;
 
-type CanvasNode = StationNode | EndNode;
+type CanvasNode = StationNode | EndNode | StickyNode | ZoneNode;
 
 const ARROW = { type: MarkerType.ArrowClosed, color: "var(--wire)", width: 16, height: 16 };
 /** Brings a step that was just added into view, without changing the zoom. */
@@ -110,6 +113,8 @@ interface Props {
   grid: boolean;
   selected: string | null;
   run: RunState | null;
+  /** A line under a step that is not part of a run, like how a mission's piece stands. */
+  captions?: Record<string, string>;
   /** Where a person dragged a station. Owned by whoever knows which flow this is. */
   moved: Map<string, { x: number; y: number }>;
   onMoved: () => void;
@@ -144,6 +149,20 @@ interface Props {
     /** A line let go of over nothing: `place` is where on the drawing. */
     drop: (at: Point, place: Point, ends: { after?: string; before?: string }) => void;
     merge: (ids: string[]) => void;
+    /** Puts a named area round several steps. Left out where zones cannot be. */
+    zone?: (ids: string[]) => void;
+  };
+  /** What is written on the board besides steps. */
+  board?: {
+    notes?: Note[];
+    zones?: Zone[];
+    /** Left out while they cannot change. */
+    edit?: {
+      note: (index: number, patch: Partial<Note>) => void;
+      removeNote: (index: number) => void;
+      zone: (index: number, patch: Partial<Zone>) => void;
+      removeZone: (index: number) => void;
+    };
   };
 
   /** The flow's connectors and whether each answers. */
@@ -266,7 +285,7 @@ export function Canvas(props: Props) {
             node,
             look: lookOf(node, props.styles),
             state: waiting ? ("waiting" as const) : ran?.status,
-            note: ran?.status === "running" ? ran.progress : undefined,
+            note: props.captions?.[node.id] ?? (ran?.status === "running" ? ran.progress : undefined),
             kept: ran?.kept,
             // A Repeat step is doing what the steps inside it are.
             doing: stepsIn(node)
@@ -293,7 +312,35 @@ export function Canvas(props: Props) {
           },
         };
       });
-      if (!outer) return steps;
+      const notes = props.board?.notes ?? [];
+      const spots = notePlaces(notes, at, props.board?.zones);
+      const writable = props.board?.edit;
+      const stickies = notes.map((note, i): CanvasNode => {
+        const id = `note:${i}`;
+        const [width, height] = note.size ?? NOTE_SIZE;
+        return {
+          ...(before.find((n) => n.id === id) as StickyNode | undefined),
+          id,
+          type: "sticky" as const,
+          // Over the steps, so that it can always be read and reached.
+          zIndex: 1,
+          position: spots[i],
+          width,
+          height,
+          data: {
+            note,
+            edit: writable && {
+              change: (patch: Partial<Note>) => writable.note(i, patch),
+              remove: () => writable.removeNote(i),
+            },
+          },
+          draggable: !!writable,
+          selectable: !!writable,
+          deletable: !!writable,
+          connectable: false,
+        };
+      });
+      if (!outer) return [...steps, ...stickies];
       const fixed = (id: string, position: { x: number; y: number }, data: EndNode["data"]) => ({
         ...(before.find((n) => n.id === id) as EndNode | undefined),
         id,
@@ -310,6 +357,7 @@ export function Canvas(props: Props) {
       const { asks, notify, onStart, onNotify } = props.ends!;
       return [
         fixed(START, outer.start, { end: "start", asks, onPress: onStart }),
+        ...stickies,
         ...steps,
         fixed(NOTIFY, outer.notify, { end: "notify", on: notify, onPress: onNotify }),
       ];
@@ -369,10 +417,53 @@ export function Canvas(props: Props) {
     props.skillActions,
     props.connectors,
     props.styles,
+    props.captions,
+    props.board?.notes,
+    props.board?.zones,
+    props.board?.edit,
     group,
     setNodes,
     setEdges,
   ]);
+
+  const zones = props.board?.zones;
+  const zoneEdit = props.board?.edit;
+  const areas = useMemo(() => {
+    const boxes: Record<string, Box> = {};
+    for (const n of nodes) {
+      if (n.type !== "station") continue;
+      boxes[n.id] = { ...n.position, width: n.measured?.width ?? 200, height: n.measured?.height ?? 80 };
+    }
+    return (zones ?? []).flatMap((zone, i): CanvasNode[] => {
+      const rect = zoneRect(zone.steps, boxes);
+      if (!rect) return [];
+      const size = { width: rect.width, height: rect.height };
+      return [
+        {
+          id: `zone:${i}`,
+          type: "zone" as const,
+          position: { x: rect.x, y: rect.y },
+          ...size,
+          // It is not kept with the other nodes, so its measure has to be said.
+          measured: size,
+          data: {
+            zone,
+            edit: zoneEdit && {
+              change: (patch: Partial<Zone>) => zoneEdit.zone(i, patch),
+              remove: () => zoneEdit.removeZone(i),
+            },
+          },
+          zIndex: -1,
+          style: { pointerEvents: "none" as const },
+          draggable: false,
+          selectable: false,
+          deletable: false,
+          connectable: false,
+          focusable: false,
+        },
+      ];
+    });
+  }, [nodes, zones, zoneEdit]);
 
   // A step chosen from outside (one just added, say) ends a group picked together.
   useEffect(() => {
@@ -416,8 +507,14 @@ export function Canvas(props: Props) {
     let kept = false;
     for (const c of changes.getByType("position")) {
       if (!c.position || c.dragging) continue;
-      moved.set(c.id, c.position);
-      kept = true;
+      const note = noteIndex(c.id);
+      if (note === null) {
+        moved.set(c.id, c.position);
+        kept = true;
+      } else if (c.dragging === false) {
+        // A resize moves it too, and says so itself when it ends.
+        props.board?.edit?.note(note, { at: [Math.round(c.position.x), Math.round(c.position.y)] });
+      }
     }
     if (kept) props.onMoved();
   };
@@ -436,7 +533,7 @@ export function Canvas(props: Props) {
   return (
     <>
     <ReactFlow
-      nodes={nodes}
+      nodes={areas.length > 0 ? [...areas, ...nodes] : nodes}
       edges={hot ? edges.map((e) => (e.id === hot ? { ...e, data: { ...e.data, hot: true } } : e)) : edges}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
@@ -554,6 +651,18 @@ export function Canvas(props: Props) {
           >
             <Merge size={15} aria-hidden="true" /> Merge
           </button>
+          {props.actions.zone && (
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={() => {
+                setGroup([]);
+                props.actions!.zone!(picked);
+              }}
+            >
+              <SquareDashedMousePointer size={15} aria-hidden="true" /> Make a zone
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-danger btn-small"

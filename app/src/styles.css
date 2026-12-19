@@ -3291,6 +3291,19 @@ kbd {
   background: var(--surface-muted);
   padding: 0.4rem 0.6rem;
 }
+.ask-mission ol {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0.25rem 0;
+  padding-left: 1.4rem;
+  list-style: decimal;
+}
+.ask-wants ul {
+  margin: 0.15rem 0 0.25rem;
+  padding-left: 1.1rem;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
 /* A long label must not squeeze the picture beside it. */
 .btn svg {
   flex-shrink: 0;
@@ -6083,5 +6096,295 @@ button.status-chip:hover {
 @media (prefers-reduced-motion: reduce) {
   .step-group-head svg {
     transition: none;
+  }
+}
+
+/* Notes and zones on the board: what is said about the steps. */
+.sticky,
+.zone {
+  --tone: var(--amber);
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+}
+.sticky[data-tone="lime"],
+.zone[data-tone="lime"] {
+  --tone: var(--brand-lime);
+}
+.sticky[data-tone="rose"],
+.zone[data-tone="rose"] {
+  --tone: var(--brand-rose);
+}
+.zone[data-tone="amber"] {
+  --tone: var(--amber);
+}
+.sticky {
+  position: relative;
+  display: flex;
+  border: 1.5px solid color-mix(in srgb, var(--tone) 55%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--tone) 16%, var(--surface));
+  padding: 0.55rem 0.7rem;
+}
+.react-flow__node.selected .sticky {
+  border-color: var(--tone);
+}
+.sticky-text,
+.sticky-write {
+  flex: 1;
+  margin: 0;
+  overflow: auto;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sticky-write {
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+}
+.sticky-tools {
+  position: absolute;
+  top: -0.9rem;
+  right: 0.35rem;
+  display: none;
+  gap: 0.15rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 0.1rem;
+}
+.sticky:hover .sticky-tools,
+.sticky:focus-within .sticky-tools,
+.react-flow__node.selected .sticky-tools {
+  display: flex;
+}
+.sticky-tools button,
+.zone-tools button {
+  display: inline-flex;
+  padding: 0.3rem;
+  border-radius: var(--radius-lg);
+}
+.sticky-tools button:hover,
+.zone-tools button:hover {
+  background: var(--border);
+}
+.zone {
+  border: 1.5px dashed color-mix(in srgb, var(--tone) 60%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--tone) 7%, transparent);
+}
+.zone-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.25rem 0.55rem;
+  pointer-events: auto;
+}
+.zone-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--secondary-ink);
+}
+.zone-name {
+  width: 12rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 0.1rem 0.4rem;
+  font-size: 0.8125rem;
+}
+.zone-tools {
+  display: inline-flex;
+  opacity: 0;
+}
+.zone-head:hover .zone-tools,
+.zone-head:focus-within .zone-tools {
+  opacity: 1;
+}
+
+/* The New page: the chat, with the page to itself. */
+.screen.new {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow: hidden;
+  padding-bottom: 1.25rem;
+}
+.new-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.new-starts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.new-body {
+  display: flex;
+  flex: 1;
+  gap: 0.75rem;
+  min-height: 0;
+}
+/* A mission's board takes the room, and the chat stands beside it. */
+.mission-board {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.new-body[data-board] > .new-chat {
+  flex: 0 0 min(30rem, 42%);
+}
+.mission-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.mission-name {
+  margin: 0;
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mission-head p {
+  margin: 0;
+}
+.mission-reused {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  max-height: 6rem;
+  margin: 0;
+  padding: 0.35rem 0.9rem;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+  list-style: none;
+}
+.mission-reused li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.mission-canvas {
+  position: relative;
+}
+/* Clear of the rounded corner. */
+.mission-canvas .react-flow__attribution {
+  padding-right: 0.75rem;
+}
+/* In a narrow window the board sits above the chat. */
+@media (max-width: 1100px) {
+  .new-body[data-board] {
+    flex-direction: column;
+  }
+  .new-body[data-board] > .mission-board {
+    flex: 0 0 42%;
+  }
+  .new-body[data-board] > .new-chat {
+    flex: 1;
+  }
+}
+.new-chat {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+/* The chat is what the page is for: the card above it scrolls, and takes the smaller share. */
+.screen.new > .connect {
+  flex-shrink: 0;
+  max-height: 38%;
+  overflow-y: auto;
+}
+/* In a short window the choices themselves are shown first; the words about them wait. */
+@media (max-height: 700px) {
+  .screen.new > .connect {
+    max-height: 34%;
+  }
+  .screen.new .connect-about {
+    display: none;
+  }
+}
+
+/* A flow a model started from the chat. */
+.job-card {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 0.6rem 0.8rem;
+}
+.job-card > * + * {
+  margin-top: 0.3rem;
+}
+.job-card[data-state="running"],
+.job-card[data-state="paused"] {
+  border-color: var(--amber);
+}
+.job-card[data-state="succeeded"] {
+  border-color: var(--success);
+}
+.job-card[data-state="failed"] {
+  border-color: var(--danger);
+}
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+}
+.job-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+  color: var(--secondary-ink);
+  font-size: 0.8125rem;
+}
+.job-card[data-state="running"] .job-state svg {
+  animation: turning 1s linear infinite;
+}
+.job-given {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.job-keep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .job-card[data-state="running"] .job-state svg {
+    animation: none;
   }
 }

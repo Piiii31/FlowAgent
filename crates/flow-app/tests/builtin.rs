@@ -1,6 +1,7 @@
 use flow_app::{builtin_plugin, handbook, is_builtin_skill};
 
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
+    "conduct",
     "connect",
     "find-skills",
     "flows",
@@ -47,6 +48,62 @@ fn the_flows_skill_says_how_a_change_is_given_and_what_a_flow_file_is() {
     assert!(text.contains("<flow-file>"), "{text}");
     assert!(text.contains("flowagent: 1"), "{text}");
     assert!(text.contains("Step types:"), "{text}");
+}
+
+#[test]
+fn the_flows_skill_shows_a_mission_that_would_run() {
+    let plugin = builtin_plugin().unwrap();
+    let text = skill(plugin.path(), "flows").replace("\r\n", "\n");
+
+    let at = text.find("\nflows:\n").expect("a mission example") + 1;
+    let block = &text[at..at + text[at..].find("\n```").unwrap()];
+    let mut flow = flow_core::parse(&format!(
+        "---\nflowagent: 1\nname: Mission\n---\n```flow\n{block}\n```\n"
+    ))
+    .unwrap();
+    flow_core::expand_own(&mut flow).unwrap();
+    flow_core::validate(&flow).unwrap();
+    assert!(!flow.notes.is_empty() && !flow.zones.is_empty(), "{block}");
+    assert!(
+        text.contains("`strong`") && text.contains("`cheap`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_conduct_skill_names_every_tool_and_the_rules() {
+    let plugin = builtin_plugin().unwrap();
+    let text = skill(plugin.path(), "conduct");
+    for tool in [
+        "list_flows",
+        "read_flow",
+        "write_flow",
+        "run_flow",
+        "start_flow",
+        "wait_flow",
+        "wait_any",
+        "flow_status",
+        "stop_flow",
+        "find_work",
+        "propose_mission",
+        "continue_mission",
+        "set_piece",
+        "start_piece",
+        "mission_status",
+        "note_mission",
+    ] {
+        assert!(text.contains(tool), "{tool}");
+    }
+    assert!(text.contains("At most four"), "{text}");
+    assert!(text.contains("`writes`"), "{text}");
+    assert!(text.contains("manage: true"), "{text}");
+    // Work built before is looked for first, taken over, and run again when asked.
+    for words in ["before `propose_mission`", "`reuse`", "`again: true`"] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(text.contains("Keep these as one flow"), "{text}");
+    // A key never goes into a flow.
+    assert!(text.contains("Never put a key"), "{text}");
 }
 
 #[test]
@@ -97,4 +154,29 @@ fn the_guides_it_points_to_exist_and_give_the_blocks_the_app_reads() {
     let outputs = skill(plugin.path(), "outputs");
     assert!(outputs.contains(".png"), "{outputs}");
     assert!(outputs.contains("path"), "{outputs}");
+}
+
+#[test]
+fn the_guides_say_how_work_is_checked_and_what_happens_when_it_fails() {
+    let plugin = builtin_plugin().unwrap();
+
+    let conduct = skill(plugin.path(), "conduct");
+    for words in [
+        "`check`",
+        "`on_fail: {",
+        "`writes: []`",
+        "three tries to repair",
+    ] {
+        assert!(conduct.contains(words), "{words}: {conduct}");
+    }
+
+    // The example of a mission shows both, and the test above has the app take it.
+    let flows = skill(plugin.path(), "flows").replace("\r\n", "\n");
+    let at = flows.find("\nflows:\n").expect("a mission example") + 1;
+    let block = &flows[at..at + flows[at..].find("\n```").unwrap()];
+    assert!(
+        block.contains("check: ") && block.contains("on_fail: {"),
+        "{block}"
+    );
+    assert!(flows.contains("`retry`"), "{flows}");
 }

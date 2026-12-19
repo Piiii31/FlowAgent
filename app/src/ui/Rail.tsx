@@ -9,7 +9,7 @@ import {
   CalendarClockDuo as CalendarClock,
   CircleHelpDuo as CircleHelp,
   FolderDuo as Folder,
-  HouseDuo as House,
+  MessagesSquareDuo as NewChat,
   PanelLeftClose,
   PanelLeftOpen,
   PuzzleDuo as Puzzle,
@@ -30,7 +30,7 @@ export type View =
   | "help";
 
 const PLACES = [
-  { view: "home", name: "Home", icon: House },
+  { view: "home", name: "New", icon: NewChat },
   { view: "canvas", name: "Playground", icon: Workflow },
   { view: "skills", name: "Skills", icon: Puzzle },
   { view: "flows", name: "Flows", icon: Folder },

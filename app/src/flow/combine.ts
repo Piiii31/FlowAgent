@@ -28,6 +28,8 @@ function askedAs(node: FlowNode, from: string, to: string): FlowNode {
   if (next.type === "checkpoint" && next.message !== undefined) next.message = text(next.message);
   if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
   if (next.type === "loop") next.until = text(next.until);
+  if (next.type === "flow" && next.with)
+    next.with = Object.fromEntries(Object.entries(next.with).map(([name, value]) => [name, text(value)]));
   return next;
 }
 
@@ -119,7 +121,7 @@ export function addFlow(into: Flow, other: Flow): { flow: Flow; ids: string[] } 
 }
 
 /** An id from a flow's name: letters, digits and dashes. */
-const idFrom = (name: string) =>
+export const idFrom = (name: string) =>
   name
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, "-")

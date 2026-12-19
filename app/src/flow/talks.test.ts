@@ -47,6 +47,7 @@ describe("a conversation worth keeping", () => {
             summary: "x.txt",
             input: { file_path: "x.txt", content: "secret" },
             risky: false,
+            wants: [],
             answer: "allowed",
           },
         ],

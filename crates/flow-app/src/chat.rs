@@ -4,21 +4,24 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flow_core::Flow;
 use flow_runner::{
-    build_plugin, split_model, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked,
-    NodeResult, Provider, Reply, Session, Told,
+    build_plugin, claude_name, split_model, ChatEvent, ChatMode, ChatRequest, Converse,
+    EngineError, Hooked, NodeResult, Provider, Reply, Right, Session, Told, Toolbox,
+    TOOLBOX_SERVER,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill};
+use crate::conductor::Asker;
 use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
+use crate::rights::said;
 
 /// The tools "always allow edits" speaks about. Commands are always asked.
 const EDITS: [&str; 3] = ["Write", "Edit", "NotebookEdit"];
@@ -73,6 +76,13 @@ pub struct ChatMessage {
     /// sets it; nothing the window sends can.
     #[serde(skip)]
     pub hooked: Option<Hooked>,
+    /// The tools for working with flows, for a model Noon runs itself. The app sets it.
+    #[serde(skip)]
+    pub toolbox: Option<Arc<dyn Toolbox>>,
+    /// The connector that gives Claude Code the same tools, as the JSON its `--mcp-config`
+    /// takes. The app sets it.
+    #[serde(skip)]
+    pub mcp_config: Option<String>,
 }
 
 /// What the window is told while a turn runs.
@@ -103,6 +113,8 @@ pub enum ChatUpdate {
         input: Value,
         /// An edit outside the folder or to what decides what may run in it.
         risky: bool,
+        /// What a flow would be let do by a yes, in words. Empty for anything else.
+        wants: Vec<String>,
     },
     /// Always the last one of a turn.
     Done {
@@ -157,7 +169,18 @@ pub enum ChatError {
 #[derive(Default)]
 pub struct Chat {
     state: Mutex<State>,
+    /// Where a question of the app's own goes while a turn runs.
+    questions: Questions,
 }
+
+/// A question the app itself puts to the person, about a tool a model called.
+struct Question {
+    tool: String,
+    input: Value,
+    reply: oneshot::Sender<Reply>,
+}
+
+type Questions = Arc<Mutex<Option<UnboundedSender<Question>>>>;
 
 #[derive(Default)]
 struct State {
@@ -166,6 +189,8 @@ struct State {
     stop: Option<oneshot::Sender<()>>,
     /// Questions not yet answered, by id.
     waiting: HashMap<String, Waiting>,
+    /// The tools for flows of this conversation, which say what a call would be let do.
+    toolbox: Option<Arc<dyn Toolbox>>,
     /// The folder in which the person said edits need no question any more.
     edits_allowed: Option<PathBuf>,
     /// The kept Claude, while Remote Control is on.
@@ -202,6 +227,8 @@ struct Waiting {
     tool: String,
     folder: PathBuf,
     reply: oneshot::Sender<Reply>,
+    /// What a yes also allows a flow to do.
+    allows: Vec<Right>,
 }
 
 /// Marks the chat free again however the turn ends.
@@ -209,6 +236,7 @@ struct Turn<'a>(&'a Chat);
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
+        *lock(&self.0.questions) = None;
         let mut state = self.0.lock();
         state.busy = false;
         state.stop = None;
@@ -216,9 +244,31 @@ impl Drop for Turn<'_> {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Chat {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
+    }
+
+    /// How the app puts a question of its own to the person, inside the turn that is running.
+    /// With none running there is nobody to ask, and the answer is a no.
+    pub fn asker(&self) -> Asker {
+        let questions = self.questions.clone();
+        Arc::new(move |tool: &str, input: Value| {
+            let (reply, answer) = oneshot::channel();
+            if let Some(turn) = lock(&questions).as_ref() {
+                // A turn that has just ended drops it, which is a no.
+                let _ = turn.send(Question {
+                    tool: claude_name(TOOLBOX_SERVER, tool),
+                    input,
+                    reply,
+                });
+            }
+            answer
+        })
     }
 
     /// Runs one turn, telling `sink` what happens. It returns when Claude has
@@ -255,9 +305,12 @@ impl Chat {
             settle(&mut state, &message, &folder);
             state.busy = true;
             state.stop = Some(stop);
+            state.toolbox = message.toolbox.clone();
             (state.talk.clone(), Turn(self))
         };
 
+        let (ask, mut asked) = unbounded_channel();
+        *lock(&self.questions) = Some(ask);
         let skills = folder_skills(&folder);
         let ours = own_skills()?;
         let seen = talk.as_ref().and_then(|t| t.shown.clone());
@@ -278,7 +331,8 @@ impl Chat {
                 spent,
                 ..request(&message, &folder, session, &ours, skills.as_ref())
             };
-            match self.run(claude, request, &mut stopped, &mut sink).await {
+            let run = self.run(claude, request, &mut stopped, &mut asked, &mut sink);
+            match run.await {
                 // Claude has cleared it away since; begin another.
                 Some(Err(e)) if resume.is_some() && forgotten(&e) => resume = None,
                 outcome => break (id, file, outcome),
@@ -519,6 +573,7 @@ impl Chat {
         claude: &C,
         request: ChatRequest,
         stopped: &mut oneshot::Receiver<()>,
+        asked: &mut UnboundedReceiver<Question>,
         sink: &mut (impl FnMut(ChatUpdate) + Send),
     ) -> Option<Result<NodeResult, EngineError>> {
         let folder = request.cwd.clone();
@@ -535,6 +590,15 @@ impl Chat {
                 // Dropping the run ends Claude.
                 _ = &mut *stopped => return None,
                 Some(event) = received.recv() => self.hear(event, &session, &folder, sink),
+                Some(question) = asked.recv() => {
+                    let ask = ChatEvent::Ask {
+                        id: format!("flow-{}", uuid::Uuid::new_v4()),
+                        tool: question.tool,
+                        input: question.input,
+                        reply: question.reply,
+                    };
+                    self.hear(ask, &session, &folder, sink);
+                }
                 result = &mut run => {
                     while let Ok(event) = received.try_recv() {
                         self.hear(event, &session, &folder, sink);
@@ -597,10 +661,24 @@ impl Chat {
                     let _ = reply.send(Reply::Allow);
                     return;
                 }
+                let refused = match (&state.toolbox, flow_tool(&tool)) {
+                    (Some(tools), Some(name)) => tools.refuses(name, &input),
+                    _ => None,
+                };
+                if let Some(why) = refused {
+                    let _ = reply.send(Reply::Deny(why));
+                    return;
+                }
+                let allows = match (&state.toolbox, flow_tool(&tool)) {
+                    (Some(tools), Some(name)) => tools.wants(name, &input),
+                    _ => Vec::new(),
+                };
+                let wants = said(&allows);
                 let waiting = Waiting {
                     tool: tool.clone(),
                     folder: folder.into(),
                     reply,
+                    allows,
                 };
                 state.waiting.insert(id.clone(), waiting);
                 drop(state);
@@ -609,6 +687,7 @@ impl Chat {
                 sink(ChatUpdate::Ask {
                     summary: summary(folder, &tool, &input),
                     risky,
+                    wants,
                     id,
                     tool,
                     input,
@@ -644,6 +723,10 @@ impl Chat {
         };
         if allow && always && EDITS.contains(&waiting.tool.as_str()) {
             state.edits_allowed = Some(waiting.folder);
+        }
+        // Before the model hears the yes, so that what it then runs is already allowed.
+        if let Some(tools) = state.toolbox.as_ref().filter(|_| allow) {
+            tools.allow(&waiting.allows);
         }
         let reply = match allow {
             true => Reply::Allow,
@@ -754,6 +837,17 @@ fn request(
         extra_plugins: vec![ours.path().to_path_buf()],
         hooked: message.hooked.clone(),
         spent: 0.0,
+        looking: match (&message.mcp_config, &message.toolbox) {
+            (Some(_), Some(tools)) => tools
+                .tools()
+                .into_iter()
+                .filter(|spec| spec.looks)
+                .map(|spec| claude_name(TOOLBOX_SERVER, &spec.name))
+                .collect(),
+            _ => Vec::new(),
+        },
+        mcp_config: message.mcp_config.clone(),
+        toolbox: message.toolbox.clone(),
     }
 }
 
@@ -779,6 +873,10 @@ fn dressed(
     // Every model, whoever makes it, learns what this app is and what it can offer.
     if fresh {
         parts.push(handbook().to_string());
+        // Whoever has the tools for flows is told how to manage them.
+        if message.toolbox.is_some() {
+            parts.push(guidance("conduct").to_string());
+        }
     }
     let file = message.flow.as_ref().and_then(shown_file);
     if let Some(file) = &file {
@@ -872,6 +970,77 @@ fn path_of(input: &Value) -> Option<&Path> {
         .map(Path::new)
 }
 
+/// The name of one of the tools for working with flows, whichever way it is called: Claude Code
+/// says `mcp__noon__run_flow`, a model Noon runs itself says `run_flow`.
+fn flow_tool(tool: &str) -> Option<&str> {
+    let name = tool.strip_prefix("mcp__noon__").unwrap_or(tool);
+    [
+        "list_flows",
+        "read_flow",
+        "write_flow",
+        "run_flow",
+        "start_flow",
+        "wait_flow",
+        "flow_status",
+        "stop_flow",
+        "find_work",
+        "propose_mission",
+        "continue_mission",
+        "set_piece",
+        "start_piece",
+        "mission_status",
+        "note_mission",
+    ]
+    .contains(&name)
+    .then_some(name)
+}
+
+/// What one of those tools is about, in a few words: which flow, and given what.
+fn flow_tool_summary(tool: &str, input: &Value) -> String {
+    let text = |key: &str| input[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+    match tool {
+        "run_flow" | "start_flow" => {
+            let name = text("name").unwrap_or("a flow");
+            let given: Vec<String> = input["inputs"]
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .map(|(k, v)| {
+                            let value = v.as_str().map_or_else(|| v.to_string(), String::from);
+                            let value = value.lines().next().unwrap_or_default();
+                            match value.char_indices().nth(40) {
+                                Some((cut, _)) => format!("{k}: {}…", &value[..cut]),
+                                None => format!("{k}: {value}"),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let on = text("model")
+                .map(|m| format!(" on {m}"))
+                .unwrap_or_default();
+            match given.is_empty() {
+                true => format!("{name}{on}"),
+                false => format!("{name} ({}){on}", given.join(", ")),
+            }
+        }
+        "read_flow" => text("name").unwrap_or_default().into(),
+        "propose_mission" | "continue_mission" => text("name").unwrap_or("a mission").into(),
+        "set_piece" | "start_piece" => text("id").unwrap_or_default().into(),
+        // The name is in the front matter of the file it is given.
+        "write_flow" => text("markdown")
+            .and_then(|file| {
+                file.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix("name:")
+                        .map(|n| n.trim().trim_matches('"').to_string())
+                })
+            })
+            .unwrap_or_else(|| "a new flow".into()),
+        _ => String::new(),
+    }
+}
+
 /// A line that says what a tool is about to do, or did.
 fn summary(folder: &Path, tool: &str, input: &Value) -> String {
     let field = |key: &str| input[key].as_str().map(String::from);
@@ -883,6 +1052,10 @@ fn summary(folder: &Path, tool: &str, input: &Value) -> String {
         "Task" => field("description").or_else(|| field("prompt")),
         "ExitPlanMode" => Some("its plan".into()),
         "TodoWrite" => Some("its list of tasks".into()),
+        other if flow_tool(other).is_some() => Some(flow_tool_summary(
+            flow_tool(other).unwrap_or_default(),
+            input,
+        )),
         _ => path_of(input)
             .map(|path| match path.strip_prefix(folder) {
                 Ok(inner) => inner.display().to_string().replace('\\', "/"),
@@ -895,5 +1068,36 @@ fn summary(folder: &Path, tool: &str, input: &Value) -> String {
     match line.char_indices().nth(200) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_flow_tools_are_told_by_the_flow_and_what_it_is_given() {
+        let folder = Path::new("/work");
+        let run =
+            json!({"name": "Research", "inputs": {"topic": "solar power"}, "model": "sonnet"});
+        for tool in ["mcp__noon__run_flow", "run_flow"] {
+            assert_eq!(
+                summary(folder, tool, &run),
+                "Research (topic: solar power) on sonnet"
+            );
+        }
+        let write = json!({"markdown": "---\nflowagent: 1\nname: \"Swarm\"\n---\n"});
+        assert_eq!(summary(folder, "mcp__noon__write_flow", &write), "Swarm");
+        // A job number means nothing to a person: the card under the line says which flow.
+        assert_eq!(summary(folder, "wait_flow", &json!({"job": "abc"})), "");
+        let goes_on = json!({"name": "tiny-web-os"});
+        assert_eq!(
+            summary(folder, "mcp__noon__continue_mission", &goes_on),
+            "tiny-web-os"
+        );
+        // A long value is cut to its first line.
+        let long = json!({"name": "A", "inputs": {"x": "a".repeat(100)}});
+        assert!(summary(folder, "run_flow", &long).ends_with("…)"));
     }
 }

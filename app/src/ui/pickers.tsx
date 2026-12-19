@@ -94,7 +94,7 @@ export function modelOptions(
     .filter((group) => group.options.length > 0);
   const first = current.provider === "claude" ? [] : groups.filter((group) => group.id === current.provider);
   const rest = groups.filter((group) => !first.includes(group));
-  const claudeCustom = custom && current.provider === "claude" ? [model(custom, custom)] : [];
+  const claudeCustom = custom && current.provider === "claude" ? [model(custom, modelName(custom))] : [];
   return [
     ...(unset === null ? [] : [model("", unset)]),
     ...first.flatMap((group) => group.options),

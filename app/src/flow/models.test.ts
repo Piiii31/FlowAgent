@@ -16,6 +16,11 @@ describe("the models Claude Code offers", () => {
     expect(modelName("claude-something-9")).toBe("claude-something-9");
   });
 
+  it("says what a role means rather than showing the word", () => {
+    expect(modelName("strong")).toBe("Your strong model");
+    expect(modelName("cheap")).toBe("Your cheap model");
+  });
+
   it("offers only the thinking levels a model has", () => {
     // The newest models cannot have thinking turned off.
     expect(effortsFor("opus")).not.toContain("off");

@@ -63,6 +63,10 @@ describe("moreSummary", () => {
   test("says what is set under Advanced options", () => {
     expect(moreSummary(agent)).toEqual([]);
     expect(moreSummary({ ...agent, budget_usd: 0.5 })).toEqual(["limit $0.50"]);
+    expect(moreSummary({ ...agent, check: "it runs", on_fail: { retry: 1 } } as FlowNode)).toEqual([
+      "a check",
+      "a way out if it fails",
+    ]);
     expect(
       moreSummary({
         id: "l",

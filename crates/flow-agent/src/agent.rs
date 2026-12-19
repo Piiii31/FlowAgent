@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flow_core::StepMode;
 use flow_runner::{
     split_model, ChatMode, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
-    RateLimit, Reach, Reply, Session, NODE_ROLE,
+    RateLimit, Reach, Reply, Session, Toolbox, NODE_ROLE,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -30,9 +30,10 @@ use crate::repair::{repair_json, written_calls};
 use crate::skills;
 use crate::tools::{self, BUILT_IN};
 use crate::wire::{self, Ask, Call, Turn, Usage, WireError};
+use crate::words;
 
 /// The most turns a step takes when nothing says fewer.
-const MOST_TURNS: u32 = 100;
+pub(crate) const MOST_TURNS: u32 = 100;
 /// Characters a token is counted as, when the server does not say.
 pub(crate) const CHARS_PER_TOKEN: usize = 4;
 /// What is left of an old tool result.
@@ -42,9 +43,6 @@ const KEEP_WHOLE: usize = 8;
 /// How many turns a helper takes, and how much of its report is kept.
 const HELPER_TURNS: u32 = 20;
 const HELPER_REPORT: usize = 12_000;
-/// What a model is told when its server will not take tools: it can still ask
-/// for one in words, which is read the same way.
-const CALL_IN_WORDS: &str = "\nThere is no tool interface here. To use a tool, write one call as <tool_call>{\"name\": \"Read\", \"arguments\": {\"file_path\": \"a.txt\"}}</tool_call> and wait for the result.";
 
 /// Looks up the key a provider needs. The key is never kept here.
 pub type Keys = Arc<dyn Fn(Provider) -> Option<String> + Send + Sync>;
@@ -229,7 +227,14 @@ impl AgentEngine {
             let sent: usize = messages.iter().map(|m| m.to_string().len()).sum();
             let turn = loop {
                 let offered: &[Value] = if native_tools { &definitions } else { &[] };
-                match ask_model(&setup, &messages, offered, &events, &stop).await {
+                let plain;
+                let sending: &[Value] = if native_tools {
+                    &messages
+                } else {
+                    plain = words::in_words(&messages);
+                    &plain
+                };
+                match ask_model(&setup, sending, offered, &events, &stop).await {
                     Ok(turn) => break turn,
                     // The server would not take tools: ask again without them and
                     // let the model call a tool in words, which is read the same way.
@@ -239,7 +244,7 @@ impl AgentEngine {
                         ..
                     }) if native_tools && !definitions.is_empty() && tools_refused(body) => {
                         native_tools = false;
-                        call_in_words(&mut messages);
+                        call_in_words(&mut messages, &definitions);
                     }
                     Err(error) => {
                         let done = report(&setup, &events, error);
@@ -341,6 +346,9 @@ impl AgentEngine {
                     definitions = tools_offered(&rules, &pool, &req, talk);
                     schemas = schemas_of(&definitions);
                     known = names_of(&definitions);
+                    if !native_tools {
+                        call_in_words(&mut messages, &definitions);
+                    }
                 }
             }
             if let Some(id) = &session {
@@ -396,9 +404,17 @@ impl AgentEngine {
                 _ => {}
             }
         }
+        if let Some(talk) = talk {
+            if let Some(done) = talk.use_toolbox(&call.name, input, events).await {
+                return match done {
+                    Ok(text) => text,
+                    Err(why) => denied(&call.name, why, events, denials),
+                };
+            }
+        }
         if let Some((server, tool)) = pool.find(&call.name) {
             if !rules.mcp_allowed(server, tool) {
-                return self.denied(
+                return denied(
                     &call.name,
                     "this connector is not allowed in this step".into(),
                     events,
@@ -416,12 +432,12 @@ impl AgentEngine {
                 if let Some(talk) = talk.filter(|t| !t.is_free(&call.name, input)) {
                     if let Reply::Deny(why) = talk.ask(&call.name, input, events).await {
                         let why = why.trim().trim_end_matches('.').to_string();
-                        return self.denied(&call.name, why, events, denials);
+                        return denied(&call.name, why, events, denials);
                     }
                 }
                 tools::run(rules, &call.name, input).await
             }
-            Verdict::Deny(why) => self.denied(&call.name, why, events, denials),
+            Verdict::Deny(why) => denied(&call.name, why, events, denials),
         }
     }
 
@@ -513,18 +529,6 @@ impl AgentEngine {
         })
     }
 
-    fn denied(
-        &self,
-        name: &str,
-        why: String,
-        events: &UnboundedSender<ClaudeEvent>,
-        denials: &mut Vec<String>,
-    ) -> String {
-        let _ = events.send(ClaudeEvent::PermissionDenied(name.into()));
-        denials.push(name.into());
-        format!("Permission denied: {why}. Do not try this again; do the task another way or say what you could not do.")
-    }
-
     fn system(
         &self,
         req: &ClaudeRequest,
@@ -586,12 +590,49 @@ fn tools_offered(
             !skills::list(&talk.skills).is_empty(),
             talk.planning(),
         ));
+        if let Some(toolbox) = &talk.toolbox {
+            definitions.extend(box_definitions(toolbox.as_ref()));
+        }
     }
     definitions.extend(pool.definitions(rules));
     definitions
 }
 
-fn schemas_of(definitions: &[Value]) -> HashMap<String, Value> {
+/// The flow tools, described for a model.
+pub(crate) fn box_definitions(toolbox: &dyn Toolbox) -> Vec<Value> {
+    toolbox
+        .tools()
+        .into_iter()
+        .map(|spec| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": spec.properties,
+                        "required": spec.required,
+                    },
+                }
+            })
+        })
+        .collect()
+}
+
+/// Notes that a tool was refused, and tells the model so.
+pub(crate) fn denied(
+    name: &str,
+    why: String,
+    events: &UnboundedSender<ClaudeEvent>,
+    denials: &mut Vec<String>,
+) -> String {
+    let _ = events.send(ClaudeEvent::PermissionDenied(name.into()));
+    denials.push(name.into());
+    format!("Permission denied: {why}. Do not try this again; do the task another way or say what you could not do.")
+}
+
+pub(crate) fn schemas_of(definitions: &[Value]) -> HashMap<String, Value> {
     definitions
         .iter()
         .filter_map(|tool| {
@@ -603,7 +644,7 @@ fn schemas_of(definitions: &[Value]) -> HashMap<String, Value> {
         .collect()
 }
 
-fn names_of(definitions: &[Value]) -> Vec<String> {
+pub(crate) fn names_of(definitions: &[Value]) -> Vec<String> {
     definitions
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
@@ -611,7 +652,7 @@ fn names_of(definitions: &[Value]) -> Vec<String> {
 }
 
 /// Puts a call right by what its tool takes, or says why it cannot be run.
-fn mend(
+pub(crate) fn mend(
     schemas: &HashMap<String, Value>,
     name: &str,
     mut input: Value,
@@ -777,8 +818,9 @@ fn report(setup: &Setup, events: &UnboundedSender<ClaudeEvent>, error: WireError
     )
 }
 
-/// Tells the model that it has no tool interface, once, in its first message.
-fn call_in_words(messages: &mut [Value]) {
+/// Tells the model that it has no tool interface, and what it can ask for instead,
+/// in its first message. A list it was given before is replaced.
+fn call_in_words(messages: &mut [Value], definitions: &[Value]) {
     let Some(first) = messages.first_mut() else {
         return;
     };
@@ -786,9 +828,9 @@ fn call_in_words(messages: &mut [Value]) {
         return;
     }
     if let Some(text) = first["content"].as_str() {
-        if !text.contains("<tool_call>") {
-            first["content"] = Value::String(format!("{text}{CALL_IN_WORDS}"));
-        }
+        let own = text.split(words::MARK).next().unwrap_or(text);
+        let sheet = words::sheet("There is no tool interface here.", definitions);
+        first["content"] = Value::String(format!("{own}{sheet}"));
     }
 }
 

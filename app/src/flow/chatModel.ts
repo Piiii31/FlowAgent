@@ -1,6 +1,7 @@
 // What a conversation in the Flow tab can do with the model it talks to. Claude has
 // Claude Code behind it; a model Noon runs itself works with the files and asks
-// before a change; Gemini, Codex and OpenCode only look, since they cannot be asked from here.
+// before a change; Gemini, Codex and OpenCode only look at files, since they cannot be asked from
+// here. All of them can run flows: Noon does that, and asks.
 
 import type { ChatMode } from "./chat";
 import { aboutWords, featuredModels, shortName, type ModelInfo } from "./modelSearch";
@@ -29,7 +30,7 @@ export function chatModel(model: string | undefined): ChatModel {
     byClaude: provider === "claude",
     looksOnly,
     note: looksOnly
-      ? `${label} reads your files and answers here, but it cannot change them from this chat. Choose a Claude model, or one that Noon runs itself, to make changes.`
+      ? `${label} reads your files and can run your flows, asking you first. It cannot change files from this chat: choose a Claude model, or one that Noon runs itself, for that.`
       : null,
   };
 }

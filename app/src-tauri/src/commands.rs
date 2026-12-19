@@ -30,8 +30,11 @@ use flow_app::{
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
 use flow_app::{find_python, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
+use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
 use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices};
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
+use flow_app::{Bridge, Conductor, FlowJob, Launch, MissionView, Stop};
+use flow_app::{BuiltFile, Pack, PackChoices, Received};
 use flow_core::{parse, to_markdown, Flow, McpServer, StepStyle};
 use flow_runner::{
     describe, is_removed_app, split_model, AccountChange, ClaudeCli, Description, Hooked,
@@ -52,6 +55,8 @@ const CHAT_EVENT: &str = "chat";
 /// What adding a tool is doing, one line at a time.
 const TOOL_EVENT: &str = "tool";
 const INSTALL_EVENT: &str = "install";
+/// How a flow a model started is going, one snapshot at a time.
+const JOB_EVENT: &str = "job";
 
 pub struct App {
     pub models: ModelList,
@@ -60,6 +65,63 @@ pub struct App {
     pub chat: Chat,
     pub installing: flow_app::install::Installing,
     pub data: PathBuf,
+    /// What lets a model start and watch flows.
+    pub conductor: Conductor,
+    /// The connector that gives Claude Code the same tools. `None` when it could not start,
+    /// and then Claude Code simply has no flow tools.
+    pub bridge: Option<Bridge>,
+}
+
+/// The conductor: it starts flows through `runs` as the person's own runs are started, and
+/// tells the window how each goes. `window` is filled in once the window exists.
+pub fn conductor_for(
+    data: PathBuf,
+    runs: Runs,
+    window: Arc<std::sync::OnceLock<AppHandle>>,
+) -> Conductor {
+    let launch: Launch = {
+        let (data, runs) = (data.clone(), runs.clone());
+        Arc::new(move |run, sink| {
+            let claude = claude_for_run(&data);
+            let engine = engine_for(&data, &Settings::load(&data), claude);
+            runs.start(run, Arc::new(engine), &data, sink)
+        })
+    };
+    let stop: Stop = Arc::new(move |run: &str| runs.stop(run));
+    let changed = Arc::new(move |job: FlowJob| {
+        if let Some(window) = window.get() {
+            // A closed window is not a reason to stop the flow.
+            let _ = window.emit(JOB_EVENT, job);
+        }
+    });
+    Conductor::new(data, launch, stop, changed)
+}
+
+/// The flows a model started in this chat, for the cards in it.
+#[tauri::command]
+pub fn jobs_list(state: State<'_, App>) -> Vec<FlowJob> {
+    state.conductor.jobs()
+}
+
+/// What a model did in this chat, as one flow with its steps filled in, to open on the canvas
+/// and save.
+#[tauri::command]
+pub fn jobs_as_flow(state: State<'_, App>) -> Answer<Flow> {
+    let mut flow = state.conductor.as_flow()?;
+    Library::new(&state.data).expand(&mut flow)?;
+    Ok(flow)
+}
+
+/// The mission approved in this chat, for the board beside it.
+#[tauri::command]
+pub fn mission_get(state: State<'_, App>) -> Option<MissionView> {
+    state.conductor.mission()
+}
+
+/// Stops a flow a model started. `false` when it is not running.
+#[tauri::command]
+pub fn job_stop(state: State<'_, App>, run: String) -> bool {
+    state.runs.stop(&run)
 }
 
 type Answer<T> = Result<T, String>;
@@ -308,9 +370,19 @@ pub fn library_forget(state: State<'_, App>, path: String) -> Answer<()> {
     Library::new(&state.data).forget(&path)
 }
 
+/// Reads a flow from text. A step that calls a saved flow by its name gets a copy of that flow.
 #[tauri::command]
-pub fn parse_flow(text: String) -> Answer<Flow> {
-    parse(&text).map_err(say)
+pub fn parse_flow(state: State<'_, App>, text: String) -> Answer<Flow> {
+    let mut flow = parse(&text).map_err(say)?;
+    Library::new(&state.data).expand(&mut flow)?;
+    Ok(flow)
+}
+
+/// A flow whose calls have no steps yet, with each one filled in from the saved flow it names.
+#[tauri::command]
+pub fn flow_expand(state: State<'_, App>, mut flow: Flow) -> Answer<Flow> {
+    Library::new(&state.data).expand(&mut flow)?;
+    Ok(flow)
 }
 
 /// n8n workflow files read as flows. The files are read here, and only the flows
@@ -351,6 +423,111 @@ fn share_ready(mut flow: Flow, folder: &str) -> Answer<Shared> {
 #[tauri::command]
 pub fn flow_markdown(flow: Flow, folder: String) -> Answer<Shared> {
     share_ready(flow, &folder)
+}
+
+/// This computer's home folder, which is never named in what is shared.
+fn home_folder() -> Option<PathBuf> {
+    ["USERPROFILE", "HOME"]
+        .iter()
+        .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// The flow given, or the one in the file, as it would be shared. A mission's built files are
+/// looked for in the folder that holds its `missions` folder.
+fn packed(
+    data: &Path,
+    flow: Option<Flow>,
+    path: Option<String>,
+    folder: &str,
+    choices: &PackChoices,
+) -> Answer<Pack> {
+    let path = path.map(PathBuf::from);
+    let flow = match (flow, &path) {
+        (Some(flow), _) => flow,
+        (None, Some(path)) => read_flow(path)?,
+        (None, None) => return Err("there is no flow to share".into()),
+    };
+    let folder = path
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|p| p.file_name().is_some_and(|n| n == "missions"))
+        .and_then(Path::parent)
+        .map_or_else(|| PathBuf::from(folder), Path::to_path_buf);
+    let written = path
+        .as_deref()
+        .map(|p| written_by_mission(data, p))
+        .unwrap_or_default();
+    let shared = share_ready(flow, &folder.display().to_string())?;
+    pack(
+        &shared.flow,
+        &folder,
+        &written,
+        choices,
+        home_folder().as_deref(),
+    )
+}
+
+/// What is in the file that would be shared, and why it may not be yet.
+#[tauri::command]
+pub fn pack_flow(
+    state: State<'_, App>,
+    flow: Option<Flow>,
+    path: Option<String>,
+    folder: String,
+    choices: PackChoices,
+) -> Answer<Pack> {
+    packed(&state.data, flow, path, &folder, &choices)
+}
+
+/// Saves the file to share. It is made again here, so what is saved is what was checked.
+#[tauri::command]
+pub fn save_pack(
+    state: State<'_, App>,
+    flow: Option<Flow>,
+    path: Option<String>,
+    folder: String,
+    choices: PackChoices,
+    to: String,
+) -> Answer<()> {
+    let made = packed(&state.data, flow, path, &folder, &choices)?;
+    if !made.blocks.is_empty() {
+        return Err(format!("Not saved: {}.", made.blocks.join("; ")));
+    }
+    std::fs::write(&to, made.text).map_err(|e| format!("cannot write {to}: {e}"))
+}
+
+/// The text of a shared flow: the one pasted, or the one in the file.
+fn shared_text(path: Option<String>, text: Option<String>) -> Answer<String> {
+    match (path, text) {
+        (Some(path), _) => read_shared(Path::new(&path)),
+        (None, Some(text)) => Ok(text),
+        (None, None) => Err("there is nothing to open".into()),
+    }
+}
+
+/// The files a flow from outside brings, to read before it is opened.
+#[tauri::command]
+pub fn brought_files(path: Option<String>, text: Option<String>) -> Answer<Vec<BuiltFile>> {
+    read_brought(&shared_text(path, text)?)
+}
+
+/// Writes a received flow and the files it brings into a new folder in `folder`.
+#[tauri::command]
+pub fn receive_flow(
+    state: State<'_, App>,
+    path: Option<String>,
+    text: Option<String>,
+    folder: String,
+) -> Answer<Received> {
+    let got = receive(&shared_text(path, text)?, Path::new(&folder))?;
+    let flow = PathBuf::from(&got.flow);
+    // So that it can be shared on, with the same files.
+    for file in &got.files {
+        record_written(&state.data, &flow, Path::new(&got.folder), file);
+    }
+    let _ = Library::new(&state.data).record(&flow);
+    Ok(got)
 }
 
 /// The flows the person starred, newest first.
@@ -830,6 +1007,17 @@ pub fn github_account() -> Answer<Option<Account>> {
 pub fn github_publish(flow: Flow, folder: String, public: bool) -> Answer<Published> {
     let token = github_token().ok_or("Connect GitHub first: no token is saved.")?;
     let shared = share_ready(flow, &folder)?;
+    // A key or a folder of this computer never goes to GitHub.
+    let checked = pack(
+        &shared.flow,
+        Path::new(&folder),
+        &[],
+        &PackChoices::default(),
+        home_folder().as_deref(),
+    )?;
+    if !checked.blocks.is_empty() {
+        return Err(format!("Not published: {}.", checked.blocks.join("; ")));
+    }
     let about = &shared.flow.meta.description;
     let description = match about.trim() {
         "" => format!("{}, a Noon flow", shared.flow.meta.name),
@@ -1166,6 +1354,27 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
     let settings = Settings::load(&state.data);
     // Whoever is chatting learns which models the person has connected.
     message.providers = ready_for_plans(&settings, &statuses_now(&settings));
+    // A new conversation starts with nothing spent on flows.
+    if message.restart {
+        state.conductor.reset();
+    }
+    // The tools for working with flows, whoever answers. Claude Code reaches them through the
+    // local connector; Gemini, Codex and OpenCode ask for them in words.
+    {
+        let folder = PathBuf::from(&message.folder);
+        // It asks in the chat before a flow is let do more than the person has allowed.
+        let tools =
+            state
+                .conductor
+                .toolbox_asking(folder, message.hooked.clone(), state.chat.asker());
+        if by_claude {
+            if let Some(bridge) = &state.bridge {
+                bridge.serve(tools.clone());
+                message.mcp_config = Some(bridge.config());
+            }
+        }
+        message.toolbox = Some(tools);
+    }
     let chat = chat_for(&state.data, &settings, claude);
     state
         .chat
@@ -1344,6 +1553,8 @@ pub fn chat_answer(state: State<'_, App>, id: String, allow: bool, always: bool)
 
 #[tauri::command]
 pub fn chat_stop(state: State<'_, App>) -> bool {
+    // What the model started is not left running, and spending, behind its back.
+    state.conductor.stop_all();
     state.chat.stop()
 }
 

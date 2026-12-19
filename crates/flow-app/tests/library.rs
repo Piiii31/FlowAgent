@@ -167,3 +167,59 @@ fn only_the_two_hundred_newest_are_remembered() {
 
     assert_eq!(library.list().len(), 200);
 }
+
+fn caller() -> flow_core::Flow {
+    parse("---\nflowagent: 1\nname: Swarm\n---\n```flow\nnodes:\n  - id: r\n    type: flow\n    calls: news\n    with: {}\n    body: { nodes: [] }\n```\n").unwrap()
+}
+
+#[test]
+fn a_call_is_filled_in_from_the_saved_flow_with_that_name() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    library
+        .record(&saved(files.path(), "news.md", "News"))
+        .unwrap();
+
+    let mut swarm = caller();
+    library.expand(&mut swarm).unwrap();
+
+    let flow_core::NodeKind::Flow(step) = &swarm.graph.nodes[0].kind else {
+        panic!()
+    };
+    let ids: Vec<&str> = step.body.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["r_a", "r_b"]);
+    assert!(flow_core::validate(&swarm).is_ok());
+}
+
+#[test]
+fn a_call_to_a_flow_that_is_not_saved_lists_the_ones_that_are() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    library
+        .record(&saved(files.path(), "other.md", "Other"))
+        .unwrap();
+
+    let e = library.expand(&mut caller()).unwrap_err();
+    assert!(
+        e.contains("no saved flow is called that") && e.contains("Other"),
+        "{e}"
+    );
+}
+
+#[test]
+fn two_flows_with_one_name_are_not_guessed_between() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    library
+        .record(&saved(files.path(), "one.md", "News"))
+        .unwrap();
+    library
+        .record(&saved(files.path(), "two.md", "news"))
+        .unwrap();
+
+    let e = library.expand(&mut caller()).unwrap_err();
+    assert!(e.contains("two saved flows have that name"), "{e}");
+}

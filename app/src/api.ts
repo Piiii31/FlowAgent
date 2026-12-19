@@ -5,6 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { SkillNeed } from "./flow/agent";
 import type { ChatMode, ChatUpdate } from "./flow/chat";
+import type { FlowJob } from "./flow/jobs";
+import type { MissionView } from "./flow/mission";
 import type { ArtifactKind } from "./flow/artifacts";
 import type { ClaudeStatus } from "./flow/claude";
 import type { Update } from "./flow/runState";
@@ -466,6 +468,47 @@ export interface GithubAccount {
 }
 
 /** A Gist that was made. */
+/** A file a flow brings, or could bring. `left_out` says why it cannot go along. */
+export interface BuiltFile {
+  path: string;
+  bytes: number;
+  left_out: string | null;
+}
+
+/** A flow as it would be shared, and what is inside it. */
+export interface Pack {
+  name: string;
+  text: string;
+  bytes: number;
+  steps: number;
+  flows: string[];
+  notes: number;
+  models: string[];
+  permissions: string[];
+  values: { name: string; value: string }[];
+  built: BuiltFile[];
+  learned: boolean;
+  blocks: string[];
+}
+
+/** The flow to share: the one open, or else the one in the file at `path`. */
+export interface PackFrom {
+  flow: Flow | null;
+  path: string | null;
+  folder: string;
+}
+
+export interface PackChoices {
+  blank: string[];
+  files: string[];
+}
+
+export interface Received {
+  folder: string;
+  flow: string;
+  files: string[];
+}
+
 export interface Published {
   url: string;
   id: string;
@@ -502,6 +545,8 @@ export const api = {
   settingsSave: (settings: Settings) => invoke<void>("settings_save", { settings }),
   openFlow: (path: string) => invoke<Flow>("open_flow", { path }),
   parseFlow: (text: string) => invoke<Flow>("parse_flow", { text }),
+  /** A flow whose calls have no steps yet, with each filled in from the saved flow it names. */
+  flowExpand: (flow: Flow) => invoke<Flow>("flow_expand", { flow }),
   /** n8n workflow files, read as flows. The files are read by the app, not by the window. */
   n8nRead: (paths: string[]) => invoke<N8nReading>("n8n_read", { paths }),
   /** An n8n workflow that was pasted. */
@@ -724,6 +769,20 @@ export const api = {
   ) => open({ multiple: false, defaultPath: from, ...options }),
   onChatUpdate: (handle: (update: ChatUpdate) => void) =>
     listen<ChatUpdate>("chat", (event) => handle(event.payload)),
+  /** How a flow a model started is going, one snapshot at a time. */
+  onJob: (handle: (job: FlowJob) => void) => listen<FlowJob>("job", (event) => handle(event.payload)),
+  /** Stops a flow a model started. */
+  jobStop: (run: string) => invoke<boolean>("job_stop", { run }),
+  /** What a model did in this chat, as one flow with its steps filled in. */
+  jobsAsFlow: () => invoke<Flow>("jobs_as_flow"),
+  /** The mission approved in this chat, if one was. */
+  mission: () => invoke<MissionView | null>("mission_get"),
+  packFlow: (from: PackFrom, choices: PackChoices) => invoke<Pack>("pack_flow", { ...from, choices }),
+  savePack: (from: PackFrom, choices: PackChoices, to: string) =>
+    invoke<void>("save_pack", { ...from, choices, to }),
+  broughtFiles: (from: { path: string } | { text: string }) => invoke<BuiltFile[]>("brought_files", from),
+  receiveFlow: (from: { path: string } | { text: string }, folder: string) =>
+    invoke<Received>("receive_flow", { ...from, folder }),
   folderList: (folder: string, path: string) =>
     invoke<Entry[]>("folder_list", { folder, path }),
   folderNew: (parent: string, name: string) => invoke<string>("folder_new", { parent, name }),

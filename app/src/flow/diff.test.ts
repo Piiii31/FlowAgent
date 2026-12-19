@@ -44,6 +44,17 @@ describe("what a change would do", () => {
     expect(diffFlows(base, after).changed).toEqual([{ id: "write", what: ["how it works"] }]);
   });
 
+  it("notices a check, and what is done when a step fails", () => {
+    const after = flow(
+      [agent("write", { model: "sonnet", check: "it runs" }), agent("check", { on_fail: { retry: 1 } })],
+      ["write -> check"],
+    );
+    expect(diffFlows(base, after).changed).toEqual([
+      { id: "write", what: ["how it works"] },
+      { id: "check", what: ["how it works"] },
+    ]);
+  });
+
   it("ignores the order of skills", () => {
     const one = flow([agent("a", { skills: ["x", "y"] })]);
     const two = flow([agent("a", { skills: ["y", "x"] })]);

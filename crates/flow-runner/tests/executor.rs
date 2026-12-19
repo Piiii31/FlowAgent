@@ -18,6 +18,12 @@ struct FakeEngine {
     /// Which judge call says yes; zero never does.
     yes_on: usize,
     judged: Mutex<usize>,
+    /// Lets a step told to `hold` carry on once another is told to `release`.
+    gate: tokio::sync::Notify,
+    /// How many steps are being answered now, and the most there ever were.
+    busy: Mutex<(usize, usize)>,
+    /// The tools each managing step was given, by the address it was given them at.
+    hands: Arc<Mutex<BTreeMap<String, Arc<dyn Toolbox>>>>,
     /// Like the real CLI, a resumed session reports its running total.
     sessions: Mutex<HashMap<String, f64>>,
 }
@@ -52,6 +58,31 @@ impl FakeEngine {
     }
 }
 
+impl FakeEngine {
+    fn tools_of(&self, req: &ClaudeRequest) -> Arc<dyn Toolbox> {
+        let config: Value = serde_json::from_str(req.mcp_config.as_deref().unwrap()).unwrap();
+        let url = config["mcpServers"][TOOLBOX_SERVER]["url"]
+            .as_str()
+            .unwrap();
+        self.hands.lock().unwrap()[url].clone()
+    }
+
+    /// Serves tools the way the app does, but from this engine's own list.
+    fn serving(&self) -> Serve {
+        let hands = self.hands.clone();
+        Serve::new(move |tools| {
+            let hands = hands.clone();
+            async move {
+                let mut hands = hands.lock().unwrap();
+                let url = format!("fake:{}", hands.len());
+                hands.insert(url.clone(), tools);
+                let server = json!({ "type": "http", "url": url });
+                Ok((server, Box::new(()) as Kept))
+            }
+        })
+    }
+}
+
 impl Engine for FakeEngine {
     async fn run(
         &self,
@@ -70,6 +101,20 @@ impl Engine for FakeEngine {
             }
         }
         let _ = events.send(ClaudeEvent::TextDelta("delta".into()));
+        {
+            let mut busy = self.busy.lock().unwrap();
+            busy.0 += 1;
+            busy.1 = busy.1.max(busy.0);
+        }
+        match req.prompt.as_str() {
+            "hold" => self.gate.notified().await,
+            "release" => self.gate.notify_one(),
+            slow if slow.starts_with("slow") => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
+            _ => {}
+        }
+        self.busy.lock().unwrap().0 -= 1;
         if req.helpers {
             let id = || "h1".to_string();
             for event in [
@@ -91,6 +136,18 @@ impl Engine for FakeEngine {
                 let _ = events.send(event);
             }
         }
+        if req.prompt == "write files" {
+            for (name, input) in [
+                ("Write", json!({ "file_path": "src/app.js" })),
+                ("Read", json!({ "file_path": "read.txt" })),
+                ("Edit", json!({ "file_path": "src/app.js" })),
+                ("NotebookEdit", json!({ "notebook_path": "a.ipynb" })),
+                ("Write", json!({})),
+            ] {
+                let name = name.to_string();
+                let _ = events.send(ClaudeEvent::ToolUse { name, input });
+            }
+        }
         if req.prompt == "use a tool" {
             for (name, input) in [
                 ("Read", json!({ "file_path": "work/report.docx" })),
@@ -100,7 +157,26 @@ impl Engine for FakeEngine {
                 let _ = events.send(ClaudeEvent::ToolUse { name, input });
             }
         }
-        let fail = req.prompt.starts_with("fail");
+        // A managing step starts the file's flow twice and collects what each made.
+        let mut managed = None;
+        if req.prompt.starts_with("manage") {
+            let tools = self.tools_of(&req);
+            let mut said = vec![tools.call("list_flows", json!({})).await.unwrap()];
+            for what in ["x", "y"] {
+                let inputs = json!({ "what": format!("{} {what}", req.prompt) });
+                let start = json!({ "name": "build", "inputs": inputs });
+                if let Err(why) = tools.call("start_flow", start).await {
+                    said.push(why);
+                }
+            }
+            while let Ok(told) = tools.call("wait_any", json!({})).await {
+                said.push(told);
+            }
+            managed = Some(said.join("\n"));
+        }
+        // `weak` can only be done by the other model.
+        let fail = req.prompt.starts_with("fail")
+            || (req.prompt.starts_with("weak") && req.model.as_deref() != Some("opus"));
         let (text, cost_usd) = match &req.session {
             Session::None => (format!("out:{}", req.prompt), 0.1),
             Session::New(id) | Session::Resume(id) => {
@@ -109,6 +185,20 @@ impl Engine for FakeEngine {
                 *total += 0.1;
                 (format!("answer {number}"), *total)
             }
+        };
+        let text = managed.unwrap_or(text);
+        // A step asked to check its work says how the check went: `build` passes, `red`
+        // never does, and `mend` does once it is told what was wrong.
+        const RED: &str = "did it\nCHECK FAILED: the test is red";
+        let text = match req.prompt.split_whitespace().next() {
+            _ if !req.prompt.contains("CHECK FAILED") => text,
+            Some("build") => "did it\nCHECK PASSED".into(),
+            Some("red") => RED.into(),
+            Some("mend") if req.prompt.contains("the test is red") => {
+                "mended\n**CHECK PASSED**".into()
+            }
+            Some("mend") => RED.into(),
+            _ => text,
         };
         Ok(NodeResult {
             subtype: if fail {
@@ -239,6 +329,41 @@ async fn failure_skips_dependents_only() {
     assert!(report.outputs.contains_key("c"));
     assert!(!report.outputs.contains_key("a"));
     assert!(ran.events.contains(&RunEvent::Skipped("b".into())));
+}
+
+#[tokio::test]
+async fn a_step_starts_as_soon_as_its_own_inputs_are_ready() {
+    let f = flow(
+        "",
+        "nodes: [{id: a, type: agent, prompt: hold},{id: b, type: agent, prompt: b},{id: c, type: agent, prompt: release}]\nedges: [b -> c]",
+    );
+    // `a` only ends once `c` has been asked, so `c` must not wait for `a`.
+    let ran = tokio::time::timeout(std::time::Duration::from_secs(5), run(f, &[]))
+        .await
+        .expect("`c` waited for `a`");
+    assert_eq!(ran.report().outputs.len(), 3);
+}
+
+#[tokio::test]
+async fn a_step_waits_when_little_money_is_free() {
+    let f = flow(
+        "budget_usd: 0.28",
+        "nodes: [{id: a, type: agent, prompt: slow},{id: b, type: agent, prompt: b},{id: c, type: agent, prompt: c}]\nedges: [b -> c]",
+    );
+    let ran = run(f, &[]).await;
+    // Most of what is free is set aside for `a`, so `c` waits and gets what `a` did not use.
+    let cap = ran.engine.request("c").max_budget_usd.unwrap();
+    assert!((cap - 0.08).abs() < 1e-9, "{cap}");
+}
+
+#[tokio::test]
+async fn only_so_many_models_work_at_once() {
+    let steps: Vec<String> = (0..12)
+        .map(|n| format!("{{id: s{n}, type: agent, prompt: slow {n}}}"))
+        .collect();
+    let ran = run(flow("", &format!("nodes: [{}]", steps.join(","))), &[]).await;
+    assert_eq!(ran.report().outputs.len(), 12);
+    assert_eq!(ran.engine.busy.lock().unwrap().1, MOST_MODELS_AT_ONCE);
 }
 
 #[tokio::test]
@@ -925,6 +1050,25 @@ async fn what_a_step_is_doing_is_passed_on() {
     );
 }
 
+#[tokio::test]
+async fn the_files_a_step_writes_are_said() {
+    let ran = run(
+        flow("", "nodes: [{id: a, type: agent, prompt: write files}]"),
+        &[],
+    )
+    .await;
+    let wrote: Vec<&str> = ran
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Wrote { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    // Each time it is written; what is only read is not.
+    assert_eq!(wrote, ["src/app.js", "src/app.js", "a.ipynb"]);
+}
+
 fn given(ran: &Ran) -> Vec<(String, String)> {
     ran.events
         .iter()
@@ -1278,4 +1422,307 @@ async fn an_output_step_can_say_what_to_show() {
     let graph = "nodes: [{id: a, type: agent, prompt: draw},{id: shown, type: output, from: 'Here it is: {{a.output}}'}]\nedges: [a -> shown]";
     let ran = run_with(FakeEngine::default(), flow("", graph), &[], |_| {}).await;
     assert_eq!(ran.output("shown"), "Here it is: out:draw");
+}
+
+const CALL: &str = "nodes:\n  - {id: a, type: agent, prompt: first}\n  - id: c\n    type: flow\n    calls: Research\n    with: {subject: '{{a.output}}'}\n    body:\n      nodes:\n        - {id: r, type: agent, prompt: 'study {{inputs.subject}}'}\n      edges: []\n  - {id: after, type: agent, prompt: 'got {{c.output}}'}\nedges: [a -> c, c -> after]";
+
+#[tokio::test]
+async fn a_call_is_given_what_the_step_before_made_and_hands_its_result_on() {
+    let ran = run(flow("", CALL), &[]).await;
+    let prompts: Vec<_> = ran
+        .engine
+        .requests()
+        .into_iter()
+        .map(|r| r.prompt)
+        .collect();
+    assert_eq!(
+        prompts,
+        ["first", "study out:first", "got out:study out:first"]
+    );
+    assert_eq!(ran.output("c"), "out:study out:first");
+    assert!(ran.report().failed.is_empty());
+    assert!(ran
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::Progress { node, message } if node == "c" && message == "calling Research")));
+}
+
+#[tokio::test]
+async fn a_call_does_not_read_the_inputs_of_the_flow_around_it() {
+    // The inside asks for `subject`; the flow around has `topic` with another value.
+    let ran = run(
+        flow("inputs:\n  topic: { type: text }", CALL),
+        &[("topic", "SECRET")],
+    )
+    .await;
+    assert!(ran
+        .engine
+        .requests()
+        .iter()
+        .all(|r| !r.prompt.contains("SECRET")));
+}
+
+#[tokio::test]
+async fn a_call_may_be_given_an_input_of_the_flow_around() {
+    let graph = CALL.replace("'{{a.output}}'", "'on {{inputs.topic}}'");
+    let ran = run(
+        flow("inputs:\n  topic: { type: text }", &graph),
+        &[("topic", "bees")],
+    )
+    .await;
+    assert!(ran
+        .engine
+        .requests()
+        .iter()
+        .any(|r| r.prompt == "study on bees"));
+}
+
+#[tokio::test]
+async fn what_a_call_hands_on_is_its_output_step_when_it_has_one() {
+    let graph = "nodes:\n  - id: c\n    type: flow\n    with: {}\n    body:\n      nodes:\n        - {id: x, type: agent, prompt: one}\n        - {id: y, type: agent, prompt: two}\n        - {id: shown, type: output, from: 'only {{x.output}}'}\n      edges: [x -> shown]";
+    let ran = run(flow("", graph), &[]).await;
+    assert_eq!(ran.output("c"), "only out:one");
+}
+
+#[tokio::test]
+async fn two_calls_of_one_flow_do_not_mix_up_what_they_were_given() {
+    let graph = "nodes:\n  - id: c1\n    type: flow\n    with: {subject: apples}\n    body:\n      nodes: [{id: r1, type: agent, prompt: 'study {{inputs.subject}}'}]\n  - id: c2\n    type: flow\n    with: {subject: pears}\n    body:\n      nodes: [{id: r2, type: agent, prompt: 'study {{inputs.subject}}'}]";
+    let ran = run(flow("", graph), &[]).await;
+    assert_eq!(ran.output("c1"), "out:study apples");
+    assert_eq!(ran.output("c2"), "out:study pears");
+}
+
+async fn managing(front: &str, graph: &str) -> Ran {
+    let engine = FakeEngine::default();
+    let serve = engine.serving();
+    let run = run_with(engine, flow(front, graph), &[], |o| o.serve = Some(serve));
+    tokio::time::timeout(std::time::Duration::from_secs(20), run)
+        .await
+        .expect("the run got stuck")
+}
+
+const BUILD: &str = "flows:
+  build:
+    description: Builds one part
+    inputs: { what: { type: text, required: true } }
+    nodes: [{ id: a, type: agent, prompt: 'slow build {{inputs.what}}' }]
+";
+
+#[tokio::test]
+async fn a_step_can_start_the_files_flows_and_collect_them() {
+    let graph = format!("{BUILD}nodes: [{{id: m, type: agent, prompt: manage, manage: true}}]");
+    let ran = managing("", &graph).await;
+    let answer = ran.output("m");
+    assert!(answer.contains("Builds one part"), "{answer}");
+    assert!(answer.contains("out:slow build manage x"), "{answer}");
+    assert!(answer.contains("out:slow build manage y"), "{answer}");
+    assert!((ran.report().cost_usd - 0.3).abs() < 1e-9);
+    // Its flows' steps are reported under names of their own.
+    assert!(ran.events.iter().any(|e| matches!(
+        e,
+        RunEvent::Finished { node, .. } if node == "m_run1_a"
+    )));
+    let manager = ran.engine.request("manage");
+    assert_eq!(manager.mcp_allow, [TOOLBOX_SERVER]);
+}
+
+#[tokio::test]
+async fn what_a_managing_step_starts_shares_its_money() {
+    let graph = format!("{BUILD}nodes: [{{id: m, type: agent, prompt: manage, manage: true}}]");
+    let ran = managing("budget_usd: 2.0", &graph).await;
+    let cap = |p: &str| ran.engine.request(p).max_budget_usd.unwrap();
+    // A quarter is its own, and the rest is for what it starts, shared among up to four.
+    assert!((cap("manage") - 0.5).abs() < 1e-9, "{}", cap("manage"));
+    assert!((cap("slow build manage x") - 0.375).abs() < 1e-9);
+    assert!((cap("slow build manage y") - 0.375).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_managing_step_needs_a_way_to_be_given_its_tools() {
+    let graph = format!("{BUILD}nodes: [{{id: m, type: agent, prompt: manage, manage: true}}]");
+    let ran = run(flow("", &graph), &[]).await;
+    assert!(matches!(ran.report, Err(PreflightError::NoManager(node)) if node == "m"));
+}
+
+#[tokio::test]
+async fn managed_flows_go_only_so_deep() {
+    let graph = "flows:
+  build:
+    inputs: { what: { type: text, required: true } }
+    nodes: [{ id: a, type: agent, prompt: 'manage {{inputs.what}}', manage: true }]
+nodes: [{id: m, type: agent, prompt: manage, manage: true}]";
+    let ran = managing("", graph).await;
+    let managers = ran
+        .engine
+        .requests()
+        .iter()
+        .filter(|r| r.prompt.starts_with("manage"))
+        .count();
+    // One at the top, and two under each, four deep.
+    assert_eq!(managers, 31);
+    assert!(ran.output("m").contains("4 deep"), "{}", ran.output("m"));
+}
+
+#[tokio::test]
+async fn managing_steps_do_not_take_the_turns_their_own_flows_wait_for() {
+    let steps: Vec<String> = (0..9)
+        .map(|n| format!("{{id: m{n}, type: agent, prompt: manage {n}, manage: true}}"))
+        .collect();
+    let ran = managing("", &format!("{BUILD}nodes: [{}]", steps.join(","))).await;
+    assert_eq!(ran.report().outputs.len(), 9);
+}
+
+#[tokio::test]
+async fn two_steps_that_write_the_same_folder_do_not_run_at_once() {
+    let step = |id: &str, folder: &str| {
+        format!(
+            "{{id: {id}, type: flow, writes: [{folder}], body: {{nodes: [{{id: {id}_a, type: agent, prompt: slow {id}}}]}}}}"
+        )
+    };
+    for (second, at_once) in [("apps/files", 1), ("docs", 2)] {
+        let graph = format!("nodes: [{},{}]", step("a", "apps"), step("b", second));
+        let ran = run(flow("", &graph), &[]).await;
+        assert_eq!(ran.report().outputs.len(), 2);
+        assert_eq!(ran.engine.busy.lock().unwrap().1, at_once, "{second}");
+    }
+}
+
+/// One step `a`, then `b` after it.
+fn then(step: &str) -> Flow {
+    flow(
+        "",
+        &format!("nodes: [{{id: a, type: agent, {step}}}, {{id: b, type: agent, prompt: next}}]\nedges: [a -> b]"),
+    )
+}
+
+#[tokio::test]
+async fn a_checked_step_passes_only_when_it_says_the_check_passed() {
+    let ran = run(then("prompt: build, check: the tests pass"), &[]).await;
+
+    // It is told what to check, and its verdict is not part of what it hands on.
+    assert!(ran.engine.requests()[0].prompt.contains("the tests pass"));
+    assert_eq!(ran.output("a"), "did it");
+    assert_eq!(ran.report().failed, []);
+
+    for (prompt, why) in [
+        ("red", "the check failed: the test is red"),
+        ("talk", "it did not say whether the check passed"),
+    ] {
+        let ran = run(
+            then(&format!("prompt: {prompt}, check: the tests pass")),
+            &[],
+        )
+        .await;
+        assert_eq!(ran.report().failed, [("a".into(), why.into())]);
+        assert_eq!(ran.report().skipped, ["b"]);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_step_is_tried_again_and_told_why() {
+    let ran = run(
+        then("prompt: mend, check: the tests pass, on_fail: {retry: 2}"),
+        &[],
+    )
+    .await;
+
+    assert_eq!(ran.output("a"), "mended");
+    let asked = ran.engine.requests();
+    assert_eq!(asked.len(), 3, "two tries at a, then b");
+    assert!(asked[1]
+        .prompt
+        .contains("the check failed: the test is red"));
+    assert_eq!(ran.warned("trying again"), 1);
+    // Every try is paid for.
+    assert!((ran.report().cost_usd - 0.3).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn after_the_tries_comes_the_other_model() {
+    let ran = run(
+        then("prompt: weak, model: haiku, on_fail: {retry: 1, model: opus}"),
+        &[],
+    )
+    .await;
+
+    assert_eq!(ran.report().failed, []);
+    let models: Vec<Option<String>> = ran
+        .engine
+        .requests()
+        .iter()
+        .take(3)
+        .map(|r| r.model.clone())
+        .collect();
+    assert_eq!(
+        models,
+        [
+            Some("haiku".into()),
+            Some("haiku".into()),
+            Some("opus".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn last_the_backup_flow_does_the_job() {
+    let f = flow(
+        "",
+        "flows:
+  other:
+    inputs: {task: {type: text}, error: {type: text}}
+    nodes: [{id: o, type: agent, prompt: 'instead of {{inputs.task}}, because {{inputs.error}}'}]
+nodes: [{id: a, type: agent, prompt: fail, on_fail: {retry: 1, flow: other}}]",
+    );
+
+    let ran = run(f, &[]).await;
+
+    assert_eq!(ran.report().failed, []);
+    assert!(
+        ran.output("a").starts_with("out:instead of fail, because "),
+        "{}",
+        ran.output("a")
+    );
+    assert_eq!(ran.engine.requests().len(), 3);
+
+    // When that fails too, both are said.
+    let f = flow(
+        "",
+        "flows:
+  other:
+    nodes: [{id: o, type: agent, prompt: 'fail again'}]
+nodes: [{id: a, type: agent, prompt: red, check: it works, on_fail: {flow: other}}]",
+    );
+    let ran = run(f, &[]).await;
+    let why = &ran.report().failed[0].1;
+    assert!(why.contains("the test is red"), "{why}");
+    assert!(why.contains("fall back on failed too"), "{why}");
+}
+
+#[tokio::test]
+async fn no_money_means_no_more_tries() {
+    let f = flow(
+        "budget_usd: 0.1",
+        "nodes: [{id: a, type: agent, prompt: fail, on_fail: {retry: 3}}]",
+    );
+
+    let ran = run(f, &[]).await;
+
+    assert_eq!(ran.engine.requests().len(), 1);
+    assert_eq!(ran.report().failed[0].0, "a");
+}
+
+#[tokio::test]
+async fn a_backup_flow_is_checked_before_anything_is_spent() {
+    let f = flow(
+        "",
+        "flows:
+  other:
+    nodes: [{id: o, type: agent, prompt: hi, skills: [nowhere]}]
+nodes: [{id: a, type: agent, prompt: hi, on_fail: {flow: other}}]",
+    );
+
+    let ran = run(f, &[]).await;
+
+    assert!(ran.report.is_err(), "{:?}", ran.report);
+    assert!(ran.engine.requests().is_empty());
 }

@@ -107,6 +107,12 @@ describe("when Home asks a person to connect a model", () => {
     expect(connectShown({ ...base, hidden: true })).toBe(false);
   });
 
+  it("makes room for a conversation that has started", () => {
+    expect(connectShown({ ...base, modelReady: true, talking: true })).toBe(false);
+    // With no model that works, the choices are still what is needed.
+    expect(connectShown({ ...base, talking: true })).toBe(true);
+  });
+
   it("waits until it knows, so it does not flash for someone who is set up", () => {
     expect(connectShown({ ...base, known: false })).toBe(false);
     expect(connectShown({ ...base, checked: false })).toBe(false);

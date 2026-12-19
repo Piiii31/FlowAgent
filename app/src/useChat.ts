@@ -94,6 +94,11 @@ export function useChat() {
   }, []);
 
   useEffect(() => {
+    const listening = api.onJob((job) => dispatch({ type: "job", job }));
+    return () => void listening.then((stop) => stop());
+  }, []);
+
+  useEffect(() => {
     if (!ended) return;
     const one = conversationOf(latest.current, Date.now());
     if (!one) return;

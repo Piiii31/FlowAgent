@@ -21,6 +21,11 @@ function saved(item: ChatItem): ChatItem {
     const what = `${askWords(item.tool)} ${item.summary}`.trim();
     return { type: "note", tone: "quiet", text: `${ANSWERED[item.answer ?? "unanswered"]}: ${what}` };
   }
+  // A card of a flow is live only while the app is; afterwards it is a line.
+  if (item.type === "job") {
+    const how = item.job.state === "succeeded" ? "done" : item.job.state;
+    return { type: "note", tone: "quiet", text: `Flow ${item.job.flow}: ${how}` };
+  }
   if (item.type === "you" || item.type === "claude" || item.type === "note") {
     return item.text.length > MOST_TEXT ? { ...item, text: `${item.text.slice(0, MOST_TEXT)}…` } : item;
   }

@@ -20,13 +20,44 @@ edges:
 ```
 
 Step types:
-- agent: prompt (required), model, effort, mode, browser, skills, mcp, tools, helpers
+- agent: prompt (required), model, effort, mode, browser, skills, mcp, tools, helpers, manage, check, on_fail
 - split: mode (same, or divide to write one assignment for each step after it, which reads it as {{split-id.output}}), prompt, model, effort. divide needs two or more steps after it.
 - debate: participants: [{model, effort, role, mcp}] (2 to 8), max_rounds (1 to 20), stop (agreement or rounds), prompt, judge_model
 - merge: strategy (combine, pick_best or vote), prompt, model, effort. It needs incoming edges.
 - loop: max_iterations (1 to 50), until (a condition a judge checks), body: { nodes, edges }. Inside the body {{loop-id.output}} is the previous round's result and {{loop-id.feedback}} says what to improve.
 - checkpoint: message. A person approves or edits what arrives before it goes on.
 - output: from (optional text, such as {{write.output}}; empty shows what the steps before it made), show (auto, text, image, video, audio, table, pdf or file; auto looks at what it is given), name (optional plain file name for a saved copy). It costs nothing and calls no model. Put one at the end of a flow so the person sees the result as what it is: a picture, a video, a table, a file. Give it an incoming edge.
+- flow: a group of steps shown as one card: description, body: { nodes, edges }. The steps inside see the flow around them.
+- flow that calls a saved flow: calls (the saved flow's name, exactly), with (what each input of that flow is given, such as { subject: "{{research.output}}" }), and an empty body: `body: { nodes: [] }`. Noon copies the saved flow's steps in when the file is read, so the file still stands alone when it is shared. The steps inside see only what `with` gives them, and the step hands on what the saved flow's output step shows, or else what its last steps made, so one flow's result can be the next flow's input. Every input the saved flow asks for must be in `with`, unless it has a default. A flow cannot call itself, and calls may sit at most 4 deep. Use this to build a flow out of flows the person already has, each running on the models it was made for.
+
+A mission, for a big job made of pieces that are alike. It is one flow file whose `flows:` holds each worker flow once, beside `nodes:`, and whose steps call them by name with `with` and an empty body. Each worker has its own description, inputs, nodes and edges, sees only its inputs, and may call another worker. Noon fills the calls in when the file is read, so it stays small, runs on its own and can be shared:
+```
+flows:
+  build_app:
+    description: Builds one app of the system
+    inputs:
+      app: { type: text, required: true }
+    nodes:
+      - { id: write, type: agent, model: cheap, prompt: "Write the {{inputs.app}} app in apps/{{inputs.app}}/", on_fail: { retry: 1, model: strong } }
+      - { id: check, type: agent, model: cheap, prompt: "Try the app and put right what is wrong:\n{{write.output}}", check: "apps/{{inputs.app}}/ has its files and they load with no errors" }
+    edges:
+      - write -> check
+nodes:
+  - { id: files, type: flow, calls: build_app, with: { app: files } }
+  - { id: terminal, type: flow, calls: build_app, with: { app: terminal } }
+notes:
+  - { text: "Each app is built and then checked.", near: files }
+zones:
+  - { title: "The apps", steps: [files, terminal] }
+```
+
+A call may also say `writes: ["apps/files"]`: the folders of the project it writes, or `[]` for none. Two calls that share a folder are never run at once.
+
+An agent step with `manage: true` may start the flows of the file's `flows:` while it works, with inputs it chooses, and wait for them: a manager for jobs that are not known until it is under way. Up to four run at once, their cost comes out of the step's money, and they start others only four deep. It needs `flows:` in the file, and cannot be `mode: plan`. It works with every model; Gemini, Codex and OpenCode ask for it in words.
+
+An agent step may say what must be so when it is done: `check: "the tests in apps/files pass"`. It is told to try that and to say whether it passed, and the step fails when it did not. `on_fail` says what is done when a step fails, in this order: `retry` (1 to 3 more tries, each told what went wrong), `model` (then once on another model) and `flow` (then a worker of the file's `flows:`, which is given `task`, `error` and `check` if its inputs ask for them). For example `on_fail: { retry: 2, flow: fix_it }`. A step with `mode: plan` can have neither.
+
+`notes` and `zones` may stand in any flow's block, for the person to read: they are never run and no step is shown them. A note is `text` in plain words, with `near` naming the step it is about and `tone` rose, lime or amber if you like. A zone is a `title` and the `steps` it goes round. Write one where it helps someone understand the flow, not on every step, and keep those already there.
 
 Step cards, for a step the app has no card for. When the person asks for a kind of step that does not exist (say "make a poster"), you may give it a card of its own: a name, a colour and a small picture. Write it in the front matter under `styles`, and name it in the step with `style`. The card is shared with the flow, so whoever opens the flow gets it.
 ```
@@ -45,6 +76,7 @@ A step uses it with `{ id: poster, type: agent, style: poster, prompt: "..." }`.
 Choose for every step:
 - model: choose by what the step does, from the models you are told are ready, and do not prefer one company by habit. Claude: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
 - A model may name another provider as `provider:model`, such as `openrouter:google/gemini-2.5-flash`, `opencode:anthropic/claude-sonnet-4-5` or `ollama:llama3.1:8b`. Use one where the person asked for it, where you are told that provider is ready, or where it plainly fits the step: a cheap, free or local model for a step that only reads and writes words, one that takes tools for a step that uses files, connectors or programs. Say in the plan why you chose it.
+- In a mission, or a flow meant for someone else, `strong` and `cheap` may stand where a model name goes, and name no company: `strong` is the person's usual model and `cheap` their small one.
 - effort, how much the model thinks: low (almost none), medium, high, xhigh, max. Use no more than the step needs.
 - mode: leave it out for a safe step, which uses only the listed permissions. `plan` for a step that changes files or takes actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.
 - browser: true only when a step has to use websites in the person's own browser.

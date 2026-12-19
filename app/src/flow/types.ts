@@ -78,6 +78,33 @@ export interface Flow {
   meta: Meta;
   body: string;
   graph: Graph;
+  /** A mission's own flows, by name, each written once and called by steps. */
+  flows?: Record<string, Worker>;
+  notes?: Note[];
+  zones?: Zone[];
+}
+
+/** A flow kept inside a mission file. */
+export interface Worker {
+  description?: string;
+  inputs?: Record<string, InputSpec>;
+  nodes: Graph["nodes"];
+  edges?: Graph["edges"];
+}
+
+export interface Note {
+  text: string;
+  /** The step it is about. */
+  near?: string;
+  at?: [number, number];
+  size?: [number, number];
+  tone?: StyleTone;
+}
+
+export interface Zone {
+  title: string;
+  steps: string[];
+  tone?: StyleTone;
 }
 
 /** `safe` is left out of the file. */
@@ -95,6 +122,12 @@ export interface AgentNode {
   browser?: boolean;
   /** It may start helper agents of its own. */
   helpers?: boolean;
+  /** It may start the flows kept in its file, and wait for them. */
+  manage?: boolean;
+  /** What must be so when the step is done. It fails when it is not. */
+  check?: string;
+  /** What is done when the step fails: tries again, then another model, then a flow of the file. */
+  on_fail?: { retry?: number; model?: string; flow?: string };
   skills?: string[];
   mcp?: string[];
   /** Programs from GitHub the flow carries, by name. */
@@ -153,11 +186,18 @@ export interface LoopNode {
   judge_model?: string;
 }
 
-/** A whole flow as one step: its steps live inside it and run once. */
+/** A whole flow as one step: its steps live inside it and run once. With `with`, it is a call of
+ *  a flow made on its own: a copy of that flow's steps, given only what `with` says. */
 export interface FlowStepNode {
   id: string;
   type: "flow";
   description?: string;
+  /** The name of the flow this is a copy of. */
+  calls?: string;
+  /** What each input of the flow inside is given, such as `{{research.output}}`. */
+  with?: Record<string, string>;
+  /** The folders of the project it writes. Two that share one are not run at once. */
+  writes?: string[];
   body: Graph;
 }
 

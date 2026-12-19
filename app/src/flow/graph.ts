@@ -1,6 +1,7 @@
 // Edits to a flow, as plain functions that return a new one. A `path` names the
 // steps that hold steps to go into: [] is the top of the flow, ["polish"] the body of `polish`.
 
+import { forgetStep, renameInBoard } from "./board";
 import type { Flow, FlowNode, Graph, NodeType } from "./types";
 
 export type Path = string[];
@@ -163,10 +164,11 @@ export function addNode(
 }
 
 export function removeNode(flow: Flow, path: Path, id: string): Flow {
-  return withGraph(flow, path, (graph) => ({
+  const next = withGraph(flow, path, (graph) => ({
     nodes: graph.nodes.filter((node) => node.id !== id),
     edges: graph.edges.filter((e) => !parseEdge(e).includes(id)),
   }));
+  return forgetStep(next, id);
 }
 
 /** A copy beside the step, fed by the same ones, so what it refers to stays
@@ -252,6 +254,8 @@ function renameIn(graph: Graph, from: string, to: string): Graph {
         next.message = text(next.message);
       if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
       if (next.type === "loop") next.until = text(next.until);
+      if (next.type === "flow" && next.with)
+        next.with = Object.fromEntries(Object.entries(next.with).map(([name, value]) => [name, text(value)]));
       if (next.type === "loop" || next.type === "flow") next.body = renameIn(next.body, from, to);
       return next;
     }),
@@ -276,7 +280,7 @@ export function renameNode(flow: Flow, from: string, to: string): Flow {
   if (!ID.test(to) || to === "inputs")
     throw new Error("A name can use letters, digits, - and _, and cannot be `inputs`.");
   if (allIds(flow.graph).includes(to)) throw new Error(`Another step is already called ${to}.`);
-  return { ...flow, graph: renameIn(flow.graph, from, to) };
+  return renameInBoard({ ...flow, graph: renameIn(flow.graph, from, to) }, from, to);
 }
 
 /** Settings that must stay even when empty, by kind of node. */

@@ -40,6 +40,8 @@ pub struct RawNode {
     pub version: f64,
     pub params: Value,
     pub disabled: bool,
+    /// Where it sat on n8n's board.
+    pub at: Option<[f64; 2]>,
 }
 
 /// A line from one node to another. `channel` is `main` for the flow of data,
@@ -155,7 +157,12 @@ fn workflow(value: &Value) -> Result<Workflow, N8nError> {
             .filter(|p| p.is_object())
             .map(|p| clean(p, &mut removed))
             .unwrap_or(Value::Null);
+        let at = node
+            .get("position")
+            .and_then(Value::as_array)
+            .and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?]));
         nodes.push(RawNode {
+            at,
             name,
             kind: kind.to_string(),
             version: node

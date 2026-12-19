@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flow_core::StepMode;
 use flow_runner::{
-    split_model, ChatEvent, ChatMode, ChatRequest, ClaudeCli, ClaudeEvent, ClaudeRequest, Converse,
-    EngineError, NodeResult, Provider, Reply, Session, Told,
+    claude_name, split_model, ChatEvent, ChatMode, ChatRequest, ClaudeCli, ClaudeEvent,
+    ClaudeRequest, Converse, EngineError, NodeResult, Provider, Reply, Session, Told, Toolbox,
+    TOOLBOX_SERVER,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -20,6 +21,8 @@ use tokio::sync::oneshot;
 use crate::agent::{AgentEngine, CHARS_PER_TOKEN};
 use crate::any::AnyEngine;
 use crate::safe::safe_command;
+use crate::tools;
+use crate::words::Hidden;
 
 /// What a model is told in a chat. A step's role says that nobody can answer; here
 /// someone can.
@@ -63,9 +66,49 @@ pub(crate) struct Talk {
     waiting: Waiting,
     /// The plugins whose skills may be loaded.
     pub(crate) skills: Vec<PathBuf>,
+    /// The tools for working with flows, when this conversation has them.
+    pub(crate) toolbox: Option<Arc<dyn Toolbox>>,
 }
 
 impl Talk {
+    /// Whether a tool of the toolbox only looks, so the person need not be asked.
+    pub(crate) fn toolbox_looks(&self, tool: &str) -> Option<bool> {
+        let toolbox = self.toolbox.as_ref()?;
+        toolbox
+            .tools()
+            .into_iter()
+            .find(|spec| spec.name == tool)
+            .map(|spec| spec.looks)
+    }
+
+    /// Whether the person need not be asked about a tool of the toolbox: it only looks,
+    /// or the person let the model go ahead (Auto, or an approved plan).
+    pub(crate) fn toolbox_free(&self, tool: &str) -> bool {
+        self.toolbox_looks(tool).unwrap_or(false) || self.going.load(Ordering::Relaxed)
+    }
+
+    /// Runs one of the flow tools under the rules of the chat, or says why the person
+    /// said no. `None`: the name is not one of them.
+    pub(crate) async fn use_toolbox(
+        &self,
+        name: &str,
+        input: &Value,
+        events: &UnboundedSender<ClaudeEvent>,
+    ) -> Option<Result<String, String>> {
+        self.toolbox_looks(name)?;
+        let toolbox = self.toolbox.as_ref()?;
+        if !self.toolbox_free(name) {
+            let shown = claude_name(TOOLBOX_SERVER, name);
+            if let Reply::Deny(why) = self.ask(&shown, input, events).await {
+                return Some(Err(why.trim().trim_end_matches('.').to_string()));
+            }
+        }
+        Some(Ok(match toolbox.call(name, input.clone()).await {
+            Ok(text) => tools::clip(&text, tools::MOST_OUTPUT),
+            Err(text) => format!("Error: {text}"),
+        }))
+    }
+
     /// Whether the person need not be asked about this tool, used like this.
     pub(crate) fn is_free(&self, tool: &str, input: &Value) -> bool {
         if self.free.contains(&tool) {
@@ -160,6 +203,8 @@ async fn relay(
     // The row of the tool that is running. It is done when the next thing happens.
     let mut open: Option<String> = None;
     let mut said = false;
+    // Blocks a model writes to ask for a tool are not for the person to read.
+    let mut hidden = Hidden::default();
     let close = |open: &mut Option<String>, ok: bool| {
         if let Some(id) = open.take() {
             let _ = events.send(ChatEvent::ToolDone { id, ok });
@@ -169,12 +214,19 @@ async fn relay(
         match event {
             ClaudeEvent::Init { .. } => drop(events.send(ChatEvent::Started)),
             ClaudeEvent::TextDelta(text) => {
-                close(&mut open, true);
-                said = said || !text.trim().is_empty();
-                let _ = events.send(ChatEvent::Text(text));
+                let text = hidden.shown(&text);
+                if !text.is_empty() {
+                    close(&mut open, true);
+                    said = said || !text.trim().is_empty();
+                    let _ = events.send(ChatEvent::Text(text));
+                }
             }
             ClaudeEvent::ToolUse { name, input } => {
                 close(&mut open, true);
+                let held = hidden.rest();
+                if !held.is_empty() {
+                    let _ = events.send(ChatEvent::Text(held));
+                }
                 let id = format!("row-{}", ROWS.fetch_add(1, Ordering::Relaxed));
                 open = Some(id.clone());
                 let _ = events.send(ChatEvent::Tool { id, name, input });
@@ -196,6 +248,10 @@ async fn relay(
         }
     }
     close(&mut open, true);
+    let held = hidden.rest();
+    if !held.is_empty() {
+        let _ = events.send(ChatEvent::Text(held));
+    }
     said
 }
 
@@ -230,6 +286,7 @@ impl AgentEngine {
                 .chain(&req.extra_plugins)
                 .cloned()
                 .collect(),
+            toolbox: req.toolbox.clone(),
         };
         let (told, heard) = unbounded_channel();
         let (result, _) = tokio::join!(
@@ -267,7 +324,8 @@ impl AnyChat {
     }
 
     /// Gemini CLI, Codex CLI or OpenCode. None can ask the person from here, so none is
-    /// let to change anything, whatever the person has allowed.
+    /// let to change files, whatever the person has allowed. Noon's flow tools it asks
+    /// for in words, under the same rules as every other model.
     async fn program(
         &self,
         req: ChatRequest,
@@ -285,18 +343,28 @@ impl AnyChat {
             restricted: true,
             ..Default::default()
         };
+        let talk = Talk {
+            free: LOOKING,
+            plan: false,
+            going: AtomicBool::new(req.mode == ChatMode::Auto),
+            unlocked: AtomicBool::new(false),
+            waiting: Waiting::default(),
+            skills: Vec::new(),
+            toolbox: req.toolbox.clone(),
+        };
         let (told, heard) = unbounded_channel();
-        let (result, said) = tokio::join!(
-            self.engine.program(step, provider, model, told, CHAT_ROLE),
-            relay(heard, events.clone(), Waiting::default())
+        let (done, said) = tokio::join!(
+            self.engine
+                .program(step, provider, model, told, CHAT_ROLE, Some(&talk)),
+            relay(heard, events.clone(), talk.waiting.clone())
         );
-        let mut result = result?;
+        let (mut result, latest) = done?;
         result.cost_usd += req.spent;
         if !said && !result.is_error && !result.text.is_empty() {
             let _ = events.send(ChatEvent::Text(result.text.clone()));
         }
-        if result.input_tokens > 0 {
-            let _ = events.send(ChatEvent::Context(result.input_tokens));
+        if latest > 0 {
+            let _ = events.send(ChatEvent::Context(latest));
         }
         Ok(result)
     }

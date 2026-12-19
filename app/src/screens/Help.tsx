@@ -26,6 +26,7 @@ type Tone = "lime" | "rose" | "amber";
 const TOPIC_ART: Record<string, [IconType, Tone]> = {
   flow: [Workflow, "lime"],
   claude: [Sparkles, "rose"],
+  manager: [WorkflowDuo, "rose"],
   models: [Cpu, "lime"],
   run: [Play, "lime"],
   skills: [Puzzle, "lime"],

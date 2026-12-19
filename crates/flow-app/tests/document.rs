@@ -91,3 +91,22 @@ fn sharing_a_flow_says_where_its_installed_skills_come_from() {
     assert_eq!(flow.meta.requires.skills.len(), 1);
     assert_eq!(flow.meta.requires.skills[0].git_ref, "b".repeat(40));
 }
+
+#[test]
+fn a_flow_that_brings_files_may_be_bigger_than_a_flow_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("big.md");
+    let flow = "---\nflowagent: 1\nname: Big\n---\n```flow\nnodes:\n  - { id: a, type: agent, prompt: hi }\n```\n";
+    let brought = format!(
+        "{flow}\n{}\n\n### `a.txt`\n\n````\n{}\n````\n",
+        flow_core::FILES_MARK,
+        "x".repeat(2 * 1024 * 1024)
+    );
+    std::fs::write(&path, brought).unwrap();
+    assert_eq!(flow_app::read_flow(&path).unwrap().graph.nodes.len(), 1);
+
+    // The flow itself is still held to its own size.
+    let swollen = flow.replace("prompt: hi", &format!("prompt: {}", "x".repeat(2 << 20)));
+    std::fs::write(&path, swollen).unwrap();
+    assert!(flow_app::read_flow(&path).unwrap_err().contains("too big"));
+}

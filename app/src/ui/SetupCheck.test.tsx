@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { Home } from "../screens/Home";
+import { New } from "../screens/New";
 import type { Check } from "../flow/health";
 import { DEFAULTS } from "../flow/settings";
 import { CheckLine } from "./SetupCheck";
@@ -32,51 +32,56 @@ describe("a line of the setup check", () => {
   });
 });
 
-describe("Home", () => {
-  // There is no page here: Home asks the browser for a saved choice and for the launch screen.
+describe("the New page", () => {
+  // There is no page here: it asks the browser for a saved choice and for the launch screen.
   beforeAll(() => {
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
     vi.stubGlobal("document", { getElementById: () => null });
   });
   afterAll(() => vi.unstubAllGlobals());
 
-  const page = () =>
+  const page = (over: Partial<Parameters<typeof New>[0]> = {}) =>
     renderToStaticMarkup(
-    <Home
-      claude={{ state: "ready", version: "2.1.0" }}
-      claudeProblem={null}
-      folder="C:\\Users\\me\\FlowAgent"
-      folderChosen={true}
-      onPickFolder={() => {}}
-      githubReady={true}
-      onConnectGithub={() => {}}
-      favorites={[]}
-      onFavorite={() => {}}
-      onRemoveFavorite={() => {}}
-      onOpenFile={() => {}}
-      onExample={() => {}}
-      onCreate={() => {}}
-      onCheck={() => {}}
-      onStartEmpty={() => {}}
-      onRuns={() => {}}
-      onSettings={() => {}}
-      onClaude={() => {}}
-      settings={DEFAULTS}
-      onChangeSettings={() => {}}
-      onProviders={() => {}}
-    />,
-  );
+      <New
+        claude={{ state: "ready", version: "2.1.0" }}
+        claudeProblem={null}
+        folder="C:\\Users\\me\\FlowAgent"
+        folderChosen={true}
+        onPickFolder={() => {}}
+        githubReady={true}
+        onConnectGithub={() => {}}
+        onOpenFile={() => {}}
+        onCreate={() => {}}
+        onCheck={() => {}}
+        onStartEmpty={() => {}}
+        onSettings={() => {}}
+        onClaude={() => {}}
+        settings={DEFAULTS}
+        onChangeSettings={() => {}}
+        onProviders={() => {}}
+        {...over}
+      >
+        <p id="the-chat">chat</p>
+      </New>,
+    );
 
-  it("has a box to say what the flow should do, with a name for the screen reader", () => {
-    expect(page()).toContain('aria-label="Describe a flow"');
-    expect(page()).toContain(">What should it do?</label>");
+  it("gives the page to the chat it is handed", () => {
+    expect(page()).toMatch(/<div class="new-chat"><p id="the-chat">chat<\/p><\/div>/);
   });
 
-  it("cannot be sent empty", () => {
-    expect(page()).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>/);
+  it("is named for the screen reader", () => {
+    expect(page()).toContain('<h1 class="sr-only">New</h1>');
   });
 
-  it("has a way to check the setup", () => {
-    expect(page()).toContain("Check my setup");
+  it("has a way to check the setup, and the ways to start a flow by hand", () => {
+    const html = page();
+    expect(html).toContain("Check my setup");
+    for (const name of ["New flow", "Create with AI", "Open a file"]) expect(html).toContain(name);
+  });
+
+  it("says when no model is connected, and offers every one to connect", () => {
+    const html = page({ claude: { state: "notFound" } });
+    expect(html).toContain("Connect a model");
+    expect(html).not.toContain("Claude Code ready");
   });
 });

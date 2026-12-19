@@ -101,6 +101,7 @@ export type RunEvent =
   | { kind: "text"; data: { node: string; delta: string } }
   | { kind: "progress" | "warning"; data: { node: string; message: string } }
   | { kind: "doing"; data: { node: string; doing: string } }
+  | { kind: "wrote"; data: { node: string; path: string } }
   | { kind: "given"; data: { node: string; text: string } }
   | { kind: "failed"; data: { node: string; error: string } }
   | { kind: "finished"; data: Finished }
@@ -233,6 +234,7 @@ function applyEvent(state: RunState, event: RunEvent): RunState {
         status: "running",
       }));
     case "session":
+    case "wrote":
       return state;
     case "spent":
       return { ...state, spent: event.data.spent, cap: event.data.cap };
@@ -302,6 +304,7 @@ function lineFor(state: RunState, event: RunEvent): Omit<LogLine, "at"> | null {
     case "text":
     case "doing":
     case "given":
+    case "wrote":
     case "session":
       return null;
     case "helper": {

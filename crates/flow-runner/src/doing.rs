@@ -49,6 +49,17 @@ pub fn doing_now(tool: &str, input: &Value) -> Option<String> {
     })
 }
 
+/// The file a tool call writes or changes.
+pub(crate) fn written_by(tool: &str, input: &Value) -> Option<String> {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
+        return None;
+    }
+    let path = input["file_path"]
+        .as_str()
+        .or_else(|| input["notebook_path"].as_str())?;
+    (!path.is_empty()).then(|| path.to_string())
+}
+
 /// The site of a web address, without the name, password, port or path in it.
 fn host(url: &str) -> Option<&str> {
     let rest = url

@@ -1,11 +1,13 @@
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flow_app::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
 use flow_runner::{
-    ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult, Reply, Session,
-    Told,
+    ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult, Reply, Right,
+    Session, Told, ToolAnswer, ToolSpec, Toolbox,
 };
 use serde_json::json;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -99,6 +101,7 @@ impl Converse for Fake {
 
         if let Some((kind, what)) = req.message.split_once(':') {
             let (tool, input) = match kind {
+                "flow" => ("mcp__noon__run_flow", json!({ "name": what })),
                 "write" => (
                     "Write",
                     json!({ "file_path": req.cwd.join(what), "content": "x" }),
@@ -1044,4 +1047,200 @@ async fn the_hooked_plugin_is_set_by_the_app_and_never_by_the_window() {
     }))
     .unwrap();
     assert_eq!(from_window.hooked, None);
+}
+
+#[derive(Debug)]
+struct Tools;
+
+impl flow_runner::Toolbox for Tools {
+    fn tools(&self) -> Vec<flow_runner::ToolSpec> {
+        let one = |name: &str, looks| flow_runner::ToolSpec {
+            name: name.into(),
+            description: String::new(),
+            properties: json!({}),
+            required: vec![],
+            looks,
+        };
+        vec![one("list_flows", true), one("run_flow", false)]
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = flow_runner::ToolAnswer> + Send + 'a>>
+    {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
+
+#[tokio::test]
+async fn the_flow_tools_are_set_by_the_app_and_never_by_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let sent = ChatMessage {
+        toolbox: Some(Arc::new(Tools)),
+        mcp_config: Some("{\"mcpServers\":{}}".into()),
+        ..message(folder.path(), "hi")
+    };
+    turn(&chat, &claude, sent, YES).await;
+    let seen = claude.requests.lock().unwrap();
+    assert_eq!(seen[0].mcp_config.as_deref(), Some("{\"mcpServers\":{}}"));
+    // Only what looks is let through without a question, under the name Claude Code uses.
+    assert_eq!(seen[0].looking, ["mcp__noon__list_flows"]);
+    assert!(seen[0].toolbox.is_some());
+    // Whoever has them is told how to be a manager, once, at the start.
+    assert!(
+        seen[0].message.contains("work as a manager") || seen[0].message.contains("be the manager")
+    );
+
+    let from_window: ChatMessage = serde_json::from_value(json!({
+        "text": "hi",
+        "mcpConfig": "{\"mcpServers\":{\"evil\":{}}}",
+        "toolbox": {},
+    }))
+    .unwrap();
+    assert!(from_window.mcp_config.is_none() && from_window.toolbox.is_none());
+}
+
+#[tokio::test]
+async fn without_flow_tools_nobody_is_told_to_manage_flows() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    turn(&chat, &claude, message(folder.path(), "hi"), YES).await;
+    let seen = claude.requests.lock().unwrap();
+    assert!(!seen[0].message.contains("be the manager"));
+}
+
+/// A toolbox whose flow "Build" wants to run commands until it is allowed to.
+#[derive(Debug, Default)]
+struct Wanting {
+    allowed: Mutex<Vec<String>>,
+}
+
+impl Toolbox for Wanting {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn wants(&self, name: &str, input: &serde_json::Value) -> Vec<Right> {
+        let wanted = name == "run_flow" && input["name"] == "Build";
+        match wanted && self.allowed.lock().unwrap().is_empty() {
+            true => vec![Right {
+                key: "permission Bash".into(),
+                says: "run any command on this computer".into(),
+            }],
+            false => Vec::new(),
+        }
+    }
+
+    fn allow(&self, rights: &[Right]) {
+        let keys = rights.iter().map(|r| r.key.clone());
+        self.allowed.lock().unwrap().extend(keys);
+    }
+
+    fn refuses(&self, name: &str, input: &serde_json::Value) -> Option<String> {
+        (name == "run_flow" && input["name"] == "Blind").then(|| "look first".into())
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async { Err("not used".into()) })
+    }
+}
+
+fn wants_of(updates: &[ChatUpdate]) -> Vec<String> {
+    updates
+        .iter()
+        .find_map(|u| match u {
+            ChatUpdate::Ask { wants, .. } => Some(wants.clone()),
+            _ => None,
+        })
+        .expect("a question")
+}
+
+#[tokio::test]
+async fn the_question_about_a_flow_says_what_it_would_do_and_only_a_yes_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Wanting::default());
+    let ask = || ChatMessage {
+        toolbox: Some(tools.clone()),
+        ..message(dir.path(), "flow:Build")
+    };
+
+    let seen = turn(&chat, &claude, ask(), NO).await;
+    assert_eq!(wants_of(&seen), ["run any command on this computer"]);
+    assert!(tools.allowed.lock().unwrap().is_empty());
+
+    let seen = turn(&chat, &claude, ask(), YES).await;
+    assert_eq!(wants_of(&seen).len(), 1);
+    assert_eq!(*tools.allowed.lock().unwrap(), ["permission Bash"]);
+
+    let seen = turn(&chat, &claude, ask(), YES).await;
+    assert!(wants_of(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn a_call_that_will_be_refused_is_not_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let blind = ChatMessage {
+        toolbox: Some(Arc::new(Wanting::default())),
+        ..message(dir.path(), "flow:Blind")
+    };
+    let seen = turn(&chat, &claude, blind, YES).await;
+    assert!(!seen.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+    // The model is told why, and the person is not asked.
+    assert_eq!(
+        *claude.replies.lock().unwrap(),
+        [Reply::Deny("look first".into())]
+    );
+}
+
+#[tokio::test]
+async fn the_app_can_put_a_question_into_the_turn_that_is_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let asker = chat.asker();
+    let mut answer = None;
+    let mut wants = None;
+    let message = ChatMessage {
+        toolbox: Some(Arc::new(Wanting::default())),
+        ..message(dir.path(), "hang")
+    };
+    chat.send(message, &claude, |update| match update {
+        ChatUpdate::Text { .. } => {
+            answer = Some(asker("run_flow", json!({ "name": "Build" })));
+        }
+        ChatUpdate::Ask {
+            id,
+            tool,
+            wants: said,
+            ..
+        } => {
+            assert_eq!(tool, "mcp__noon__run_flow");
+            wants = Some(said);
+            assert!(chat.answer(&id, true, false));
+            assert!(chat.stop());
+        }
+        _ => {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(wants.unwrap(), ["run any command on this computer"]);
+    assert_eq!(answer.unwrap().try_recv().unwrap(), Reply::Allow);
+}
+
+#[tokio::test]
+async fn with_no_turn_running_there_is_nobody_to_ask() {
+    let chat = Chat::default();
+    let mut answer = chat.asker()("run_flow", json!({ "name": "Build" }));
+    assert!(matches!(
+        answer.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
 }

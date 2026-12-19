@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type Favorite, type SavedFlow } from "../api";
-import { ago } from "../flow/form";
+import { api, type Example, type Favorite, type SavedFlow } from "../api";
+import { ago, money } from "../flow/form";
+import { allNodes } from "../flow/graph";
 import { onlyMatching } from "../flow/library";
+import type { Flow } from "../flow/types";
 import { FlowCard } from "../ui/home/FlowCard";
 import {
   FilePlusDuo as FilePlus,
+  FileTextDuo as FileText,
   FolderDuo,
   FolderOpenDuo as FolderOpen,
   RefreshCw,
@@ -25,6 +28,8 @@ interface Props {
   onRemoveFavorite: (favorite: Favorite) => void;
   onNew: () => void;
   onOpenFile: () => void;
+  /** Opens a ready-made flow. */
+  onExample: (flow: Flow) => void;
   /** Changes when a flow is saved, so the list reads again. */
   saves: number;
 }
@@ -38,12 +43,16 @@ const folderOf = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2,
 export function Flows(props: Props) {
   const [saved, setSaved] = useState<SavedFlow[] | null>(null);
   const [text, setText] = useState("");
+  const [examples, setExamples] = useState<Example[]>([]);
   const now = Date.now();
 
   const refresh = useCallback(() => {
     api.libraryList().then(setSaved, (e) => showToast({ kind: "error", text: String(e) }));
   }, []);
   useEffect(refresh, [refresh, props.saves]);
+  useEffect(() => {
+    api.examples().then(setExamples, () => setExamples([]));
+  }, []);
 
   const forget = (flow: SavedFlow) => {
     api.libraryForget(flow.path).then(
@@ -159,6 +168,30 @@ export function Flows(props: Props) {
                     onClick={() => props.onRemoveFavorite(favorite)}
                   />
                 }
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {examples.length > 0 && (
+        <section id="flows-templates" aria-labelledby="flows-templates-title" className="mt-5">
+          <h2 id="flows-templates-title">Templates</h2>
+          <ul className="flow-grid">
+            {examples.map(({ id, flow }) => (
+              <FlowCard
+                key={id}
+                name={flow.meta.name}
+                about={flow.meta.description}
+                meta={[
+                  count(allNodes(flow.graph).length, "step"),
+                  flow.meta.budget_usd != null ? `${money(flow.meta.budget_usd)} at most` : "",
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+                icon={FileText}
+                tone="lime"
+                onOpen={() => props.onExample(flow)}
               />
             ))}
           </ul>

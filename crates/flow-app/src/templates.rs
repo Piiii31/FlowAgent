@@ -21,6 +21,8 @@ const ALL: &[Template] = &[
     example!("look-from-three-sides"),
     example!("improve-until-good"),
     example!("weekly-update"),
+    example!("research-swarm"),
+    example!("write-review-rewrite"),
 ];
 
 pub fn templates() -> &'static [Template] {

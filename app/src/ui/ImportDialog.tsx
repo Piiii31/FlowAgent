@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type Description, type ToolState } from "../api";
+import { api, type BuiltFile, type Description, type ToolState } from "../api";
 import { money } from "../flow/form";
 import { allNodes } from "../flow/graph";
+import { modelsNamed } from "../flow/pack";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
 import type { Flow, SkillRef } from "../flow/types";
+import { BroughtFiles } from "./BroughtFiles";
 import { Dialog } from "./Dialog";
 import { SkillReview } from "./SkillReview";
 import { ToolPanel } from "./ToolPanel";
@@ -34,6 +36,8 @@ export function ImportDialog(props: {
   onAdd?: () => void;
   /** What the open flow's steps may not do yet, and could if this were added. */
   gains?: string[];
+  /** Files it would write on this computer, when it is opened. */
+  brought?: BuiltFile[];
   onCancel: () => void;
   onOpen: () => void;
 }) {
@@ -64,6 +68,9 @@ export function ImportDialog(props: {
     };
   }, [props.flow, props.folder, installs]);
 
+  const files = props.brought ?? [];
+  const refused = files.some((file) => file.left_out !== null);
+  const models = modelsNamed(props.flow);
   const prompts = allNodes(props.flow.graph).flatMap((node) => {
     const text =
       node.type === "loop"
@@ -109,14 +116,23 @@ export function ImportDialog(props: {
             </button>
           )}
           {!(props.adding && props.onAdd) && (
-            <button type="button" className="btn btn-primary" onClick={props.onOpen} disabled={!found}>
-              {props.discards ? "Discard changes and open" : "Open flow"}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={props.onOpen}
+              disabled={!found || refused}
+            >
+              {props.discards
+                ? "Discard changes and open"
+                : files.length > 0
+                  ? "Write the files and open"
+                  : "Open flow"}
             </button>
           )}
         </>
       }
     >
-      <p className="hint">
+      <p className="hint wrap-anywhere">
         From {props.source}. {props.adding ? "Adding" : "Opening"} runs nothing.
       </p>
       {error && <p className="bad selectable mt-2">{error}</p>}
@@ -203,6 +219,20 @@ export function ImportDialog(props: {
                   onChanged={() => setInstalls((n) => n + 1)}
                 />
               ))}
+            </Section>
+          )}
+
+          {files.length > 0 && <BroughtFiles files={files} folder={props.folder} />}
+
+          {models.length > 0 && (
+            <Section title="Models it asks for">
+              <p>{models.join(", ")}</p>
+              {models.some((m) => m === "strong" || m === "cheap") && (
+                <p className="hint">
+                  <code className="mono">strong</code> and <code className="mono">cheap</code> are picked
+                  from the models you have connected.
+                </p>
+              )}
             </Section>
           )}
 

@@ -12,6 +12,7 @@ const plan = (patch: Partial<Ask> = {}): Ask => ({
   input: { plan: "1. Write the file\n2. Run the tests" },
   summary: "",
   risky: false,
+  wants: [],
   answer: null,
   ...patch,
 });
@@ -47,5 +48,135 @@ describe("a plan put to the person", () => {
   test("another question is worded for whoever asks it", () => {
     const write = plan({ tool: "Write", input: { file_path: "a.txt", content: "x" }, summary: "a.txt" });
     expect(draw(write, "Ollama")).toContain("Ollama wants to");
+  });
+});
+
+describe("a flow a model wants to run", () => {
+  const run = (patch: Partial<Ask> = {}): Ask => ({
+    type: "ask",
+    id: "f1",
+    tool: "mcp__noon__run_flow",
+    input: { name: "Research", inputs: { topic: "solar" }, model: "openrouter:free" },
+    summary: "Research (topic: solar)",
+    risky: false,
+    wants: [],
+    answer: null,
+    ...patch,
+  });
+
+  test("says which flow, on which model, and what it is given", () => {
+    const html = draw(run());
+    expect(html).toContain("wants to run a flow");
+    expect(html).toContain("Research");
+    expect(html).toContain("openrouter:free");
+    expect(html).toContain("topic: solar");
+    expect(html).toContain("spends what its steps cost");
+  });
+
+  test("shows a flow that is to be saved, in full", () => {
+    const html = draw(run({ tool: "write_flow", input: { markdown: "---\nname: Swarm\n---" } }));
+    expect(html).toContain("wants to save a new flow");
+    expect(html).toContain("name: Swarm");
+  });
+});
+
+const flowAsk = (patch: Partial<Ask> = {}): Ask =>
+  plan({
+    tool: "mcp__noon__run_flow",
+    input: { name: "Build" },
+    summary: "Build",
+    wants: ["run any command on this computer", "create and change files"],
+    ...patch,
+  });
+
+describe("a mission a model proposes", () => {
+  const mission = () =>
+    flowAsk({
+      tool: "mcp__noon__propose_mission",
+      summary: "Tiny web OS",
+      input: {
+        name: "Tiny web OS",
+        goal: "A very small desktop in the browser",
+        pieces: [{ id: "design", title: "Design it" }, { id: "build", after: ["design"] }],
+        budget_usd: 2,
+      },
+      wants: ["spend up to $2.00 on this mission", "create and change files"],
+    });
+
+  test("shows what will be made, its pieces and what a yes allows", () => {
+    const html = draw(mission());
+    expect(html).toContain("wants to start a mission");
+    expect(html).toContain("Tiny web OS");
+    expect(html).toContain("A very small desktop in the browser");
+    expect(html).toContain("Design it");
+    expect(html).toContain("after design");
+    expect(html).toContain("spend up to $2.00");
+    expect(html).toContain("Approve the mission");
+    expect(html).not.toContain("budget_usd");
+    // The yes is for this mission alone.
+    expect(html).not.toContain("rest of this chat");
+  });
+});
+
+describe("a mission built before, done again", () => {
+  test("says which one is taken over, with no list of pieces to read", () => {
+    const html = draw(
+      flowAsk({
+        tool: "mcp__noon__propose_mission",
+        summary: "Little desktop",
+        input: { name: "Little desktop", goal: "A small desktop", reuse: "tiny-web-os", budget_usd: 2 },
+        wants: ["spend up to $2.00 on this mission, doing again tiny-web-os, built before for $0.50"],
+      }),
+    );
+    expect(html).toContain("Little desktop");
+    expect(html).toContain("<strong>tiny-web-os</strong>");
+    expect(html).toContain("built before for $0.50");
+    expect(html).toContain("Approve the mission");
+    expect(html).not.toContain("Its pieces");
+  });
+});
+
+describe("a mission that goes on", () => {
+  test("shows which one, that what is done is skipped, and what is left to spend", () => {
+    const html = draw(
+      flowAsk({
+        tool: "mcp__noon__continue_mission",
+        summary: "tiny-web-os",
+        input: { name: "tiny-web-os" },
+        wants: ["spend up to $1.75 more on this mission ($0.25 of $2.00 is spent, 1 of 2 pieces are done)"],
+      }),
+    );
+    expect(html).toContain("wants to go on with a mission");
+    expect(html).toContain("tiny-web-os");
+    expect(html).toContain("skipped");
+    expect(html).toContain("$1.75 more");
+    expect(html).toContain("Approve the mission");
+    expect(html).not.toContain("rest of this chat");
+    expect(html).not.toContain("{");
+  });
+});
+
+describe("a flow that wants to do more than look", () => {
+  test("says what a yes lets it do, and that it holds for this chat", () => {
+    const html = draw(flowAsk());
+    expect(html).toContain("A yes lets it");
+    expect(html).toContain("run any command on this computer");
+    expect(html).toContain("create and change files");
+    expect(html).toContain("for the rest of this chat");
+  });
+
+  test("an answered one still says what was allowed", () => {
+    expect(draw(flowAsk({ answer: "allowed" }))).toContain("run any command on this computer");
+  });
+
+  test("saving over a flow says what the flow would gain", () => {
+    const html = draw(
+      flowAsk({ tool: "mcp__noon__write_flow", input: { markdown: "x", overwrite: true }, summary: "Build" }),
+    );
+    expect(html).toContain("A yes lets it");
+  });
+
+  test("a flow that only looks says nothing about it", () => {
+    expect(draw(flowAsk({ wants: [] }))).not.toContain("A yes lets it");
   });
 });

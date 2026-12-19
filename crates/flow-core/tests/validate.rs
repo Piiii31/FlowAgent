@@ -375,3 +375,150 @@ fn an_output_step_may_only_use_what_ran_before_it() {
     let lost = "nodes: [{id: o, type: output, from: '{{nowhere.output}}'}]";
     assert!(!errors(lost).is_empty());
 }
+
+/// A call of a flow whose inside is `body`, given `with`, after step `a`.
+fn call(with: &str, body: &str) -> String {
+    format!(
+        "nodes:\n  - {{id: a, type: agent, prompt: x}}\n  - {{id: other, type: agent, prompt: x}}\n  - id: c\n    type: flow\n    calls: Research\n    with: {with}\n    body:\n      nodes: [{body}]\nedges: [a -> c]"
+    )
+}
+
+#[test]
+fn a_call_hands_its_inputs_to_the_steps_inside() {
+    let graph = call(
+        "{subject: '{{a.output}} and {{inputs.topic}}'}",
+        "{id: r, type: agent, prompt: 'study {{inputs.subject}}'}",
+    );
+    assert!(
+        validate(&flow(&graph)).is_ok(),
+        "{:?}",
+        validate(&flow(&graph))
+    );
+}
+
+#[test]
+fn a_call_sees_only_what_it_is_given() {
+    // The flow around has `topic`, but the call was not given it.
+    let graph = call(
+        "{subject: x}",
+        "{id: r, type: agent, prompt: 'study {{inputs.topic}}'}",
+    );
+    let e = errors(&graph);
+    assert!(
+        matches!(&e[..], [ValidationError::UnknownInput { input, .. }] if input == "topic"),
+        "{e:?}"
+    );
+    // Nor what ran before it.
+    let graph = call(
+        "{subject: x}",
+        "{id: r, type: agent, prompt: '{{a.output}}'}",
+    );
+    assert!(validate(&flow(&graph)).is_err());
+}
+
+#[test]
+fn what_a_call_is_given_is_checked_where_it_is_written() {
+    // `other` does not run before the call, and `nope` is no input of the flow around.
+    assert!(validate(&flow(&call(
+        "{subject: '{{other.output}}'}",
+        "{id: r, type: agent, prompt: x}"
+    )))
+    .is_err());
+    assert!(validate(&flow(&call(
+        "{subject: '{{inputs.nope}}'}",
+        "{id: r, type: agent, prompt: x}"
+    )))
+    .is_err());
+}
+
+#[test]
+fn an_input_of_a_call_is_a_plain_name() {
+    let e = errors(&call("{'two words': x}", "{id: r, type: agent, prompt: x}"));
+    assert!(
+        matches!(&e[..], [ValidationError::BadCallInput { .. }]),
+        "{e:?}"
+    );
+}
+
+/// Calls inside one another, `depth` deep.
+fn tower(depth: usize) -> String {
+    let mut inside = "{id: leaf, type: agent, prompt: x}".to_string();
+    for level in (0..depth).rev() {
+        inside = format!("{{id: c{level}, type: flow, with: {{}}, body: {{nodes: [{inside}]}}}}");
+    }
+    format!("nodes: [{inside}]")
+}
+
+#[test]
+fn calls_may_nest_four_deep_and_no_deeper() {
+    assert!(validate(&flow(&tower(MAX_CALL_DEPTH))).is_ok());
+    let e = errors(&tower(MAX_CALL_DEPTH + 1));
+    assert!(matches!(&e[..], [ValidationError::CallTooDeep(_)]), "{e:?}");
+}
+
+#[test]
+fn a_group_of_steps_still_sees_what_the_flow_has() {
+    // Without `with`, nothing changes: the steps inside read the flow's inputs.
+    let graph = "nodes:\n  - id: g\n    type: flow\n    body:\n      nodes: [{id: r, type: agent, prompt: '{{inputs.topic}}'}]";
+    assert!(validate(&flow(graph)).is_ok());
+}
+
+#[test]
+fn a_step_manages_only_the_flows_its_file_keeps() {
+    let found = errors("nodes: [{id: m, type: agent, prompt: go, manage: true}]");
+    assert_eq!(found, [ValidationError::NothingToManage("m".into())]);
+
+    const KEPT: &str = "flows:\n  build:\n    nodes: [{id: a, type: agent, prompt: build}]\n";
+    validate(&flow(&format!(
+        "{KEPT}nodes: [{{id: m, type: agent, prompt: go, manage: true}}]"
+    )))
+    .unwrap();
+    // Planning changes nothing, and starting flows does.
+    let found = errors(&format!(
+        "{KEPT}nodes: [{{id: m, type: agent, prompt: go, manage: true, mode: plan}}]"
+    ));
+    assert_eq!(found, [ValidationError::ManageWhilePlanning("m".into())]);
+}
+
+#[test]
+fn a_step_says_how_its_work_is_checked_and_what_happens_when_it_fails() {
+    let kept = "flows:\n  again:\n    inputs: { task: { type: text }, error: { type: text } }\n    nodes: [{id: a, type: agent, prompt: \"Do {{inputs.task}}: {{inputs.error}}\"}]\n";
+    let made = flow(&format!(
+        "{kept}nodes: [{{id: m, type: agent, prompt: go, check: npm test passes, on_fail: {{retry: 2, model: strong, flow: again}}}}]"
+    ));
+    validate(&made).unwrap();
+
+    // Written and read again, nothing is lost.
+    let text = to_markdown(&made).unwrap();
+    assert!(text.contains("check: npm test passes"), "{text}");
+    assert_eq!(parse(&text).unwrap().graph, made.graph);
+
+    // A step that says neither is written as before.
+    let plain = to_markdown(&flow("nodes: [{id: m, type: agent, prompt: go}]")).unwrap();
+    assert!(
+        !plain.contains("on_fail") && !plain.contains("check"),
+        "{plain}"
+    );
+}
+
+#[test]
+fn a_backup_flow_is_one_the_file_keeps_and_retries_are_few() {
+    let found = errors("nodes: [{id: m, type: agent, prompt: go, on_fail: {flow: nowhere}}]");
+    assert_eq!(
+        found,
+        [ValidationError::NoBackup {
+            node: "m".into(),
+            flow: "nowhere".into()
+        }]
+    );
+
+    let found = errors("nodes: [{id: m, type: agent, prompt: go, on_fail: {retry: 4}}]");
+    assert_eq!(found, [ValidationError::TooManyRetries("m".into())]);
+
+    let found = errors("nodes: [{id: m, type: agent, prompt: go, check: \" \"}]");
+    assert_eq!(found, [ValidationError::EmptyCheck("m".into())]);
+
+    // Planning asks a person, who is the check.
+    let found = errors("nodes: [{id: m, type: agent, prompt: go, check: it works, mode: plan}]");
+    assert_eq!(found, [ValidationError::CheckWhilePlanning("m".into())]);
+}

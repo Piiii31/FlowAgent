@@ -1,31 +1,40 @@
 //! Runs a flow's graph. Nodes in the same step run together, and a loop runs its
 //! body as a graph of its own.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use flow_core::{
-    ancestors, layers, refs, render, AgentNode, CheckpointNode, DebateNode, Flow, FlowStep, Graph,
-    LoopNode, MergeNode, MergeStrategy, Node, NodeKind, OutputNode, Ref, SplitMode, SplitNode,
-    StepMode, StopRule,
+    ancestors, folders_meet, layers, prefixed, project_folder, refs, render, workers_of, AgentNode,
+    CheckpointNode, DebateNode, Flow, FlowStep, Graph, LoopNode, MergeNode, MergeStrategy, Node,
+    NodeKind, OutputNode, Ref, SplitMode, SplitNode, StepMode, StopRule, MAX_CALL_DEPTH,
+    MOST_RETRIES,
 };
-use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use futures_util::FutureExt;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::Semaphore;
 
 use crate::claude::{Browser, ClaudeRequest, Session};
-use crate::doing::doing_now;
+use crate::doing::{doing_now, written_by};
 use crate::engine::{Engine, EngineError};
 use crate::events::{ClaudeEvent, NodeResult};
 use crate::limit::{self, AccountChange, Limit, LimitChoice, Paused, RateLimit, Spend};
+use crate::manage::{Board, Hands, Listed, Order, MOST_MANAGED};
 use crate::preflight::{plan, Checkpoint, Plan, PreflightError, RunOptions};
 use crate::skills::PLUGIN_NAME;
+use crate::toolbox::SERVER as TOOLBOX_SERVER;
 
 /// Less than this is no budget at all.
 const NO_BUDGET: f64 = 1e-6;
+
+/// The most models that work at once in one run; the rest wait their turn. Steps that only
+/// hold other steps (a loop, a called flow) and pauses do not count.
+pub const MOST_MODELS_AT_ONCE: usize = 8;
 /// Judges only compare answers, so the cheapest model does.
 const JUDGE_MODEL: &str = "haiku";
 /// How much of a node's prompt a dividing split is shown.
@@ -59,6 +68,12 @@ pub enum RunEvent {
     Given {
         node: String,
         text: String,
+    },
+    /// A file a step writes or changes, as it names it. Kept by the app, to know what a
+    /// mission built.
+    Wrote {
+        node: String,
+        path: String,
     },
     /// What a running step is doing: "Reading report.docx".
     Doing {
@@ -166,6 +181,7 @@ pub async fn run_flow<E: Engine>(
         switched: Mutex::default(),
         spent: Mutex::default(),
         raised: Mutex::default(),
+        working: Semaphore::new(MOST_MODELS_AT_ONCE),
     };
     Ok(runner
         .graph(&flow.graph, Scope::default(), flow.meta.budget_usd)
@@ -191,6 +207,11 @@ struct Scope {
     parts: BTreeMap<String, BTreeMap<String, String>>,
     /// Loop node, then the judge's notes on its last round.
     feedback: BTreeMap<String, String>,
+    /// Inside a call, the inputs it was given. They are all the steps there can ask for.
+    /// Outside one, the run's own inputs are used.
+    given: Option<BTreeMap<String, String>>,
+    /// How many flows started by managing steps these steps are inside.
+    depth: usize,
 }
 
 impl Scope {
@@ -264,6 +285,8 @@ struct Call<'a> {
     remember: bool,
     /// What to ask instead if `session` is a conversation that is gone.
     restart_with: Option<String>,
+    /// The connector of the flow tools, for a step that starts flows of its own.
+    serve: Option<Value>,
 }
 
 /// Which step a pause is for, and what it needs to carry on.
@@ -280,6 +303,8 @@ struct Guard {
     max_tool_calls: Option<u32>,
     /// Tool calls made in earlier goes at the same step.
     already: u32,
+    /// The step starts flows: it mostly waits for them.
+    managing: bool,
 }
 
 /// What a call to Claude left behind, whether or not it finished.
@@ -313,6 +338,8 @@ struct Runner<'f, E> {
     spent: Mutex<f64>,
     /// What people have allowed on top of the limits, in all, so far.
     raised: Mutex<f64>,
+    /// Room for the models at work: [`MOST_MODELS_AT_ONCE`].
+    working: Semaphore,
 }
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -411,37 +438,102 @@ impl<E: Engine> Runner<'_, E> {
     ) -> Boxed<'a, RunReport> {
         Box::pin(async move {
             let mut report = RunReport::default();
-            let mut dead: HashSet<String> = HashSet::new();
-
             // Validation has passed, so there is no cycle left to report.
-            for step in layers(graph).unwrap_or_default() {
-                let (skipped, ready): (Vec<_>, Vec<_>) = step.into_iter().partition(|id| {
-                    graph
+            let order: Vec<String> = layers(graph)
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect();
+            let mut waiting: Vec<&Node> = order
+                .iter()
+                .filter_map(|id| graph.nodes.iter().find(|n| n.id == *id))
+                .collect();
+            let mut over: HashSet<String> = HashSet::new();
+            let mut dead: HashSet<String> = HashSet::new();
+            // What the running nodes may still spend, set aside for each.
+            let mut set_aside: HashMap<String, f64> = HashMap::new();
+            // The folders the running nodes may be writing.
+            let mut busy: HashMap<String, Vec<String>> = HashMap::new();
+            let mut running = FuturesUnordered::new();
+
+            loop {
+                // In the order of the rows, so a skip is passed on in one go.
+                waiting.retain(|node| {
+                    let skip = graph
                         .edges
                         .iter()
-                        .any(|e| e.to == *id && dead.contains(&e.from))
+                        .any(|e| e.to == node.id && dead.contains(&e.from));
+                    if skip {
+                        self.send(RunEvent::Skipped(node.id.clone()));
+                        dead.insert(node.id.clone());
+                        report.skipped.push(node.id.clone());
+                    }
+                    !skip
                 });
-                for id in skipped {
-                    self.send(RunEvent::Skipped(id.clone()));
-                    dead.insert(id.clone());
-                    report.skipped.push(id);
+                let ready: Vec<&Node> = waiting
+                    .iter()
+                    .copied()
+                    .filter(|node| {
+                        graph
+                            .edges
+                            .iter()
+                            .all(|e| e.to != node.id || over.contains(&e.from))
+                    })
+                    .collect();
+                // Two that write one place never run at once: the later one waits.
+                let mut claimed: Vec<String> = busy.values().flatten().cloned().collect();
+                let ready: Vec<&Node> = ready
+                    .into_iter()
+                    .filter(|node| {
+                        let writes = writes_of(node);
+                        let free = !folders_meet(&writes, &claimed);
+                        if free {
+                            claimed.extend(writes);
+                        }
+                        free
+                    })
+                    .collect();
+
+                // What is free is shared by the nodes about to start. While others are at
+                // work, one waits rather than start with less than half of an even share.
+                let share = budget.map(|total| {
+                    let left = total - report.cost_usd;
+                    let free = left - set_aside.values().sum::<f64>();
+                    (free / ready.len().max(1) as f64, left)
+                });
+                let starts = !ready.is_empty()
+                    && share.is_none_or(|(share, left)| {
+                        let even = left / (running.len() + ready.len()) as f64;
+                        running.is_empty() || (share > NO_BUDGET && share >= even / 2.0)
+                    });
+                if starts {
+                    waiting.retain(|node| !ready.iter().any(|r| r.id == node.id));
+                    let share = share.map(|(share, _)| share);
+                    for node in ready {
+                        if let Some(share) = share {
+                            set_aside.insert(node.id.clone(), share.max(0.0));
+                        }
+                        busy.insert(node.id.clone(), writes_of(node));
+                        let seen = scope.clone();
+                        running.push(
+                            async move { (node, self.node(graph, node, &seen, share).await) },
+                        );
+                    }
                 }
 
-                // What is left of the budget is shared by the nodes about to start.
-                let share =
-                    budget.map(|total| (total - report.cost_usd) / ready.len().max(1) as f64);
-                let nodes: Vec<&Node> = ready
-                    .iter()
-                    .filter_map(|id| graph.nodes.iter().find(|n| n.id == *id))
-                    .collect();
-                let running: Vec<_> = nodes
-                    .iter()
-                    .map(|node| self.node(graph, node, &scope, share))
-                    .collect();
-                let outcomes = join_all(running).await;
-
-                for (node, (result, spent)) in nodes.into_iter().zip(outcomes) {
+                let Some(first) = running.next().await else {
+                    break;
+                };
+                // Everything that has ended by now is counted before the next one starts.
+                let mut ended = vec![first];
+                while let Some(Some(next)) = running.next().now_or_never() {
+                    ended.push(next);
+                }
+                for (node, (result, spent)) in ended {
                     let id = node.id.clone();
+                    over.insert(id.clone());
+                    set_aside.remove(&id);
+                    busy.remove(&id);
                     report.cost_usd += spent;
                     match result {
                         Ok(done) => {
@@ -458,6 +550,10 @@ impl<E: Engine> Runner<'_, E> {
                     }
                 }
             }
+            // As the flow reads, whichever ended first.
+            let place = |id: &String| order.iter().position(|other| other == id);
+            report.skipped.sort_by_key(place);
+            report.failed.sort_by_key(|(id, _)| place(id));
             report
         })
     }
@@ -567,7 +663,7 @@ impl<E: Engine> Runner<'_, E> {
             "step": serde_yaml_ng::to_string(node).ok(),
             "after": into,
             "answers": answers,
-            "inputs": self.plan.inputs,
+            "inputs": self.inputs_of(scope),
             "permissions": meta.permissions,
             "connectors": meta
                 .requires
@@ -587,6 +683,13 @@ impl<E: Engine> Runner<'_, E> {
                 .iter()
                 .map(|t| (&t.name, &t.git_ref, &t.run, &t.setup))
                 .collect::<Vec<_>>());
+        }
+        // A step that starts flows is also what the file keeps for it to start.
+        let uses_kept = |agent: &AgentNode| {
+            agent.manage || agent.on_fail.as_ref().is_some_and(|f| f.flow.is_some())
+        };
+        if matches!(&node.kind, NodeKind::Agent(agent) if uses_kept(agent)) {
+            seen["flows"] = json!(serde_yaml_ng::to_string(&self.flow.flows).ok());
         }
         fnv(&seen.to_string())
     }
@@ -625,6 +728,10 @@ impl<E: Engine> Runner<'_, E> {
                     servers.insert(format!("tool-{}", tool.name), host.server(tool));
                 }
             }
+        }
+        let managing = call.serve.is_some();
+        if let Some(server) = call.serve {
+            servers.insert(TOOLBOX_SERVER.into(), server);
         }
         let permissions = &self.flow.meta.permissions;
         // A person may have moved the run to another account or model since.
@@ -725,6 +832,7 @@ impl<E: Engine> Runner<'_, E> {
             let guard = Guard {
                 max_tool_calls: call.max_tool_calls,
                 already: tools_used,
+                managing,
             };
             let (result, seen) = self
                 .attempt(node, request.clone(), call.stream, guard)
@@ -871,12 +979,24 @@ impl<E: Engine> Runner<'_, E> {
                         continue;
                     }
                     ClaudeEvent::ToolUse { name, input } => {
+                        if let Some(path) = written_by(&name, &input) {
+                            let node = node.into();
+                            self.send(RunEvent::Wrote { node, path });
+                        }
                         if let Some(doing) = doing_now(&name, &input) {
                             let node = node.into();
                             self.send(RunEvent::Doing { node, doing });
                         }
+                        // Waiting again for a flow is not being stuck.
+                        let waiting = guard.managing
+                            && ["wait_any", "wait_flow", "flow_status"]
+                                .iter()
+                                .any(|tool| name.ends_with(tool));
                         let same = (name.clone(), input.to_string());
-                        if last.as_ref() == Some(&same) {
+                        if waiting {
+                            last = None;
+                            repeats = 0;
+                        } else if last.as_ref() == Some(&same) {
                             repeats += 1;
                         } else {
                             repeats = 1;
@@ -917,6 +1037,13 @@ impl<E: Engine> Runner<'_, E> {
         // Claude is watched while it works, so that a guard can stop it. Dropping
         // the run ends the process.
         let result = {
+            // A step that waits for flows of its own takes no turn from them. The turns are
+            // never closed, so taking one cannot fail.
+            let _turn = if guard.managing {
+                None
+            } else {
+                self.working.acquire().await.ok()
+            };
             let mut work = std::pin::pin!(self.engine.run(request, sender));
             let mut watch = std::pin::pin!(forward);
             let mut finished = None;
@@ -1050,8 +1177,13 @@ impl<E: Engine> Runner<'_, E> {
     }
 
     fn render(&self, template: &str, scope: &Scope) -> Result<String, String> {
-        render(template, &self.plan.inputs, &scope.outputs, &scope.feedback)
-            .map_err(|e| e.to_string())
+        render(
+            template,
+            self.inputs_of(scope),
+            &scope.outputs,
+            &scope.feedback,
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// What a dividing split is told about one of its workers.
@@ -1115,23 +1247,102 @@ impl<E: Engine> Runner<'_, E> {
             return self.planned(id, agent, scope, meter).await;
         }
         let task = self.render(&agent.prompt, scope)?;
-        // Only a step of the flow itself has an earlier conversation to go on in.
-        let old = self.opts.resume.get(id).filter(|_| top);
+        // What must be so may name what the step was given, as its task does.
+        let check = agent
+            .check
+            .as_deref()
+            .map(|check| self.render(check, scope))
+            .transpose()?;
+        let on_fail = agent.on_fail.clone().unwrap_or_default();
+        // One model for each try: the step's own, then the other one it names.
+        let again = 1 + on_fail.retry.min(MOST_RETRIES) as usize;
+        let mut models = vec![agent.model.clone(); again];
+        models.extend(on_fail.model.clone().map(Some));
+
+        let mut failed: Option<String> = None;
+        for model in models {
+            if let Some(why) = &failed {
+                if self.headroom(meter).is_some_and(|room| room < NO_BUDGET) {
+                    break;
+                }
+                self.warn(id, format!("{why}; trying again"));
+            }
+            let mut prompt = task.clone();
+            if let Some(why) = &failed {
+                prompt.push_str(&format!(
+                    "\n\nThe last try failed: {why}\nWhat it made may still be there: look, and put it right."
+                ));
+            }
+            if let Some(check) = &check {
+                prompt.push_str(&checking(check));
+            }
+            // Only the first try of a step of the flow itself has an earlier conversation.
+            let first = failed.is_none();
+            let done = self
+                .one_try(
+                    id,
+                    agent,
+                    prompt,
+                    model,
+                    scope.depth,
+                    meter,
+                    top && first,
+                    top,
+                )
+                .await;
+            let done = match &check {
+                Some(_) => done.and_then(|answer| checked(&answer)),
+                None => done,
+            };
+            match done {
+                Ok(text) => return Ok(text.into()),
+                Err(why) => failed = Some(why),
+            }
+        }
+        // There is always a first try, so there is always a reason here.
+        let why = failed.unwrap_or_default();
+        match &on_fail.flow {
+            Some(flow) => {
+                let given = [
+                    ("task", Some(task)),
+                    ("error", Some(why.clone())),
+                    ("check", check),
+                ];
+                self.backup(id, flow, given, why, scope.depth, meter).await
+            }
+            None => Err(why),
+        }
+    }
+
+    /// One try at a step.
+    #[allow(clippy::too_many_arguments)]
+    async fn one_try(
+        &self,
+        id: &str,
+        agent: &AgentNode,
+        prompt: String,
+        model: Option<String>,
+        depth: usize,
+        meter: &mut Meter,
+        resuming: bool,
+        remember: bool,
+    ) -> Result<String, String> {
+        let old = self.opts.resume.get(id).filter(|_| resuming);
         let (prompt, session, restart_with) = match (self.opts.keep_sessions, old) {
             (true, Some(old)) => (
                 CONTINUE.to_string(),
                 Session::Resume(old.clone()),
-                Some(task),
+                Some(prompt),
             ),
-            (true, None) => (task, Session::New(uuid::Uuid::new_v4().to_string()), None),
-            (false, _) => (task, Session::None, None),
+            (true, None) => (prompt, Session::New(uuid::Uuid::new_v4().to_string()), None),
+            (false, _) => (prompt, Session::None, None),
         };
         let call = Call {
             prompt,
             session,
             restart_with,
-            remember: top && self.opts.keep_sessions,
-            model: agent.model.clone(),
+            remember: remember && self.opts.keep_sessions,
+            model,
             effort: agent.effort.clone(),
             skills: &agent.skills,
             mcp: &agent.mcp,
@@ -1146,7 +1357,182 @@ impl<E: Engine> Runner<'_, E> {
             helpers: agent.helpers,
             ..Default::default()
         };
-        Ok(self.call(id, meter, call).await?.text.into())
+        if agent.manage {
+            return Ok(self.managed(id, depth, meter, call).await?.text);
+        }
+        Ok(self.call(id, meter, call).await?.text)
+    }
+
+    /// The flow kept in the file that does the job of a step that kept failing.
+    async fn backup(
+        &self,
+        id: &str,
+        name: &str,
+        given: [(&str, Option<String>); 3],
+        why: String,
+        depth: usize,
+        meter: &mut Meter,
+    ) -> Result<Done, String> {
+        let room = self.headroom(meter);
+        // Its own steps may fall back too, so how deep this goes is bounded.
+        if depth >= MAX_CALL_DEPTH || room.is_some_and(|room| room < NO_BUDGET) {
+            return Err(why);
+        }
+        let Some(whole) = workers_of(self.flow)
+            .into_iter()
+            .find(|(kept, _)| kept == name)
+            .and_then(|(_, whole)| whole.ok())
+        else {
+            return Err(why);
+        };
+        self.warn(id, format!("{why}; falling back on {name}"));
+        // It is given what it asks for, of the three there are to give.
+        let inputs: BTreeMap<String, String> = given
+            .into_iter()
+            .filter(|(input, _)| whole.meta.inputs.contains_key(*input))
+            .filter_map(|(input, value)| Some((input.to_string(), value?)))
+            .collect();
+        let body = prefixed(&whole.graph, &format!("{id}_backup"));
+        let inside = Scope {
+            given: Some(inputs),
+            depth: depth + 1,
+            ..Scope::default()
+        };
+        let report = self.graph(&body, inside, room).await;
+        meter.spent += report.cost_usd;
+        match report.failed.first() {
+            Some((node, then)) => Err(format!(
+                "{why}; the flow to fall back on failed too: `{node}`: {then}"
+            )),
+            None => Ok(result_of(&body, &report.outputs).into()),
+        }
+    }
+
+    /// A step that starts flows of its own. They run beside it, and it ends once they all have.
+    async fn managed(
+        &self,
+        id: &str,
+        depth: usize,
+        meter: &mut Meter,
+        mut call: Call<'_>,
+    ) -> Result<NodeResult, String> {
+        let serve = self
+            .opts
+            .serve
+            .as_ref()
+            .ok_or("this program cannot give a step flows to start")?;
+        let flows: BTreeMap<String, Flow> = workers_of(self.flow)
+            .into_iter()
+            .filter_map(|(name, whole)| Some((name, whole.ok()?)))
+            .collect();
+        let listed = flows
+            .iter()
+            .map(|(name, whole)| Listed {
+                name: name.clone(),
+                description: whole.meta.description.clone(),
+                inputs: whole
+                    .meta
+                    .inputs
+                    .iter()
+                    .map(|(input, spec)| (input.clone(), spec.required && spec.default.is_none()))
+                    .collect(),
+            })
+            .collect();
+
+        // A quarter of what is left is the step's own, and the rest is for what it starts.
+        let room = match (self.headroom(meter), call.budget_usd) {
+            (Some(left), Some(own)) => Some(left.min(own)),
+            (left, own) => left.or(own),
+        };
+        call.budget_usd = room.map(|room| room / 4.0);
+        let pool = room.map(|room| room * 0.75);
+
+        let board = Arc::new(Board::new());
+        let (orders, mut asked) = unbounded_channel();
+        let tools = Arc::new(Hands::new(listed, board.clone(), orders));
+        let (server, _kept) = serve.serve(tools).await?;
+        call.serve = Some(server);
+
+        // What the flows it started have cost, and what those still going may yet.
+        let mut spent = 0.0;
+        let mut set_aside: HashMap<String, f64> = HashMap::new();
+        let mut running = FuturesUnordered::new();
+        let mut started = 0;
+        let mut answer = None;
+        {
+            let mut asking = std::pin::pin!(self.call(id, meter, call));
+            loop {
+                if answer.is_some() && running.is_empty() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    Some(order) = asked.recv(), if answer.is_none() => {
+                        let Order { flow: name, inputs, job } = order;
+                        let (name, whole, given) = match startable(&flows, &name, inputs, depth) {
+                            Ok(ready) => ready,
+                            Err(why) => {
+                                let _ = job.send(Err(why));
+                                continue;
+                            }
+                        };
+                        let at_once = running.len();
+                        if at_once >= MOST_MANAGED {
+                            let _ = job.send(Err(format!(
+                                "{MOST_MANAGED} flows are already running, which is the most at once. Wait for one to finish"
+                            )));
+                            continue;
+                        }
+                        let share = pool.map(|pool| {
+                            let free = pool - spent - set_aside.values().sum::<f64>();
+                            free / (MOST_MANAGED - at_once) as f64
+                        });
+                        if share.is_some_and(|share| share < NO_BUDGET) {
+                            let _ = job.send(Err("there is no money left for more flows".into()));
+                            continue;
+                        }
+                        started += 1;
+                        let run = format!("{id}_run{started}");
+                        let body = prefixed(&whole.graph, &run);
+                        board.start(&run, &name);
+                        if let Some(share) = share {
+                            set_aside.insert(run.clone(), share);
+                        }
+                        self.send(RunEvent::Progress {
+                            node: id.into(),
+                            message: format!("started {name}"),
+                        });
+                        let _ = job.send(Ok(run.clone()));
+                        let inside = Scope {
+                            given: Some(given),
+                            depth: depth + 1,
+                            ..Scope::default()
+                        };
+                        running.push(async move {
+                            let report = self.graph(&body, inside, share).await;
+                            let ended = match report.failed.first() {
+                                Some((node, why)) => Err(format!("`{node}` failed: {why}")),
+                                None => Ok(result_of(&body, &report.outputs)),
+                            };
+                            (run, ended, report.cost_usd)
+                        });
+                    }
+                    done = &mut asking, if answer.is_none() => {
+                        answer = Some(done);
+                        if !running.is_empty() {
+                            self.warn(id, "flows it started were still running when it answered, so they were left to finish");
+                        }
+                    }
+                    Some((run, ended, cost)) = running.next(), if !running.is_empty() => {
+                        spent += cost;
+                        set_aside.remove(&run);
+                        board.end(&run, ended, cost);
+                    }
+                }
+            }
+        }
+        meter.spent += spent;
+        answer.unwrap_or_else(|| Err("the step ended without an answer".into()))
     }
 
     /// A step in plan mode: it looks and says what it will do, a person
@@ -1452,14 +1838,41 @@ impl<E: Engine> Runner<'_, E> {
     ) -> Result<Done, String> {
         self.send(RunEvent::Progress {
             node: id.into(),
-            message: "working through the steps inside".into(),
+            message: match &step.calls {
+                Some(name) => format!("calling {name}"),
+                None => "working through the steps inside".into(),
+            },
         });
-        let report = self.graph(&step.body, scope.clone(), meter.left()).await;
+        let inside = match &step.with {
+            // A group of steps sees the flow around it.
+            None => scope.clone(),
+            // A call sees what it is given, worked out here, and nothing else.
+            Some(with) => {
+                let mut given = BTreeMap::new();
+                for (input, value) in with {
+                    let value = self
+                        .render(value, scope)
+                        .map_err(|e| format!("what `{input}` is given: {e}"))?;
+                    given.insert(input.clone(), value);
+                }
+                Scope {
+                    given: Some(given),
+                    depth: scope.depth,
+                    ..Scope::default()
+                }
+            }
+        };
+        let report = self.graph(&step.body, inside, meter.left()).await;
         meter.spent += report.cost_usd;
         if let Some((node, why)) = report.failed.first() {
             return Err(format!("`{node}` failed inside the flow: {why}"));
         }
-        Ok(answer_of(&step.body, &report.outputs).into())
+        Ok(result_of(&step.body, &report.outputs).into())
+    }
+
+    /// The inputs the steps here ask for: what a call was given, or the run's own.
+    fn inputs_of<'s>(&'s self, scope: &'s Scope) -> &'s BTreeMap<String, String> {
+        scope.given.as_ref().unwrap_or(&self.plan.inputs)
     }
 
     /// Runs the body again and again, handing each round the last result and the
@@ -1574,7 +1987,85 @@ impl<E: Engine> Runner<'_, E> {
     }
 }
 
+/// What a step with a `check` is told. The last line is what the runner reads.
+fn checking(check: &str) -> String {
+    format!(
+        "\n\nWhen the work is done, check that this is so: {check}\nRun or read whatever shows it. \
+         End your answer with a line of its own that reads `CHECK PASSED`, or `CHECK FAILED: ` \
+         followed by why in a few words."
+    )
+}
+
+/// The answer without its verdict when the check passed, or why the step failed.
+fn checked(answer: &str) -> Result<String, String> {
+    let body = answer.trim_end();
+    let start = body.rfind('\n').map_or(0, |at| at + 1);
+    // Models like to dress the line up.
+    let line = body[start..].trim_matches(|c: char| c.is_whitespace() || "*`_.".contains(c));
+    let upper = line.to_ascii_uppercase();
+    if upper.starts_with("CHECK PASSED") {
+        Ok(body[..start].trim_end().to_string())
+    } else if upper.starts_with("CHECK FAILED") {
+        let why = line["CHECK FAILED".len()..].trim_start_matches([':', ' ']);
+        Err(format!("the check failed: {why}"))
+    } else {
+        Err("it did not say whether the check passed".into())
+    }
+}
+
 /// The task again, with what an earlier attempt had written before it was stopped.
+/// The folders of the project a node says it writes.
+fn writes_of(node: &Node) -> Vec<String> {
+    match &node.kind {
+        NodeKind::Flow(step) => step
+            .writes
+            .iter()
+            .flatten()
+            .filter_map(|path| project_folder(path).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The flow a managing step asked for, with every input it takes, or why it cannot start.
+fn startable<'f>(
+    flows: &'f BTreeMap<String, Flow>,
+    name: &str,
+    mut inputs: BTreeMap<String, String>,
+    depth: usize,
+) -> Result<(String, &'f Flow, BTreeMap<String, String>), String> {
+    if depth >= MAX_CALL_DEPTH {
+        return Err(format!(
+            "flows cannot be started more than {MAX_CALL_DEPTH} deep"
+        ));
+    }
+    let (name, whole) = flows
+        .iter()
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| {
+            let kept: Vec<&str> = flows.keys().map(String::as_str).collect();
+            format!(
+                "the file keeps no flow called {name}. It keeps: {}",
+                kept.join(", ")
+            )
+        })?;
+    if let Some(unknown) = inputs.keys().find(|k| !whole.meta.inputs.contains_key(*k)) {
+        return Err(format!("{name} has no input called {unknown}"));
+    }
+    for (input, spec) in &whole.meta.inputs {
+        if inputs.contains_key(input) {
+            continue;
+        }
+        let value = match (&spec.default, spec.required) {
+            (Some(default), _) => default.clone(),
+            (None, false) => String::new(),
+            (None, true) => return Err(format!("{name} needs the input `{input}`")),
+        };
+        inputs.insert(input.clone(), value);
+    }
+    Ok((name.clone(), whole, inputs))
+}
+
 fn recap(task: &str, partial: &str) -> String {
     match partial.trim().is_empty() {
         true => task.into(),
@@ -1610,6 +2101,17 @@ fn headed(results: &[(String, String)]) -> String {
 
 /// One result is passed on as it is; several are told apart by a heading.
 /// What a graph inside a step answered: whatever nothing else in it reads.
+/// What a flow made, to hand to whoever called it: what its last Output step showed, and without
+/// one, what its last steps answered.
+fn result_of(body: &Graph, outputs: &BTreeMap<String, String>) -> String {
+    body.nodes
+        .iter()
+        .rev()
+        .filter(|node| matches!(node.kind, NodeKind::Output(_)))
+        .find_map(|node| outputs.get(&node.id).cloned())
+        .unwrap_or_else(|| answer_of(body, outputs))
+}
+
 fn answer_of(body: &Graph, outputs: &BTreeMap<String, String>) -> String {
     let ends: Vec<(String, String)> = body
         .nodes

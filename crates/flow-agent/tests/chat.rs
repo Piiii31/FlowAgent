@@ -10,7 +10,7 @@ use flow_runner::{
     ChatEvent, ChatMode, ChatRequest, ClaudeCli, Converse, EngineError, NodeResult, Provider,
     Reply, Session,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc::unbounded_channel;
 
 fn chat(fake: &Fake, provider: Provider, memory: Option<&Path>) -> AnyChat {
@@ -858,4 +858,340 @@ async fn a_program_that_is_not_installed_says_how_to_get_it() {
         Ok(result) => assert!(result.is_error && !result.text.is_empty()),
         Err(error) => assert!(!error.to_string().is_empty()),
     }
+}
+
+/// Two tools for working with flows: one only looks, one does something.
+#[derive(Debug, Default)]
+struct Flows {
+    calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl flow_runner::Toolbox for Flows {
+    fn tools(&self) -> Vec<flow_runner::ToolSpec> {
+        vec![
+            flow_runner::ToolSpec {
+                name: "list_flows".into(),
+                description: "Lists the saved flows.".into(),
+                properties: json!({}),
+                required: vec![],
+                looks: true,
+            },
+            flow_runner::ToolSpec {
+                name: "run_flow".into(),
+                description: "Runs a saved flow.".into(),
+                properties: json!({ "name": { "type": "string" } }),
+                required: vec!["name".into()],
+                looks: false,
+            },
+        ]
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = flow_runner::ToolAnswer> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push((name.into(), input));
+            match name {
+                "list_flows" => Ok("research: Researches a topic".into()),
+                _ => Ok("the flow answered: 42".into()),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_flow_tools_are_offered_and_only_running_one_is_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("list_flows", json!({})),
+        calls("run_flow", json!({"name": "research"})),
+        says("It says 42."),
+    ]);
+    let flows = Arc::new(Flows::default());
+    let mut asked_for = request("use a flow", "ollama:m", dir.path());
+    asked_for.toolbox = Some(flows.clone());
+    let (result, seen) = talk(
+        &chat(&fake, Provider::Ollama, None),
+        asked_for,
+        vec![Reply::Allow],
+    )
+    .await;
+    assert_eq!(result.unwrap().text, "It says 42.");
+    // Looking is free; running a flow is the person's to allow, under the name Claude Code uses.
+    assert_eq!(asked(&seen), ["mcp__noon__run_flow"], "{:?}", said(&seen));
+    let seen_calls = flows.calls.lock().unwrap();
+    assert_eq!(seen_calls.len(), 2);
+    assert_eq!(seen_calls[1].0, "run_flow");
+    assert!(offered(&fake, 0).contains(&"list_flows".to_string()));
+    assert!(offered(&fake, 0).contains(&"run_flow".to_string()));
+}
+
+#[tokio::test]
+async fn a_no_to_running_a_flow_does_not_run_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("run_flow", json!({"name": "research"})),
+        says("Understood."),
+    ]);
+    let flows = Arc::new(Flows::default());
+    let mut asked_for = request("go", "ollama:m", dir.path());
+    asked_for.toolbox = Some(flows.clone());
+    let (result, _) = talk(
+        &chat(&fake, Provider::Ollama, None),
+        asked_for,
+        vec![Reply::Deny("Not now.".into())],
+    )
+    .await;
+    assert_eq!(result.unwrap().text, "Understood.");
+    assert!(flows.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn auto_runs_a_flow_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("run_flow", json!({"name": "research"})),
+        says("Done."),
+    ]);
+    let flows = Arc::new(Flows::default());
+    let mut asked_for = request("go", "ollama:m", dir.path());
+    asked_for.mode = ChatMode::Auto;
+    asked_for.toolbox = Some(flows.clone());
+    let (_, seen) = talk(&chat(&fake, Provider::Ollama, None), asked_for, vec![]).await;
+    assert!(asked(&seen).is_empty(), "{:?}", said(&seen));
+    assert_eq!(flows.calls.lock().unwrap().len(), 1);
+}
+
+/// The turns the stand-in program took in one conversation: (its arguments, its input).
+fn rounds(log: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(format!("{}.rounds", log.display()))
+        .unwrap_or_default()
+        .split("\n=====\n")
+        .filter_map(|one| {
+            let (args, input) = one.split_once("\n---\n")?;
+            Some((args.to_string(), input.to_string()))
+        })
+        .collect()
+}
+
+/// One conversation with a program that asks for the flow tools: what happened, what
+/// the tools were asked, and what the program was given each time.
+async fn with_flows(
+    model: &str,
+    answer: Reply,
+    memory: Option<&Path>,
+) -> (
+    NodeResult,
+    Vec<Seen>,
+    Vec<(String, Value)>,
+    Vec<(String, String)>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    std::env::set_var("FAKE_CLI_LOG", &log);
+    let flows = Arc::new(Flows::default());
+    let mut turn = request("use the flows", model, dir.path());
+    turn.toolbox = Some(flows.clone());
+    let mut chat = programs();
+    if let Some(saved) = memory {
+        let mut agent = AgentEngine::new(Arc::new(|_| None));
+        agent.memory = Some(Memory::new(saved));
+        chat = AnyChat::new(
+            ClaudeCli {
+                program: "claude-is-not-used".into(),
+                hide_window: false,
+            },
+            agent,
+        );
+    }
+    let (result, seen) = talk(&chat, turn, vec![answer]).await;
+    let called = flows.calls.lock().unwrap().clone();
+    (result.unwrap(), seen, called, rounds(&log))
+}
+
+fn words(seen: &[Seen]) -> String {
+    seen.iter()
+        .filter_map(|s| match s {
+            Seen::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn gemini_codex_and_opencode_work_with_flows_by_asking_in_words() {
+    let _turn = TURN.lock().await;
+    for (model, resumes) in [
+        ("gemini:gemini-2.5-pro", "--resume g-1"),
+        ("codex:gpt-5-codex", "resume t-1"),
+        ("opencode:anthropic/claude-sonnet-4-5", "--session ses_fake"),
+    ] {
+        let saved = tempfile::tempdir().unwrap();
+        let (result, seen, called, rounds) =
+            with_flows(model, Reply::Allow, Some(saved.path())).await;
+        assert_eq!(result.text, "done: 42", "{model}");
+        assert_eq!(
+            called,
+            [
+                ("list_flows".to_string(), json!({})),
+                ("run_flow".to_string(), json!({"name": "research"})),
+            ],
+            "{model}"
+        );
+        // Looking is free; running a flow is the person's to allow, as for every model.
+        assert_eq!(asked(&seen), ["mcp__noon__run_flow"], "{model}");
+        assert!(seen.contains(&Seen::Tool("list_flows".into())), "{seen:?}");
+        assert!(seen.contains(&Seen::Tool("run_flow".into())), "{seen:?}");
+        assert_eq!(finished(&seen), [true, true], "{model}: {seen:?}");
+        // The block the model wrote is for Noon, not for the person.
+        let shown = words(&seen);
+        assert!(!shown.contains("tool_call"), "{model}: {shown}");
+        assert!(shown.contains("Let me see the flows."), "{model}: {shown}");
+        assert!(shown.contains("done: 42"), "{model}: {shown}");
+        assert_eq!(seen.iter().filter(|s| **s == Seen::Started).count(), 1);
+        // Three turns' worth of words, counted once each.
+        assert_eq!(
+            (result.input_tokens, result.output_tokens),
+            (30, 15),
+            "{model}"
+        );
+
+        // The program was told what there is, and what came of each call.
+        assert_eq!(rounds.len(), 3, "{model}: {rounds:?}");
+        let first = &rounds[0].1;
+        for part in [
+            "- list_flows:",
+            "- run_flow:",
+            "<tool_call>",
+            "use the flows",
+        ] {
+            assert!(first.contains(part), "{model}: {part} is missing: {first}");
+        }
+        assert!(
+            rounds[1].1.contains("research: Researches a topic"),
+            "{model}"
+        );
+        assert!(rounds[2].1.contains("the flow answered: 42"), "{model}");
+        for (args, input) in &rounds[1..] {
+            // It goes on in its own conversation, so nothing is said twice.
+            assert!(args.contains(resumes), "{model}: {args}");
+            assert!(!input.contains("use the flows"), "{model}: {input}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_no_to_a_program_is_told_to_it_and_nothing_runs() {
+    let _turn = TURN.lock().await;
+    let saved = tempfile::tempdir().unwrap();
+    let (result, seen, called, _) =
+        with_flows("codex:", Reply::Deny("Not now.".into()), Some(saved.path())).await;
+    assert_eq!(result.text, "You said no.");
+    assert_eq!(called.len(), 1, "{called:?}");
+    assert_eq!(finished(&seen), [true, false], "{seen:?}");
+    assert_eq!(result.denials, ["run_flow"]);
+}
+
+#[tokio::test]
+async fn a_program_whose_conversation_cannot_be_reopened_is_told_it_all_again() {
+    let _turn = TURN.lock().await;
+    let (result, _, _, rounds) = with_flows("gemini:gemini-2.5-pro", Reply::Allow, None).await;
+    assert_eq!(result.text, "done: 42");
+    assert_eq!(rounds.len(), 3);
+    let last = &rounds[2].1;
+    for part in [
+        "use the flows",
+        "Let me see the flows.",
+        "research: Researches a topic",
+        "the flow answered: 42",
+    ] {
+        assert!(last.contains(part), "{part} is missing: {last}");
+    }
+    assert!(!rounds[2].0.contains("--resume"), "{}", rounds[2].0);
+}
+
+#[tokio::test]
+async fn a_program_that_misspells_a_tool_is_told_rather_than_left_unanswered() {
+    let _turn = TURN.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    std::env::set_var("FAKE_CLI_LOG", &log);
+    let mut turn = request("misspell it", "codex:", dir.path());
+    turn.toolbox = Some(Arc::new(Flows::default()));
+    let (result, _) = talk(&programs(), turn, vec![]).await;
+    assert_eq!(result.unwrap().text, "Sorry.");
+    let rounds = rounds(&log);
+    assert_eq!(rounds.len(), 2, "{rounds:?}");
+    assert!(rounds[1].1.contains("list_flows, run_flow"), "{rounds:?}");
+}
+
+#[tokio::test]
+async fn a_model_without_tools_is_told_of_the_new_ones_when_its_plan_is_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        Served::Status(400, r#"{"error":"m does not support tools"}"#.into(), None),
+        says("<tool_call>{\"name\": \"ExitPlanMode\", \"arguments\": {\"plan\": \"Write a file\"}}</tool_call>"),
+        says("Ready."),
+    ]);
+    let mut turn = request("plan it", "ollama:m", dir.path());
+    turn.mode = ChatMode::Plan;
+    let (result, _) = talk(
+        &chat(&fake, Provider::Ollama, None),
+        turn,
+        vec![Reply::Allow],
+    )
+    .await;
+    assert_eq!(result.unwrap().text, "Ready.");
+    let sheet = |at: usize| {
+        fake.requests()[at]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(!sheet(1).contains("- Write:"), "{}", sheet(1));
+    let after = sheet(2);
+    assert!(after.contains("- Write:"), "{after}");
+    // The new list takes the old one's place.
+    assert_eq!(after.matches("- Read:").count(), 1, "{after}");
+}
+
+#[tokio::test]
+async fn a_later_message_to_a_program_does_not_repeat_the_list_it_has() {
+    let _turn = TURN.lock().await;
+    let saved = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    std::env::set_var("FAKE_CLI_LOG", &log);
+    programs();
+    let mut agent = AgentEngine::new(Arc::new(|_| None));
+    agent.memory = Some(Memory::new(saved.path()));
+    let chat = AnyChat::new(
+        ClaudeCli {
+            program: "claude-is-not-used".into(),
+            hide_window: false,
+        },
+        agent,
+    );
+    for session in [
+        Session::New("talk-9".into()),
+        Session::Resume("talk-9".into()),
+    ] {
+        let mut turn = request("use the flows", "codex:", dir.path());
+        turn.session = session;
+        turn.toolbox = Some(Arc::new(Flows::default()));
+        talk(&chat, turn, vec![Reply::Allow]).await.0.unwrap();
+    }
+    let rounds = rounds(&log);
+    assert_eq!(rounds.len(), 6, "{rounds:?}");
+    assert!(rounds[0].1.contains("- run_flow:"), "{}", rounds[0].1);
+    let later = &rounds[3];
+    assert!(later.0.contains("resume t-1"), "{}", later.0);
+    assert!(later.1.contains("use the flows"), "{}", later.1);
+    assert!(!later.1.contains("- run_flow:"), "{}", later.1);
 }

@@ -50,6 +50,8 @@ export function moreSummary(node: FlowNode): string[] {
         node.max_turns !== undefined ? `up to ${count(node.max_turns, "turn")}` : "",
         node.timeout_minutes !== undefined ? `stops after ${count(node.timeout_minutes, "minute")}` : "",
         node.max_tool_calls !== undefined ? `up to ${count(node.max_tool_calls, "tool call")}` : "",
+        node.check !== undefined ? "a check" : "",
+        node.on_fail ? "a way out if it fails" : "",
       ].filter(Boolean);
     case "debate":
     case "loop":

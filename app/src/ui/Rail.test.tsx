@@ -34,7 +34,7 @@ describe("the menu at the side", () => {
 
   test("still names every place for a screen reader when short", () => {
     const html = shown(true);
-    for (const name of ["Home", "Playground", "Skills", "Flows", "Schedules", "Settings", "Help"]) {
+    for (const name of ["New", "Playground", "Skills", "Flows", "Schedules", "Settings", "Help"]) {
       expect(html).toContain(`>${name}</span>`);
     }
   });

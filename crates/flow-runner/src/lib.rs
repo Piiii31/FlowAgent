@@ -10,10 +10,12 @@ mod executor;
 mod hooked;
 mod limit;
 mod locate;
+mod manage;
 mod models;
 mod preflight;
 mod provider;
 mod skills;
+mod toolbox;
 
 pub use chat::{chat_args, ChatEvent, ChatMode, ChatRequest, Converse, Reply, Told};
 pub use claude::{build_args, Browser, ClaudeRequest, Session, NODE_ROLE};
@@ -23,7 +25,7 @@ pub use describe::{
 pub use doing::doing_now;
 pub use engine::{ClaudeCli, Engine, EngineError};
 pub use events::{parse_line, ClaudeEvent, NodeResult};
-pub use executor::{run_flow, HelperNews, RunEvent, RunReport};
+pub use executor::{run_flow, HelperNews, RunEvent, RunReport, MOST_MODELS_AT_ONCE};
 pub use hooked::Hooked;
 pub use limit::{
     of_error, of_result, unix_now, wait_for, AccountChange, Limit, LimitChoice, LimitGate, Paused,
@@ -32,8 +34,9 @@ pub use limit::{
 pub use locate::{locate, locate_in, Places};
 pub use models::{cheapest, ModelInfo};
 pub use preflight::{
-    check, is_removed_app, preflight, Approver, Checkpoint, PreflightError, Ready, RunOptions,
-    ToolHost,
+    check, is_removed_app, preflight, Approver, Checkpoint, Kept, PreflightError, Ready,
+    RunOptions, Serve, ToolHost,
 };
 pub use provider::{join_model, split_model, Provider, Reach, Target};
 pub use skills::{build_plugin, find_skill, skill_search_dirs, SkillError, PLUGIN_NAME};
+pub use toolbox::{claude_name, Right, ToolAnswer, ToolSpec, Toolbox, SERVER as TOOLBOX_SERVER};

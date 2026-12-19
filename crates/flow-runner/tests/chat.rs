@@ -379,3 +379,46 @@ async fn a_change_of_mode_or_model_reaches_claude_before_the_message() {
 
     assert!(kept.turn().await.contains(&"text plan opus".to_string()));
 }
+
+#[test]
+fn the_flow_connector_is_given_by_address_and_only_looking_is_let_through() {
+    let config = r#"{"mcpServers":{"noon":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#;
+    let args = chat_args(&ChatRequest {
+        mcp_config: Some(config.into()),
+        looking: vec![
+            "mcp__noon__list_flows".into(),
+            "mcp__noon__read_flow".into(),
+        ],
+        ..message("hi")
+    });
+    assert_eq!(after(&args, "--mcp-config"), Some(config));
+    assert_eq!(
+        after(&args, "--allowedTools"),
+        Some("mcp__noon__list_flows,mcp__noon__read_flow")
+    );
+    // Other connectors stay out, and every other tool is still asked about.
+    assert!(args.contains(&"--strict-mcp-config".to_string()));
+    assert_eq!(after(&args, "--permission-prompt-tool"), Some("stdio"));
+}
+
+#[tokio::test]
+async fn the_connectors_secret_reaches_claude_in_a_file_and_not_on_the_command_line() {
+    // Every program on the computer can read another's command line.
+    let config = r#"{"mcpServers":{"noon":{"headers":{"Authorization":"Bearer secret"}}}}"#;
+    let (events, _kept) = unbounded_channel();
+    let request = ChatRequest {
+        mcp_config: Some(config.into()),
+        ..message("settings")
+    };
+
+    let done = fake().converse(request, events).await.unwrap();
+
+    assert_eq!(done.text, format!("in a file: {config}"));
+}
+
+#[test]
+fn without_flow_tools_nothing_is_added() {
+    let args = chat_args(&message("hi"));
+    assert!(!args.contains(&"--mcp-config".to_string()));
+    assert!(!args.contains(&"--allowedTools".to_string()));
+}

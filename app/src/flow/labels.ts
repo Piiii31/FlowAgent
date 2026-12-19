@@ -89,7 +89,9 @@ export function detail(node: FlowNode): string {
     case "output":
       return "Shows the result";
     case "flow":
-      return `A flow of ${node.body.nodes.length} ${node.body.nodes.length === 1 ? "step" : "steps"}`;
+      return node.calls
+        ? `Calls ${node.calls}`
+        : `A flow of ${node.body.nodes.length} ${node.body.nodes.length === 1 ? "step" : "steps"}`;
   }
 }
 

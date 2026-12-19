@@ -107,6 +107,7 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
                 inputs: inputs.clone(),
                 workdir: workdir.clone(),
                 approve: auto_approve.then(Approver::auto),
+                serve: Some(flow_app::bridged()),
                 ..Default::default()
             };
             let options = flow_app::tools::with_tools(

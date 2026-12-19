@@ -16,6 +16,7 @@ pub mod safe;
 pub mod skills;
 pub mod tools;
 pub mod wire;
+mod words;
 
 pub use agent::{AgentEngine, Keys};
 pub use any::AnyEngine;

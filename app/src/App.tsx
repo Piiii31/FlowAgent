@@ -3,15 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Tabs } from "@base-ui/react/tabs";
-import {
-  api,
-  type AccountView,
-  type Favorite,
-  type InstallKind,
-  type ProviderAccountsView,
-  type ProviderStatus,
-  type When,
-} from "./api";
+import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type When, type BuiltFile, type PackFrom } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
@@ -47,6 +39,7 @@ import {
   type Path,
 } from "./flow/graph";
 import { addFlow, addFlowAsStep, below } from "./flow/combine";
+import { callStep } from "./flow/call";
 import { put, type Spot } from "./flow/spot";
 import { addAfter, dropStep, mergeSteps, unwire, wire } from "./flow/wire";
 import type { Point } from "./canvas/view";
@@ -72,8 +65,8 @@ import {
 import { StepCardsDialog } from "./ui/StepCardsDialog";
 import { styleCards } from "./ui/look";
 import { StepPicker } from "./ui/StepPicker";
-import type { Flow, Graph, McpServer, NodeType, StepStyle } from "./flow/types";
-import { Home } from "./screens/Home";
+import type { Flow, Graph, McpServer, NodeType, Note, StepStyle, Zone } from "./flow/types";
+import { New } from "./screens/New";
 import { StartBox } from "./ui/StartBox";
 import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
@@ -122,6 +115,9 @@ import { SkillReview } from "./ui/SkillReview";
 import { useSkillSearch } from "./useSkillSearch";
 import { useRun } from "./useRun";
 import { useChat } from "./useChat";
+import { missionNews, type MissionView } from "./flow/mission";
+import { addNote, addZone, changeNote, changeZone, noteIndex, notePlaces, removeNotes, removeZone } from "./flow/board";
+import { MissionBoard } from "./ui/MissionBoard";
 import { useRecentRuns } from "./useRecentRuns";
 import { useSettings } from "./useSettings";
 import { useStoredFlag } from "./stored";
@@ -131,6 +127,7 @@ import {
   AgentPanel,
   AllowDialog,
   Canvas,
+  CallDialog,
   CanvasProvider,
   ConnectDialog,
   CreateDialog,
@@ -144,6 +141,7 @@ import {
   LimitDialog,
   N8nDialog,
   NodeSettings,
+  PackDialog,
   PublishDialog,
   RunDialog,
   RunPanel,
@@ -169,6 +167,10 @@ type Ask =
       flow: Flow;
       source: string;
       path: string | null;
+      /** What was pasted, when there is no file to read it from again. */
+      text?: string;
+      /** Files it would write when opened. */
+      brought?: BuiltFile[];
       kept?: boolean;
       /** Set when it was opened to be run again. */
       answers?: Record<string, string>;
@@ -184,12 +186,15 @@ type Ask =
   | { kind: "n8n"; reading: N8nReading; source: string; adding?: boolean; asStep?: Spot }
   /** Which flow to add as one step, and where. */
   | { kind: "flowpicker"; spot: Spot }
+  | { kind: "call"; spot: Spot }
   | { kind: "run"; answers?: Record<string, string>; resume?: Resume }
   /** A step card whose step needs something the flow does not allow yet. */
   | { kind: "allow"; preset: Preset; spot?: Spot }
   /** Step cards a flow brought that the person does not keep yet. */
   | { kind: "cards"; cards: [string, StepStyle][] }
   | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
+  /** A flow about to be shared as one file. */
+  | { kind: "pack"; from: PackFrom }
   /** `start` is what was already typed and picked on the empty canvas. */
   | { kind: "describe"; start?: { description: string; connectors: McpServer[]; n8n?: N8nJob } }
   /** Starting a connector nobody has approved yet; adding one to a step; its keys. */
@@ -316,6 +321,23 @@ export function App() {
   const favorites = useFavorites(say);
   const claude = useClaude(loaded ? settings.claudePath : undefined);
   const talk = useChat();
+  // The mission approved in the chat, asked for again when something in the chat has happened.
+  const [mission, setMission] = useState<MissionView | null>(null);
+  const news = missionNews(talk.chat.items);
+  useEffect(() => {
+    if (!news) {
+      setMission(null);
+      return;
+    }
+    let current = true;
+    api.mission().then(
+      (found) => current && setMission(found),
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [news]);
   useDoneNotice(run, flow.meta.name, settings.notifyWhenDone, () => {
     setView("canvas");
     setDock(true);
@@ -510,8 +532,8 @@ export function App() {
   ) => {
     if (!free()) return;
     try {
-      const opened = await api.openFlow(path);
-      setAsk({ kind: "import", flow: opened, source: path, path, answers, adding, asStep, resume });
+      const [opened, brought] = await Promise.all([api.openFlow(path), api.broughtFiles({ path })]);
+      setAsk({ kind: "import", flow: opened, source: path, path, brought, answers, adding, asStep, resume });
     } catch (e) {
       say(e);
     }
@@ -580,12 +602,15 @@ export function App() {
     return () => void listening.then((stop) => stop());
   }, []);
 
-  // On Home, Ctrl+V takes a flow someone sent as text.
+  // On the New page, Ctrl+V takes a flow someone sent as text. In the chat box, anything else stays text.
   const latestPaste = useRef<(event: ClipboardEvent) => void>(() => {});
   latestPaste.current = (event) => {
     if (view !== "home" || ask) return;
     const text = event.clipboardData?.getData("text/plain") ?? "";
     if (!text) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const inBox = !!target && (target.matches("input, textarea") || target.isContentEditable);
+    if (inBox && !looksLikeN8n(text) && !looksLikeFlow(text)) return;
     event.preventDefault();
     if (looksLikeN8n(text)) {
       if (!free()) return;
@@ -598,8 +623,8 @@ export function App() {
     if (!looksLikeFlow(text))
       return showToast({ kind: "info", text: "What you pasted is not a flow or an n8n workflow." });
     if (!free()) return;
-    api.parseFlow(text).then(
-      (flow) => setAsk({ kind: "import", flow, source: "pasted text", path: null }),
+    Promise.all([api.parseFlow(text), api.broughtFiles({ text })]).then(
+      ([flow, brought]) => setAsk({ kind: "import", flow, source: "pasted text", path: null, text, brought }),
       say,
     );
   };
@@ -797,8 +822,28 @@ export function App() {
     change(made.flow);
     setSelected(made.id);
   };
-  const latestEdit = useRef({ duplicate, removeStep, link, cut, merge });
-  latestEdit.current = { duplicate, removeStep, link, cut, merge };
+  /** An edit of what is written on the board. Two may come before the screen is drawn again. */
+  const onBoard = (edit: (flow: Flow) => Flow) => {
+    const next = edit(latestFlow.current);
+    latestFlow.current = next;
+    change(next);
+  };
+  const latestEdit = useRef({ duplicate, removeStep, link, cut, merge, onBoard });
+  latestEdit.current = { duplicate, removeStep, link, cut, merge, onBoard };
+  const boardEdit = useMemo(
+    () => ({
+      note: (i: number, patch: Partial<Note>) => latestEdit.current.onBoard((f) => changeNote(f, i, patch)),
+      removeNote: (i: number) => latestEdit.current.onBoard((f) => removeNotes(f, [i])),
+      zone: (i: number, patch: Partial<Zone>) => latestEdit.current.onBoard((f) => changeZone(f, i, patch)),
+      removeZone: (i: number) => latestEdit.current.onBoard((f) => removeZone(f, i)),
+    }),
+    [],
+  );
+  // Notes and zones are said about the top of the flow, not about the steps inside one.
+  const canvasBoard = useMemo(
+    () => (loops.length === 0 ? { notes: flow.notes, zones: flow.zones, edit: running ? undefined : boardEdit } : undefined),
+    [flow.notes, flow.zones, loops.length, running, boardEdit],
+  );
   // One object for the canvas, so that stations are not rebuilt on every render.
   const stepActions = useMemo(
     () => ({
@@ -814,6 +859,13 @@ export function App() {
       merge: (ids: string[]) => latestEdit.current.merge(ids),
     }),
     [],
+  );
+  const topActions = useMemo(
+    () => ({
+      ...stepActions,
+      zone: (ids: string[]) => latestEdit.current.onBoard((f) => addZone(f, ids)),
+    }),
+    [stepActions],
   );
   // The list shows the whole flow, so each row says which Repeat step it is in.
   const rowActions = {
@@ -855,6 +907,40 @@ export function App() {
     setSelected(added.id);
   };
   const cardsToAdd = shelf ? styleCards(shelf, flow.meta.styles, (key, style) => addStyledCard(key, style)) : {};
+  /** Calls a saved flow: its steps are copied in, and it is given what it asks for. It says why when it cannot be. */
+  const addCall = async (spot: Spot, name: string, inputs: Record<string, string>): Promise<string | null> => {
+    try {
+      const done = put(flow, loops, spot, (next, from) => callStep(next, name, inputs, loops, from), doc.moved);
+      const filled = await api.flowExpand(done.flow);
+      place(done.places);
+      change(filled);
+      setSelected(done.id);
+      setInstalls((n) => n + 1);
+      setAsk(null);
+      showToast({ kind: "done", text: `${name} is now a step. Double-click it to look inside.` });
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+  /** The Add a step list, with the card that calls a flow. */
+  const withCall = (extra: ReturnType<typeof styleCards> | Record<string, never>, spot: Spot, before?: () => void) => ({
+    ...extra,
+    flow: [
+      {
+        key: "call",
+        name: "Call a flow",
+        about: "Run a flow you saved, and give it what the step before made",
+        icon: WorkflowIcon,
+        tone: "rose" as const,
+        pick: () => {
+          before?.();
+          if (free()) setAsk({ kind: "call", spot });
+        },
+      },
+      ...((extra as ReturnType<typeof styleCards>).flow ?? []),
+    ],
+  });
   const pickCard = (preset: Preset, spot?: Spot) => {
     if (missing(flow, preset).length > 0) setAsk({ kind: "allow", preset, spot });
     else addCard(preset, false, spot);
@@ -903,6 +989,12 @@ export function App() {
     setAsk({ kind: "import", flow, source, path: null, kept: true });
   };
 
+  /** What a model did in the chat, kept as one flow: read before it opens, like any other. */
+  const keepAsFlow = (flow: Flow) => {
+    if (!free()) return;
+    setAsk({ kind: "import", flow, source: "what the model did in the chat", path: null, kept: true });
+  };
+
   /** A favorite is read before it opens, like a ready-made flow. */
   const openFavorite = (id: string) => {
     if (!free()) return;
@@ -912,7 +1004,7 @@ export function App() {
     );
   };
 
-  /** Takes a flow out of the favorites, from Home or from Flows. */
+  /** Takes a flow out of the favorites. */
   const removeFavorite = (favorite: Favorite) =>
     void api.favoriteRemove(favorite.id).then(
       () => {
@@ -935,7 +1027,7 @@ export function App() {
         showToast({
           kind: "done",
           text: `${flow.meta.name} is now a favorite.`,
-          action: { label: "See favorites", run: () => setView("home") },
+          action: { label: "See favorites", run: () => setView("flows") },
         });
       }
       await favorites.refresh();
@@ -1321,6 +1413,12 @@ export function App() {
   const shareMenu: MenuEntry[] = [
     { label: "Copy the text", icon: <Copy size={16} />, run: copy },
     { label: "Save as a file…", icon: <Download size={16} />, run: exportFile },
+    {
+      label: "Share as one file…",
+      icon: <Download size={16} />,
+      disabled: empty,
+      run: () => setAsk({ kind: "pack", from: { flow, path: doc.path, folder } }),
+    },
   ];
 
   /** The menus along the top of the window: the same actions as the buttons, in one place. */
@@ -1368,7 +1466,7 @@ export function App() {
     {
       name: "View",
       entries: [
-        viewEntry("Home", "home"),
+        viewEntry("New", "home"),
         viewEntry("Playground", "canvas"),
         viewEntry("Skills", "skills"),
         viewEntry("Flows", "flows"),
@@ -1398,7 +1496,7 @@ export function App() {
       entries: [
         { label: "How the Playground works", keys: "F1", run: () => (onPlayground ? setGuide(true) : setView("help")) },
         { label: "Help and tour", run: () => setView("help") },
-        { label: "Home", id: "help home", run: () => setView("home") },
+        { label: "New", id: "help home", run: () => setView("home") },
       ],
     },
   ];
@@ -1415,7 +1513,7 @@ export function App() {
     <div className="app">
       <Rail
         view={view}
-        waiting={talk.waiting}
+        waiting={talk.waiting && view !== "home"}
         claude={claude.status}
         claudeChosen={settings.claudePath}
         providers={providerStatuses}
@@ -1431,35 +1529,41 @@ export function App() {
       <div className="main">
         <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
         {view === "home" ? (
-          <Home
+          <New
             claude={claude.status}
             claudeProblem={claudeBanner}
             otherModel={otherModelReady(providerStatuses)}
+            talking={talk.chat.items.length > 0}
+            board={
+              mission && (
+                <MissionBoard
+                  mission={mission}
+                  grid={settings.canvasGrid}
+                  onOpen={(path) => void openPath(path)}
+                  onShare={(path) => setAsk({ kind: "pack", from: { flow: null, path, folder } })}
+                  onAgain={(piece) => {
+                    const draft = talk.draft;
+                    const asked = `Run the piece "${piece}" of the mission again: call start_piece with that id and again: true.`;
+                    talk.send(asked, folder, settings.defaultModel ?? "sonnet");
+                    // What was being written stays in the box.
+                    talk.setDraft(draft);
+                  }}
+                />
+              )
+            }
             folder={folder}
             folderChosen={settings.defaultFolder != null}
             onPickFolder={pickFolder}
             githubReady={githubReady}
             onConnectGithub={() => setAsk({ kind: "connect" })}
-            favorites={favorites.list}
-            onFavorite={openFavorite}
-            onRemoveFavorite={removeFavorite}
             onOpenFile={openFile}
-            onExample={openExample}
-            onCreate={(description) =>
-              free() &&
-              setAsk(
-                description
-                  ? { kind: "describe", start: { description, connectors: [] } }
-                  : { kind: "describe" },
-              )
-            }
+            onCreate={() => free() && setAsk({ kind: "describe" })}
             onCheck={() => setAsk({ kind: "check" })}
             onStartEmpty={() => {
               // An untouched blank flow is already there.
               if (empty && !doc.dirty && !doc.path) setView("canvas");
               else startEmpty();
             }}
-            onRuns={() => setView("history")}
             onSettings={() => setView("settings")}
             onClaude={fixClaude}
             settings={settings}
@@ -1468,7 +1572,15 @@ export function App() {
               setProviders(usesOfProviders(found));
               setProviderStatuses(found);
             }}
-          />
+          >
+            <AgentPanel
+              talk={talk}
+              folder={folder}
+              defaultModel={settings.defaultModel ?? "sonnet"}
+              onOpenFlow={(path) => void openPath(path)}
+              onKeep={keepAsFlow}
+            />
+          </New>
         ) : view === "canvas" ? (
           <main className="main">
             <h1 className="sr-only">Flow: {flow.meta.name}</h1>
@@ -1508,7 +1620,7 @@ export function App() {
               onFold={() => setPalette(false)}
               favorites={favorites.list}
               onFavorite={openFavorite}
-              extra={cardsToAdd}
+              extra={withCall(cardsToAdd, hereSpot())}
             />
           </div>
           <div className="middle">
@@ -1539,6 +1651,19 @@ export function App() {
                 doc.keepPlaces();
                 setArranged((n) => n + 1);
               }}
+              onNote={
+                running || loops.length > 0
+                  ? undefined
+                  : (at) => {
+                      const places = pinned(graph, doc.moved);
+                      const notes = notePlaces(flow.notes ?? [], places, flow.zones);
+                      const spot = freeSpot(
+                        { ...places, ...Object.fromEntries(notes.map((place, i) => [`note:${i}`, place])) },
+                        at,
+                      );
+                      onBoard((f) => addNote(f, [spot.x, spot.y]));
+                    }
+              }
               selecting={selecting}
               onSelecting={setSelecting}
               onSelectAll={() => setEverything((n) => n + 1)}
@@ -1581,7 +1706,8 @@ export function App() {
                   arranged={arranged}
                   selectAll={everything}
                   selecting={selecting}
-                  actions={running ? undefined : stepActions}
+                  actions={running ? undefined : loops.length === 0 ? topActions : stepActions}
+                  board={canvasBoard}
                   connectors={canvasConnectors}
                   finding={skillSearch.search}
                   skillActions={running ? undefined : skillActions}
@@ -1599,8 +1725,11 @@ export function App() {
                     for (const [from, to] of edges)
                       if (!nodes.includes(from) && !nodes.includes(to))
                         next = unwire(next, loops, from, to);
-                    for (const id of nodes) next = dropStep(next, loops, id);
-                    deleted(next, nodes.length);
+                    const steps = nodes.filter((id) => noteIndex(id) === null);
+                    for (const id of steps) next = dropStep(next, loops, id);
+                    const notes = nodes.flatMap((id) => noteIndex(id) ?? []);
+                    if (notes.length > 0) next = removeNotes(next, notes);
+                    deleted(next, steps.length);
                     if (selected && nodes.includes(selected)) setSelected(null);
                   }}
                 />
@@ -1733,6 +1862,8 @@ export function App() {
                   folder={folder}
                   defaultModel={settings.defaultModel ?? "sonnet"}
                   canvas={hand}
+                  onOpenFlow={(path) => void openPath(path)}
+                  onKeep={keepAsFlow}
                 />
               </Suspense>
             </Tabs.Panel>
@@ -1805,6 +1936,7 @@ export function App() {
             onRemoveFavorite={removeFavorite}
             onNew={startEmpty}
             onOpenFile={() => void openFile()}
+            onExample={openExample}
             saves={doc.savedAt ?? 0}
           />
         ) : view === "history" ? (
@@ -1822,7 +1954,7 @@ export function App() {
               updateSettings({ welcomeDone: false });
               localStorage.removeItem("flowagent.setupHidden");
               setView("home");
-              showToast({ kind: "info", text: "Hints are back on. They start here, on Home." });
+              showToast({ kind: "info", text: "Hints are back on. They start here, on the New page." });
             }}
           />
         ) : (
@@ -1896,10 +2028,16 @@ export function App() {
             setPicking(null);
             setAsk({ kind: "flowpicker", spot: picking });
           }}
-          extra={shelf ? styleCards(shelf, flow.meta.styles, (key, style) => {
-            setPicking(null);
-            addStyledCard(key, style, picking);
-          }) : {}}
+          extra={withCall(
+            shelf
+              ? styleCards(shelf, flow.meta.styles, (key, style) => {
+                  setPicking(null);
+                  addStyledCard(key, style, picking);
+                })
+              : {},
+            picking,
+            () => setPicking(null),
+          )}
           onClose={() => setPicking(null)}
         />
       )}
@@ -1912,11 +2050,15 @@ export function App() {
           discards={doc.dirty}
           adding={ask.adding || ask.asStep !== undefined}
           asStep={ask.asStep !== undefined}
+          brought={ask.brought}
           gains={(ask.flow.meta.permissions ?? []).filter(
             (tool) => !(flow.meta.permissions ?? []).includes(tool),
           )}
           onAdd={
-            ask.asStep
+            // Steps taken into another flow would arrive without the files they were built with.
+            ask.brought?.length
+              ? undefined
+              : ask.asStep
               ? () => {
                   addAsStep(ask.flow, ask.asStep!);
                   setAsk(null);
@@ -1930,6 +2072,17 @@ export function App() {
           }
           onCancel={() => setAsk(null)}
           onOpen={() => {
+            if (ask.brought?.length) {
+              const from = ask.path ? { path: ask.path } : { text: ask.text ?? "" };
+              setAsk(null);
+              api.receiveFlow(from, folder).then(async (got) => {
+                const flow = await api.openFlow(got.flow);
+                workIn(got.folder);
+                replace(flow, got.flow, false);
+                showToast({ kind: "done", text: `Opened. ${got.files.length} files are in ${got.folder}` });
+              }, say);
+              return;
+            }
             // A pasted flow has no file yet, so it is unsaved.
             incoming.current = ask.needs ?? [];
             replace(ask.flow, ask.path, ask.path === null && !ask.kept);
@@ -2054,6 +2207,13 @@ export function App() {
             setAsk(null);
             void chooseFile(true, spot);
           }}
+          onClose={() => setAsk(null)}
+        />
+      )}
+      {ask?.kind === "call" && (
+        <CallDialog
+          after={ask.spot.after ?? null}
+          onAdd={(name, inputs) => addCall(ask.spot, name, inputs)}
           onClose={() => setAsk(null)}
         />
       )}
@@ -2242,6 +2402,7 @@ export function App() {
       {ask?.kind === "connect" && (
         <ConnectDialog onClose={() => setAsk(null)} onChange={() => void refreshGithub()} />
       )}
+      {ask?.kind === "pack" && <PackDialog from={ask.from} onClose={() => setAsk(null)} />}
       {ask?.kind === "publish" && (
         <PublishDialog
           flow={flow}

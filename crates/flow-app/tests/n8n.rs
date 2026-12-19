@@ -322,13 +322,23 @@ fn disabled_and_empty_nodes_are_skipped_and_neighbours_joined() {
         left.contains(&"Old step") && left.contains(&"Do nothing"),
         "{left:?}"
     );
-    // The sticky note is kept as words, and cannot break the file.
-    assert!(
-        imported.flow.body.contains("every Monday"),
-        "{}",
-        imported.flow.body
-    );
+    // The sticky note is a note on the board, and cannot break the file.
+    let notes = &imported.flow.notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].text.contains("every Monday"), "{notes:?}");
+    assert_eq!(notes[0].near, None, "nothing lay under it");
+    assert!(!imported.flow.body.contains("every Monday"));
     assert_eq!(markdown(&imported.flow).matches("```flow").count(), 1);
+    assert_eq!(
+        flow_core::parse(&markdown(&imported.flow)).unwrap().notes,
+        *notes
+    );
+}
+
+#[test]
+fn a_sticky_note_lying_under_a_step_is_said_about_it() {
+    let imported = one(&NOTES.replace(r#""position": [0, -200],"#, r#""position": [380, -40],"#));
+    assert_eq!(imported.flow.notes[0].near.as_deref(), Some("tell_team"));
 }
 
 #[test]

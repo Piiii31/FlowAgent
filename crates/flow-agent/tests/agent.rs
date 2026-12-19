@@ -562,3 +562,48 @@ async fn a_name_the_tool_does_not_have_is_told_after_its_answer() {
         "{shown}"
     );
 }
+
+#[tokio::test]
+async fn a_model_without_tools_is_told_what_there_is_and_what_each_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "from disk").unwrap();
+    // A local model: its first message already shows how a call is written, with one example.
+    let fake = serve(vec![
+        Reply::Status(400, r#"{"error":"m does not support tools"}"#.into(), None),
+        says("<tool_call>{\"name\": \"Read\", \"arguments\": {\"file_path\": \"a.txt\"}}</tool_call>"),
+        says("It holds: from disk"),
+    ]);
+    let mut req = request("ollama:m", "go", dir.path());
+    req.permissions = vec!["Read".into(), "Write".into()];
+    let (result, _) = run(&engine(&fake, Provider::Ollama), req).await;
+    assert_eq!(result.unwrap().text, "It holds: from disk");
+
+    let asked = fake.requests();
+    let system = asked[1]["messages"][0]["content"].as_str().unwrap();
+    for part in ["- Read:", "- Write:", "file_path", "content"] {
+        assert!(system.contains(part), "{part} is missing: {system}");
+    }
+    // Said once, however often the model is asked.
+    assert_eq!(system.matches("- Read:").count(), 1, "{system}");
+
+    // What came of the call is told in words too: a server without tools has no place for it.
+    let messages = asked[2]["messages"].as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .all(|m| m["role"] != "tool" && m.get("tool_calls").is_none()),
+        "{messages:?}"
+    );
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    let heard = last["content"].as_str().unwrap();
+    assert!(
+        heard.contains("<tool_result name=\"Read\">") && heard.contains("from disk"),
+        "{heard}"
+    );
+    let said = messages[messages.len() - 2]["content"].as_str().unwrap();
+    assert!(
+        said.contains("<tool_call>") && said.contains("a.txt"),
+        "{said}"
+    );
+}

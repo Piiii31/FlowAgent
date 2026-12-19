@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -19,9 +20,10 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout_at, Instant};
 
 use crate::claude::{Session, SKILL_LIMITS};
-use crate::engine::{ClaudeCli, EngineError, STDERR_TAIL};
+use crate::engine::{private_file, ClaudeCli, EngineError, STDERR_TAIL};
 use crate::events::{parse_line, ClaudeEvent, NodeResult};
 use crate::hooked::{self, Hooked};
+use crate::toolbox::Toolbox;
 
 /// What Claude may do without asking. No mode skips the checks altogether.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -60,6 +62,14 @@ pub struct ChatRequest {
     /// What the conversation has cost before this turn. Claude Code reports a running
     /// total; a model Noon runs itself reports the turn only, and adds this.
     pub spent: f64,
+    /// The connector Noon serves for this turn, as the JSON `--mcp-config` takes. It holds the
+    /// tools for working with flows, and the address on this computer they are reached at.
+    pub mcp_config: Option<String>,
+    /// Names of the tools of that connector that only look, as Claude Code calls them: they are
+    /// let through without a question.
+    pub looking: Vec<String>,
+    /// The same tools, for a model Noon runs itself.
+    pub toolbox: Option<Arc<dyn Toolbox>>,
 }
 
 /// The person's answer to a question.
@@ -170,6 +180,12 @@ pub fn chat_args(req: &ChatRequest) -> Vec<String> {
     .to_vec();
 
     let mut add = |flag: &str, value: String| args.extend([flag.to_string(), value]);
+    if let Some(config) = &req.mcp_config {
+        add("--mcp-config", config.clone());
+    }
+    if !req.looking.is_empty() {
+        add("--allowedTools", req.looking.join(","));
+    }
     add("--permission-mode", permission_mode(req.mode).into());
     let sources = if req.user_settings { "user" } else { "" };
     add("--setting-sources", sources.into());
@@ -425,6 +441,8 @@ struct Running {
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     errors: JoinHandle<Vec<u8>>,
+    /// The connector's settings, in a file that goes with this when Claude has ended.
+    settings: Option<tempfile::TempPath>,
 }
 
 /// Writes one line to Claude. If it is gone, the missing result explains it better.
@@ -478,9 +496,15 @@ async fn no_result(
 
 impl ClaudeCli {
     fn start_chat(&self, req: &ChatRequest, more: &[&str]) -> Result<Running, EngineError> {
+        let mut args = chat_args(req);
+        // As for a step: what is on a command line, every program on the computer can read.
+        let settings = match &req.mcp_config {
+            Some(config) => Some(private_file(&mut args, config)?),
+            None => None,
+        };
         let mut command = Command::new(&self.program);
         command
-            .args(chat_args(req))
+            .args(args)
             .args(more)
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
@@ -525,6 +549,7 @@ impl ClaudeCli {
             stdin: Some(stdin),
             stdout,
             errors,
+            settings,
         })
     }
 }
@@ -552,6 +577,7 @@ impl Converse for ClaudeCli {
             mut stdin,
             stdout,
             errors,
+            settings: _settings,
         } = self.start_chat(&req, &[])?;
 
         // Everything for Claude goes through here, so that it is read from while
@@ -613,6 +639,7 @@ impl Converse for ClaudeCli {
             mut stdin,
             stdout,
             errors,
+            settings: _settings,
         } = self.start_chat(&req, &["--replay-user-messages"])?;
         let remote =
             |on: bool| json!({ "subtype": "remote_control", "enabled": on, "name": name.as_str() });

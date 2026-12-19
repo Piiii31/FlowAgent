@@ -460,6 +460,7 @@ impl Recorder {
             RunEvent::Text { .. }
             | RunEvent::Progress { .. }
             | RunEvent::Doing { .. }
+            | RunEvent::Wrote { .. }
             | RunEvent::Spent { .. } => {}
             RunEvent::Helper { node, id, news } => self.helper(node, id, news),
         }

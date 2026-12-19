@@ -1,4 +1,4 @@
-import { useReactFlow, useViewport } from "@xyflow/react";
+import { useReactFlow, useViewport, useViewportStore } from "@xyflow/react";
 import {
   Check,
   CheckCheck,
@@ -14,6 +14,7 @@ import {
   Plus,
   Redo2,
   SquareDashedMousePointer,
+  SquarePen,
   Undo2,
   Workflow,
 } from "../ui/icons";
@@ -39,6 +40,8 @@ interface Props {
   onCards: (cards: boolean) => void;
   /** Puts dragged steps back in their places. */
   onArrange: () => void;
+  /** Adds a note at a place on the board. Left out while the flow cannot change. */
+  onNote?: (at: { x: number; y: number }) => void;
   /** Whether dragging on empty space draws a box round steps. */
   selecting: boolean;
   onSelecting: (selecting: boolean) => void;
@@ -53,7 +56,12 @@ interface Props {
 /** The tools over the canvas. It needs a `ReactFlowProvider` around it. */
 export function Toolbar(props: Props) {
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
-  const { zoom } = useViewport();
+  const { x, y, zoom } = useViewport();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  /** In the middle of what is in view, where it will be seen. */
+  const addNote = () =>
+    props.onNote?.({ x: Math.round((width / 2 - x) / zoom - 110), y: Math.round((height / 2 - y) / zoom - 55) });
 
   return (
     <div className="tools">
@@ -130,6 +138,13 @@ export function Toolbar(props: Props) {
             icon={<CheckCheck size={16} aria-hidden="true" />}
             onClick={props.onSelectAll}
           />
+          {props.onNote && (
+            <IconButton
+              label="Add a note"
+              icon={<SquarePen size={16} aria-hidden="true" />}
+              onClick={addNote}
+            />
+          )}
         </div>
         <div className="tool-group">
           <Menu

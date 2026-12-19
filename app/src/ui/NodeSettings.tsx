@@ -99,6 +99,7 @@ export function NodeSettings(props: Props) {
           servers={servers}
           pieces={pieces}
           tools={props.flow.meta.permissions ?? []}
+          kept={Object.keys(props.flow.flows ?? {})}
           onWeb={props.onWeb}
           onPatch={onPatch}
           onNewConnector={() => setConnectorFor("step")}
@@ -187,6 +188,26 @@ export function NodeSettings(props: Props) {
               onChange={(e) => onPatch({ description: e.target.value })}
             />
           </Field>
+          {node.with && Object.keys(node.with).length > 0 && (
+            <>
+              <span className="label">
+                {node.calls ? `What ${node.calls} is given` : "What it is given"}
+              </span>
+              {Object.entries(node.with).map(([name, value]) => (
+                <Field
+                  key={name}
+                  label={name}
+                  hint={name === Object.keys(node.with ?? {})[0] ? "Words, or {{step.output}} to hand on what a step made." : undefined}
+                >
+                  <input
+                    className="field"
+                    value={value}
+                    onChange={(e) => onPatch({ with: { ...node.with, [name]: e.target.value } })}
+                  />
+                </Field>
+              ))}
+            </>
+          )}
           <span className="label">Steps inside</span>
           <ul className="inside-list">
             {node.body.nodes.map((inner) => {
@@ -322,6 +343,8 @@ function AgentSettings(props: {
   pieces: string[];
   /** What the flow allows every step to use. */
   tools: string[];
+  /** The flows the file keeps, which a step can be let to start or fall back on. */
+  kept: string[];
   onWeb: (on: boolean) => void;
   onPatch: (patch: Record<string, unknown>) => void;
   onNewConnector: () => void;
@@ -380,9 +403,14 @@ function AgentSettings(props: {
         />
         <Switch
           label="Ask for approval"
-          hint="Shows its plan and waits for your yes before it acts."
+          hint={
+            node.check !== undefined || node.on_fail
+              ? "A step that is checked cannot also wait for your yes. Clear the check under Advanced options first."
+              : "Shows its plan and waits for your yes before it acts."
+          }
+          disabled={mode !== "plan" && (node.check !== undefined || Boolean(node.on_fail))}
           checked={mode === "plan"}
-          onChange={(on) => onPatch({ mode: on ? "plan" : undefined })}
+          onChange={(on) => onPatch({ mode: on ? "plan" : undefined, ...(on && { manage: undefined }) })}
         />
         <Switch
           label="Let this step use helper agents (costs more)"
@@ -395,6 +423,15 @@ function AgentSettings(props: {
           disabled={mode === "auto"}
           onChange={(helpers) => onPatch({ helpers: helpers || undefined })}
         />
+        {(props.kept.length > 0 || node.manage) && (
+          <Switch
+            label="Let this step start this file's flows"
+            hint="It hands parts of the job to the flows kept in this file, runs up to four at once and waits for them. What they cost comes out of this step's money."
+            checked={node.manage ?? false}
+            // A step that only plans changes nothing, so it cannot start flows as well.
+            onChange={(manage) => onPatch({ manage: manage || undefined, ...(manage && mode === "plan" && { mode: undefined }) })}
+          />
+        )}
       </div>
       {mode === "auto" && (
         <p className="bad mt-2">
@@ -439,9 +476,69 @@ function AgentSettings(props: {
             onChange={(budget_usd) => onPatch({ budget_usd })}
           />
         </Field>
+        {/* A step that only plans does nothing yet that could be checked. */}
+        {mode !== "plan" && <Checks node={node} kept={props.kept} onPatch={onPatch} />}
         {/* In developer mode, or when the flow file already sets one. */}
         {(developer || guarded) && <StepGuards node={node} onPatch={onPatch} />}
       </More>
+    </>
+  );
+}
+
+/** What must be so when a step is done, and what is done when it fails. */
+function Checks(props: { node: AgentNode; kept: string[]; onPatch: (patch: Record<string, unknown>) => void }) {
+  const { node, kept, onPatch } = props;
+  const failing = (part: NonNullable<AgentNode["on_fail"]>) => {
+    const next = { ...node.on_fail, ...part };
+    const any = Object.values(next).some((value) => value !== undefined);
+    onPatch({ on_fail: any ? next : undefined });
+  };
+  return (
+    <>
+      <Field
+        label="Check when done"
+        hint="What must be so, such as “npm test passes”. The step tries it, and fails when it is not so. Empty means no check."
+      >
+        <input
+          className="field"
+          aria-label="Check when done"
+          value={node.check ?? ""}
+          onChange={(e) => onPatch({ check: e.target.value || undefined })}
+        />
+      </Field>
+      <span className="label">If it fails</span>
+      <Field label="Try again, times" hint="It is told what went wrong. 1 to 3; empty means not at all.">
+        <NumberField
+          label="Try again, times"
+          value={node.on_fail?.retry}
+          min={1}
+          max={3}
+          step={1}
+          optional
+          onChange={(retry) => failing({ retry })}
+        />
+      </Field>
+      <span className="label">Then on another model</span>
+      <ModelPicker
+        label="Then on another model"
+        unset="No other model"
+        value={node.on_fail?.model}
+        onChange={(model) => failing({ model: model || undefined })}
+      />
+      {(kept.length > 0 || node.on_fail?.flow) && (
+        <>
+          <span className="label">Then run a flow of this file</span>
+          <Picker
+            label="Then run a flow of this file"
+            value={node.on_fail?.flow ?? ""}
+            onChange={(flow) => failing({ flow: flow || undefined })}
+            options={[
+              { value: "", label: "No flow" },
+              ...kept.map((name) => ({ value: name, label: name })),
+            ]}
+          />
+        </>
+      )}
     </>
   );
 }

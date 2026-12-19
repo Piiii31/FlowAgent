@@ -12,7 +12,9 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use crate::connectors::{with_saved_keys, Keychain};
 use crate::history::{History, NewRun, Recorder, RunRecord, Trigger};
+use crate::library::Library;
 use crate::providers::engine_for;
+use crate::roles::fill_roles;
 use crate::schedule::{ScheduleError, Schedules};
 use crate::settings::Settings;
 use crate::tools::with_tools;
@@ -113,13 +115,16 @@ pub async fn run_scheduled_with<E: Engine>(
 
     let flow = text
         .map_err(|e| format!("cannot read the saved flow: {e}"))
-        .and_then(|text| parse(&text).map_err(|e| e.to_string()));
-    let flow = match flow {
+        .and_then(|text| parse(&text).map_err(|e| e.to_string()))
+        .and_then(|mut flow| Library::new(data).expand(&mut flow).map(|()| flow));
+    let mut flow = match flow {
         Ok(flow) => flow,
         Err(e) => return Ok(recorder.fail(e)),
     };
+    let settings = Settings::load(data);
+    fill_roles(&mut flow, &settings);
     // Nobody is there to choose, so limits are waited out, up to a cap.
-    let patience = Settings::load(data).unattended_wait_minutes;
+    let patience = settings.unattended_wait_minutes;
     let options = RunOptions {
         timeout: Some(CALL_TIMEOUT),
         on_limit: Some(LimitGate::patient(Duration::from_secs(

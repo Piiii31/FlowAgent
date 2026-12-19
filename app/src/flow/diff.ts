@@ -36,7 +36,7 @@ const WORDS: [string, string[]][] = [
   ["what it is told", ["prompt", "message", "until", "description"]],
   ["model", ["model", "judge_model", "participants.model"]],
   ["thinking", ["effort", "participants.effort"]],
-  ["how it works", ["mode", "browser", "helpers"]],
+  ["how it works", ["mode", "browser", "helpers", "manage", "check", "on_fail"]],
   ["skills", ["skills", "participants.skills"]],
   ["connectors", ["mcp", "participants.mcp"]],
   ["who takes part", ["participants.role", "participants.length"]],

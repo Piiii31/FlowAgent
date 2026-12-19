@@ -5,10 +5,13 @@ pub mod artifact;
 mod builtin;
 mod chat;
 mod claude_status;
+mod conductor;
+mod conductor_http;
 mod connectors;
 mod create;
 mod data;
 mod document;
+mod earlier;
 mod favorites;
 mod files;
 mod finder;
@@ -16,16 +19,21 @@ mod github;
 mod history;
 mod hub;
 pub mod install;
+mod learned;
 mod library;
 mod links;
+mod mission;
 mod models;
 pub mod n8n;
+mod pack;
 mod planner;
 mod profiles;
 mod provider_accounts;
 pub mod providers;
 pub mod recovery;
 pub mod registry;
+mod rights;
+mod roles;
 mod run;
 mod runs;
 pub mod saver;
@@ -44,6 +52,11 @@ pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
 pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
 };
+pub use conductor::{
+    Asker, Changed, Conductor, FlowJob, JobState, Launch, MissionView, PieceState, PieceView, Stop,
+    DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
+};
+pub use conductor_http::{bridged, Bridge};
 pub use connectors::{
     claude_settings_file, filled_connector, keep_connector, needed_keys, parse_connector,
     read_claude_servers, readiness, resolve_connectors, save_keys, servers_of_claude,
@@ -54,7 +67,7 @@ pub use create::{
     CreateError, CreateOptions, Need, Proposal, ProposeRequest, ProviderNote, Unlisted,
 };
 pub use data::data_dir;
-pub use document::{pin_skills, problems, read_flow, write_flow};
+pub use document::{pin_skills, problems, read_flow, read_shared, write_flow};
 pub use favorites::{id_for, Favorite, Favorites};
 pub use files::{editable, inside, list_folder, make_folder, Entry, FileError};
 pub use finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader, Search};
@@ -68,14 +81,17 @@ pub use history::{
     KEPT_RUNS,
 };
 pub use hub::{global_skills, project_skills, web_hub};
+pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
 pub use links::is_claude_link;
 pub use models::{
     reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices,
 };
+pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Received, Written};
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
 pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
 pub use provider_accounts::{Book, ProviderAccount, ProviderAccounts};
+pub use roles::fill_roles;
 pub use run::{run_recorded, run_scheduled, run_scheduled_with, Outcome, CALL_TIMEOUT};
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};

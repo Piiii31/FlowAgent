@@ -252,8 +252,10 @@ model chip under the box, or search every model with **Search all models…**. A
 model Noon runs itself reads and searches the folder by itself, asks you
 before it changes a file, runs a command or opens a page, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
-when a job needs one. Gemini CLI, Codex CLI and OpenCode can only look from the
-chat, since they cannot be asked from there. Remote Control stays with Claude.
+when a job needs one. Gemini CLI, Codex CLI and OpenCode can only look at your
+files from the chat, since they cannot be asked from there. They can still run your
+flows: they ask for one in words, and Noon does it under the same rules as for any
+model. Remote Control stays with Claude.
 
 **Every model gets the same brain.** The chat, the planner that builds a flow and
 the step that reads skills are all given the same short handbook about Noon:

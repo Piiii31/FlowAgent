@@ -481,6 +481,7 @@ async fn a_step_with_connectors_is_told_they_are_not_available_here() {
 
 #[tokio::test]
 async fn a_program_that_is_not_installed_is_told_how_to_get() {
+    let _turn = TURN.lock().await;
     std::env::remove_var("FLOWAGENT_GEMINI");
     let found = flow_agent::cli::find_program(flow_runner::Provider::Gemini);
     // Whether this computer has it or not, the answer is a path or a how-to.
@@ -499,4 +500,51 @@ async fn opencode_that_is_not_installed_is_told_how_to_get() {
         Ok(path) => assert!(path.to_string_lossy().to_lowercase().contains("opencode")),
         Err(how) => assert!(how.contains("npm install -g opencode-ai"), "{how}"),
     }
+}
+
+/// A step that runs other flows: Noon's own connector is its way to them.
+fn managing(prompt: &str) -> ClaudeRequest {
+    let server = serde_json::json!({ "mcpServers": { "noon": { "command": env!("CARGO_BIN_EXE_fake-mcp") } } });
+    ClaudeRequest {
+        mcp_config: Some(server.to_string()),
+        mcp_allow: vec!["noon".into()],
+        cwd: std::env::temp_dir(),
+        ..req("codex:", prompt)
+    }
+}
+
+#[tokio::test]
+async fn a_step_run_by_a_program_reaches_noons_flows_by_asking_in_words() {
+    let _turn = TURN.lock().await;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    std::env::set_var("FAKE_CLI_LOG", log.path());
+    let (tx, mut rx) = unbounded_channel();
+    let result = any(None)
+        .run(managing("use the connector"), tx)
+        .await
+        .unwrap();
+    assert_eq!(result.text, "the connector said hi", "{}", result.text);
+    assert!(!result.is_error);
+    let mut seen = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        seen.push(event);
+    }
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ClaudeEvent::ToolUse { name, .. } if name == "mcp__noon__echo")));
+}
+
+#[tokio::test]
+async fn a_program_that_never_stops_asking_is_stopped() {
+    let _turn = TURN.lock().await;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    std::env::set_var("FAKE_CLI_LOG", log.path());
+    let (tx, _rx) = unbounded_channel();
+    let mut step = managing("keep calling");
+    step.max_turns = Some(3);
+    let result = any(None).run(step, tx).await.unwrap();
+    assert_eq!(result.subtype, "error_max_turns", "{}", result.text);
+    let rounds = std::fs::read_to_string(format!("{}.rounds", log.path().display())).unwrap();
+    assert_eq!(rounds.matches("\n=====\n").count(), 3);
+    let _ = std::fs::remove_file(format!("{}.rounds", log.path().display()));
 }

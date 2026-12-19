@@ -117,6 +117,40 @@ impl Library {
         self.keep(&paths)
     }
 
+    /// The saved flow with this name, read from its file. The name is matched without
+    /// regard to capitals. Two flows with one name are not guessed between.
+    pub fn find(&self, name: &str) -> Result<Flow, String> {
+        let wanted = name.trim().to_lowercase();
+        let all = self.list();
+        let same: Vec<&SavedFlow> = all
+            .iter()
+            .filter(|saved| !saved.missing && saved.name.trim().to_lowercase() == wanted)
+            .collect();
+        match same.as_slice() {
+            [one] => read_flow(Path::new(&one.path)),
+            [] => {
+                let names: Vec<&str> = all
+                    .iter()
+                    .filter(|saved| !saved.missing)
+                    .map(|saved| saved.name.as_str())
+                    .collect();
+                Err(match names.is_empty() {
+                    true => "there are no saved flows yet".into(),
+                    false => format!(
+                        "no saved flow is called that. The saved flows are: {}",
+                        names.join(", ")
+                    ),
+                })
+            }
+            _ => Err("two saved flows have that name; rename one of them first".into()),
+        }
+    }
+
+    /// Fills in every call in the flow that has no steps yet with a copy of the saved flow it names.
+    pub fn expand(&self, flow: &mut Flow) -> Result<(), String> {
+        flow_core::expand(flow, |name| self.find(name))
+    }
+
     /// The most recently written file first. Files that are gone come last.
     pub fn list(&self) -> Vec<SavedFlow> {
         let mut found: Vec<SavedFlow> = self

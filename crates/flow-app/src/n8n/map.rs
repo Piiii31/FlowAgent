@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flow_core::{
     AgentNode, CheckpointNode, Edge, Flow, FlowMeta, Graph, InputKind, InputSpec, LoopNode,
-    MergeNode, MergeStrategy, Node, NodeKind, Requires, StepMode,
+    MergeNode, MergeStrategy, Node, NodeKind, Note, Requires, StepMode,
 };
 use serde_json::Value;
 
@@ -219,6 +219,8 @@ struct Conv<'a> {
     notes: Vec<String>,
     needs: Vec<Need>,
     ids: HashSet<String>,
+    /// The step each node of the workflow became.
+    step_of: HashMap<usize, String>,
     permissions: BTreeSet<&'static str>,
     uses_input: bool,
     gets_input: HashSet<usize>,
@@ -232,6 +234,7 @@ pub fn convert(wf: &Workflow) -> Imported {
         lines: BTreeMap::new(),
         notes: Vec::new(),
         needs: Vec::new(),
+        step_of: HashMap::new(),
         ids: HashSet::new(),
         permissions: BTreeSet::new(),
         uses_input: false,
@@ -279,8 +282,8 @@ impl Conv<'_> {
     }
 
     /// Roles for every node, and the lines for the nodes that do not become
-    /// steps. Returns the suggested schedule and the notes from sticky notes.
-    fn classify_all(&mut self) -> (Option<String>, Vec<String>) {
+    /// steps. Returns the suggested schedule and the words of each sticky note.
+    fn classify_all(&mut self) -> (Option<String>, Vec<(usize, String)>) {
         let wf = self.wf;
         self.roles = wf.nodes.iter().map(classify).collect();
         // What an AI node is given leaves the node by a link that is not `main`.
@@ -317,9 +320,9 @@ impl Conv<'_> {
                 Role::Sticky => {
                     let text = param_str(&node.params, "content");
                     if !text.trim().is_empty() {
-                        stickies.push(cut(&plain(text.trim()), 600));
+                        stickies.push((i, cut(&plain(text.trim()), 600)));
                     }
-                    self.mark(i, Kind::Carried, "kept as a note at the top of the flow");
+                    self.mark(i, Kind::Carried, "kept as a note on the board");
                 }
                 Role::Skip(why) => self.mark(i, Kind::Left, why),
                 Role::AiPart => {
@@ -753,6 +756,9 @@ impl Conv<'_> {
             let role = self.roles[h].clone();
 
             let id = self.fresh(&slug(&self.wf.nodes[h].name.clone()));
+            for &n in &group {
+                self.step_of.insert(n, id.clone());
+            }
             let risky = self.risk(h);
             let join = (pred_heads.len() >= 2 && role != Role::Merge)
                 .then(|| self.fresh(&format!("join_{id}")));
@@ -1134,8 +1140,50 @@ impl Conv<'_> {
         }
     }
 
-    fn finish(mut self, graph: Graph, schedule: Option<String>, stickies: Vec<String>) -> Imported {
+    /// The first step, from the left, that lay on a sticky note. n8n draws a note
+    /// behind the nodes it is about.
+    fn under(&self, sticky: usize, graph: &Graph) -> Option<String> {
         let wf = self.wf;
+        let note = &wf.nodes[sticky];
+        let [left, top] = note.at?;
+        let side = |key: &str, usual: f64| {
+            note.params
+                .get(key)
+                .and_then(Value::as_f64)
+                .unwrap_or(usual)
+        };
+        let (right, bottom) = (left + side("width", 240.0), top + side("height", 160.0));
+        let mut found: Vec<(f64, &String)> = self
+            .step_of
+            .iter()
+            .filter_map(|(n, step)| {
+                let [x, y] = wf.nodes[*n].at?;
+                let inside = x >= left && x <= right && y >= top && y <= bottom;
+                let shown = graph.nodes.iter().any(|node| node.id == *step);
+                (inside && shown).then_some((x, step))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        found.first().map(|(_, step)| (*step).clone())
+    }
+
+    fn finish(
+        mut self,
+        graph: Graph,
+        schedule: Option<String>,
+        stickies: Vec<(usize, String)>,
+    ) -> Imported {
+        let wf = self.wf;
+        let notes: Vec<Note> = stickies
+            .into_iter()
+            .map(|(i, text)| Note {
+                text,
+                near: self.under(i, &graph),
+                at: None,
+                size: None,
+                tone: None,
+            })
+            .collect();
         let mut report = Report {
             schedule,
             keys_removed: wf.keys_removed,
@@ -1183,8 +1231,11 @@ impl Conv<'_> {
                 },
             );
         }
-        let body = body_text(&name, &self.needs, &report, &stickies);
+        let body = body_text(&name, &self.needs, &report);
         let flow = Flow {
+            flows: Default::default(),
+            notes,
+            zones: Vec::new(),
             meta: FlowMeta {
                 flowagent: 1,
                 name: name.clone(),
@@ -1231,6 +1282,9 @@ fn agent(prompt: String, effort: Option<&str>) -> NodeKind {
         mode: StepMode::Safe,
         browser: false,
         helpers: false,
+        manage: false,
+        check: None,
+        on_fail: None,
         skills: Vec::new(),
         mcp: Vec::new(),
         tools: Vec::new(),
@@ -1341,7 +1395,7 @@ fn schedule_words(node: &RawNode) -> String {
 
 /// The readable text of the flow file: what it was, what it needs, and what
 /// was not carried over.
-fn body_text(name: &str, needs: &[Need], report: &Report, stickies: &[String]) -> String {
+fn body_text(name: &str, needs: &[Need], report: &Report) -> String {
     let mut out = format!(
         "# {name}\n\nImported from an n8n workflow. Each step was rewritten in words, not copied, so read the steps before you run them."
     );
@@ -1355,12 +1409,6 @@ fn body_text(name: &str, needs: &[Need], report: &Report, stickies: &[String]) -
     if let Some(schedule) = &report.schedule {
         out.push_str(&format!(
             "\n\n**It ran in n8n:** {schedule}. Make a schedule for it if you want that."
-        ));
-    }
-    for note in stickies {
-        out.push_str(&format!(
-            "\n\n**A note from the original:** {}",
-            plain(note)
         ));
     }
     if !report.left_out.is_empty() {

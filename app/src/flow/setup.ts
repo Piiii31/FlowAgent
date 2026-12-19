@@ -95,7 +95,7 @@ export function setupSteps(input: SetupInput): SetupStep[] {
 }
 
 /**
- * Whether Home shows the card that connects a model. A new person always sees the choices,
+ * Whether the New page shows the card that connects a model. A new person always sees the choices,
  * even when Claude Code already works, so they know it is not the only way. It goes when a model
  * works and a flow has run, or when they send it away. Until what is ready is known, it waits.
  */
@@ -107,8 +107,10 @@ export function connectShown(o: {
   checked: boolean;
   modelReady: boolean;
   ran: boolean;
+  /** A conversation has started: with a model that works, the page is for that. */
+  talking?: boolean;
 }): boolean {
-  return !o.hidden && o.known && o.checked && (!o.modelReady || !o.ran);
+  return !o.hidden && o.known && o.checked && (!o.modelReady || (!o.ran && !o.talking));
 }
 
 /** How far along, and whether everything that is needed is done. */
@@ -120,7 +122,7 @@ export function setupProgress(steps: SetupStep[]) {
   };
 }
 
-/** What to say at the top of Home, for the hour (0 to 23). */
+/** What to say at the top of the page, for the hour (0 to 23). */
 export function greeting(hour: number): string {
   if (hour >= 5 && hour < 12) return "Good morning";
   if (hour >= 12 && hour < 18) return "Good afternoon";

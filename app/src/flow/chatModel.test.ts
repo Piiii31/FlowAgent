@@ -32,6 +32,7 @@ describe("what a chat can do with a model", () => {
       const one = chatModel(model);
       expect(one.looksOnly, model).toBe(true);
       expect(one.note, model).toMatch(/cannot change/);
+      expect(one.note, model).toMatch(/run your flows/);
       expect(one.note, model).toContain(one.name);
     }
   });

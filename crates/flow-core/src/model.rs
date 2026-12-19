@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::style::StepStyle;
+use crate::style::{StepStyle, StyleTone};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Flow {
@@ -11,6 +11,55 @@ pub struct Flow {
     /// The readable markdown, without front matter and flow block.
     pub body: String,
     pub graph: Graph,
+    /// Flows kept inside this file, by name, for its steps to call. A mission writes each
+    /// of them once, however often it is used.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flows: BTreeMap<String, Worker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<Zone>,
+}
+
+/// A flow kept inside a mission's file. It has its own inputs and steps, and shares the
+/// file's permissions, skills and connectors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worker {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, InputSpec>,
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+}
+
+/// Commentary on the canvas, in plain words. It is never run and no step is shown it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub text: String,
+    /// The step it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
+    /// Where the person put it, when they moved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<StyleTone>,
+}
+
+/// A named area around some steps of the board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub title: String,
+    pub steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<StyleTone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,7 +189,7 @@ pub struct McpServer {
     pub config: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
     pub nodes: Vec<Node>,
@@ -217,6 +266,16 @@ pub struct AgentNode {
     /// Whether this step may start helper agents, each with a part of its task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helpers: bool,
+    /// Whether this step may start the flows kept in its file, and wait for what they make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manage: bool,
+    /// What must be so when the step is done, such as "`npm test` passes". The step looks for
+    /// itself and says so, and fails when it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// What is done when the step fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fail: Option<OnFail>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     /// Names from `requires.mcp` that this node may talk to.
@@ -240,6 +299,29 @@ pub struct AgentNode {
     /// The most tool calls this step may make.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u32>,
+}
+
+/// The most times a failed step is tried again with the same model.
+pub const MOST_RETRIES: u32 = 3;
+
+/// What is done when a step fails, in this order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnFail {
+    /// Try again this many times, told what went wrong.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retry: u32,
+    /// Then try once on this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Then this flow, kept in the file, does the job. It is given `task` and `error` when it
+    /// asks for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The values a step's `effort` may take.
@@ -349,15 +431,38 @@ pub enum MergeStrategy {
 }
 
 /// A whole flow as one step: its steps live inside it and run once. What it
-/// hands on is what its last steps answered.
+/// hands on is what its Output step showed, or else what its last steps answered.
+///
+/// With `with`, the step is a call: the flow inside is a copy of a flow that was made
+/// on its own, and it sees only what `with` gives it. Each key is one of its inputs
+/// and each value says what it is given, such as `{{research.output}}`, so what one
+/// flow made becomes what the next is asked. Without it, the steps inside see the
+/// flow around them, as a group of steps does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowStep {
     /// What it does, for the card and for whoever reads the file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The name of the flow this is a copy of, for the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<String>,
+    /// What each input of the flow inside is given. `None` for a plain group of steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<BTreeMap<String, String>>,
+    /// The folders of the project it writes, such as `apps/files`. Two steps that name a
+    /// common place are not run at once. `[]` writes nothing; left out, it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<Vec<String>>,
+    /// Empty for a call that has not been filled in yet, and for a call to a flow kept in
+    /// the file, which is written as the call alone.
+    #[serde(default)]
     pub body: Graph,
 }
+
+/// How many calls may sit inside one another. A flow that calls a flow that calls a flow
+/// is easy to follow, and a deep tower of them is not.
+pub const MAX_CALL_DEPTH: usize = 4;
 
 /// The repeated steps live inside the node, so every graph stays acyclic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

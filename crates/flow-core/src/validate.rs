@@ -1,7 +1,12 @@
 use std::collections::HashSet;
 
+use crate::call::workers_of;
 use crate::command::tool_problem;
-use crate::model::{Flow, Graph, Node, NodeKind, SplitMode, MAX_OUTPUT_NAME};
+use crate::folders::project_folder;
+use crate::model::{
+    AgentNode, Flow, Graph, Node, NodeKind, SplitMode, StepMode, MAX_CALL_DEPTH, MAX_OUTPUT_NAME,
+    MOST_RETRIES,
+};
 use crate::order::{layers, Cycle};
 use crate::style::{style_problem, MAX_STYLES};
 use crate::template::{is_id, parts, reference, Part, Ref};
@@ -12,6 +17,22 @@ pub enum ValidationError {
     BadBudget(String),
     #[error("node `{node}`: `{field}` must be a whole number above zero")]
     BadLimit { node: String, field: &'static str },
+    #[error("node `{node}`: `writes` takes folders inside the project, not `{path}`")]
+    BadFolder { node: String, path: String },
+    #[error("node `{0}` starts flows of its own, but the file keeps none in `flows:`")]
+    NothingToManage(String),
+    #[error("node `{0}` cannot start flows while it is only planning: take out `mode: plan` or `manage`")]
+    ManageWhilePlanning(String),
+    #[error(
+        "node `{node}`: the flow to fall back on, `{flow}`, is not one the file keeps in `flows:`"
+    )]
+    NoBackup { node: String, flow: String },
+    #[error("node `{0}`: `retry` is at most 3")]
+    TooManyRetries(String),
+    #[error("node `{0}`: `check` does not say what must be so")]
+    EmptyCheck(String),
+    #[error("node `{0}` only plans, so a person checks it: take out `check` and `on_fail`, or `mode: plan`")]
+    CheckWhilePlanning(String),
     #[error("the flow has no nodes")]
     EmptyFlow,
     #[error("node `{0}` has no instructions")]
@@ -42,6 +63,10 @@ pub enum ValidationError {
     BadDebate(String),
     #[error("flow step `{0}` has no steps inside")]
     BadFlowStep(String),
+    #[error("flow step `{node}` gives the input `{input}` a name that is not plain text")]
+    BadCallInput { node: String, input: String },
+    #[error("flow step `{0}` sits more than {MAX_CALL_DEPTH} calls deep; a call may hold at most {MAX_CALL_DEPTH} calls inside one another")]
+    CallTooDeep(String),
     #[error("loop `{0}` needs 1 to 50 iterations and at least one node in its body")]
     BadLoop(String),
     #[error("split `{0}` divides work, so it needs at least two nodes after it")]
@@ -68,6 +93,8 @@ pub enum ValidationError {
     UnknownMcp { node: String, server: String },
     #[error("tool `{name}`: {why}")]
     BadTool { name: String, why: String },
+    #[error("flow `{name}`: {why}")]
+    Worker { name: String, why: String },
     #[error("node `{node}` uses the tool `{tool}`, which the flow does not declare")]
     UnknownTool { node: String, tool: String },
 }
@@ -78,10 +105,36 @@ const MAX_ITERATIONS: u32 = 50;
 
 /// Returns every problem found, not only the first.
 pub fn validate(flow: &Flow) -> Result<(), Vec<ValidationError>> {
+    let mut errors = check_board(flow);
+    // The flows kept in the file are checked too, whether anything calls them yet or not.
+    for (name, whole) in workers_of(flow) {
+        let problems = match whole {
+            Err(why) => vec![why],
+            Ok(whole) => check_board(&whole)
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        errors.extend(problems.into_iter().map(|why| ValidationError::Worker {
+            name: name.clone(),
+            why,
+        }));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// The problems of a flow's own steps.
+fn check_board(flow: &Flow) -> Vec<ValidationError> {
     let mut check = Check {
         flow,
         all_ids: HashSet::new(),
         errors: Vec::new(),
+        given: None,
+        depth: 0,
     };
     if flow.graph.nodes.is_empty() {
         check.errors.push(ValidationError::EmptyFlow);
@@ -92,12 +145,7 @@ pub fn validate(flow: &Flow) -> Result<(), Vec<ValidationError>> {
     check.styles();
     check.collect_ids(&flow.graph);
     check.graph(&flow.graph, &Seen::default());
-
-    if check.errors.is_empty() {
-        Ok(())
-    } else {
-        Err(check.errors)
-    }
+    check.errors
 }
 
 /// What a graph can rely on when it starts.
@@ -113,6 +161,10 @@ struct Check<'a> {
     flow: &'a Flow,
     all_ids: HashSet<&'a str>,
     errors: Vec<ValidationError>,
+    /// Inside a call, the names of the inputs it is given. Those are all the steps there can ask for.
+    given: Option<HashSet<String>>,
+    /// How many calls the steps being looked at are inside.
+    depth: usize,
 }
 
 impl<'a> Check<'a> {
@@ -280,6 +332,31 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// What a step says about checking its work and about failing.
+    fn failing(&mut self, agent: &AgentNode, id: &str) {
+        if agent.check.as_deref().is_some_and(|c| c.trim().is_empty()) {
+            self.errors.push(ValidationError::EmptyCheck(id.into()));
+        }
+        if agent.mode == StepMode::Plan && (agent.check.is_some() || agent.on_fail.is_some()) {
+            self.errors
+                .push(ValidationError::CheckWhilePlanning(id.into()));
+        }
+        let Some(on_fail) = &agent.on_fail else {
+            return;
+        };
+        if on_fail.retry > MOST_RETRIES {
+            self.errors.push(ValidationError::TooManyRetries(id.into()));
+        }
+        if let Some(flow) = &on_fail.flow {
+            if !self.flow.flows.contains_key(flow) {
+                self.errors.push(ValidationError::NoBackup {
+                    node: id.into(),
+                    flow: flow.clone(),
+                });
+            }
+        }
+    }
+
     fn node(&mut self, node: &'a Node, seen: &Seen<'a>) {
         let id = &node.id;
         match &node.kind {
@@ -287,6 +364,15 @@ impl<'a> Check<'a> {
                 if a.prompt.trim().is_empty() {
                     self.errors.push(ValidationError::EmptyPrompt(id.into()));
                 }
+                if a.manage && self.flow.flows.is_empty() {
+                    self.errors
+                        .push(ValidationError::NothingToManage(id.into()));
+                }
+                if a.manage && a.mode == StepMode::Plan {
+                    self.errors
+                        .push(ValidationError::ManageWhilePlanning(id.into()));
+                }
+                self.failing(a, id);
                 self.budget(&format!("node `{id}`"), a.budget_usd);
                 for (field, value) in [
                     ("max_turns", a.max_turns),
@@ -325,11 +411,43 @@ impl<'a> Check<'a> {
                 self.optional(id, &d.prompt, seen);
             }
             NodeKind::Flow(step) => {
+                for path in step.writes.iter().flatten() {
+                    if project_folder(path).is_err() {
+                        self.errors.push(ValidationError::BadFolder {
+                            node: id.clone(),
+                            path: path.clone(),
+                        });
+                    }
+                }
                 if step.body.nodes.is_empty() {
                     self.errors.push(ValidationError::BadFlowStep(id.clone()));
                 }
-                // The steps inside see what ran before this one, and nothing of it.
-                self.graph(&step.body, seen);
+                match &step.with {
+                    // A group of steps sees what ran before it.
+                    None => self.graph(&step.body, seen),
+                    // A call is given its inputs, and sees nothing else of the flow around it.
+                    Some(with) => {
+                        for (input, value) in with {
+                            if !is_id(input) {
+                                self.errors.push(ValidationError::BadCallInput {
+                                    node: id.clone(),
+                                    input: input.clone(),
+                                });
+                            }
+                            // What is given is worked out here, in the flow around.
+                            self.template(id, value, seen);
+                        }
+                        if self.depth >= MAX_CALL_DEPTH {
+                            self.errors.push(ValidationError::CallTooDeep(id.clone()));
+                            return;
+                        }
+                        let before = self.given.replace(with.keys().cloned().collect());
+                        self.depth += 1;
+                        self.graph(&step.body, &Seen::default());
+                        self.depth -= 1;
+                        self.given = before;
+                    }
+                }
             }
             NodeKind::Loop(l) => {
                 if !(1..=MAX_ITERATIONS).contains(&l.max_iterations) || l.body.nodes.is_empty() {
@@ -365,7 +483,7 @@ impl<'a> Check<'a> {
             };
             let node = node.to_string();
             let error = match reference(inner) {
-                Some(Ref::Input(input)) if !self.flow.meta.inputs.contains_key(&input) => {
+                Some(Ref::Input(input)) if !self.asks_for(&input) => {
                     ValidationError::UnknownInput { node, input }
                 }
                 Some(Ref::Output(target) | Ref::Feedback(target))
@@ -386,6 +504,14 @@ impl<'a> Check<'a> {
                 _ => continue,
             };
             self.errors.push(error);
+        }
+    }
+
+    /// Whether a step here may ask for this input: the flow's, or inside a call, what the call is given.
+    fn asks_for(&self, input: &str) -> bool {
+        match &self.given {
+            Some(given) => given.contains(input),
+            None => self.flow.meta.inputs.contains_key(input),
         }
     }
 

@@ -2,9 +2,13 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { splitConnectors, splitKeys, splitProposal, splitSkills, type ConnectorNeed, type SkillNeed } from "../../flow/agent";
 import type { About, ChatItem } from "../../flow/chat";
 import type { Talk } from "../../useChat";
+import { api } from "../../api";
 import { Answer } from "../Answer";
 import { LoaderCircle, Smartphone } from "../icons";
 import { PermissionCard } from "../PermissionCard";
+import { JobCard } from "./JobCard";
+import { toolTitle } from "../../flow/chat";
+import { canKeep, type FlowJob } from "../../flow/jobs";
 
 interface Props {
   talk: Talk;
@@ -22,12 +26,27 @@ interface Props {
   connectors?: (needs: ConnectorNeed[], about: About | undefined) => ReactNode;
   /** Draws the keys an answer said are needed. */
   keys?: (providers: string[]) => ReactNode;
+  /** Opens the file of a flow the model ran. */
+  onOpenFlow?: (path: string) => void;
+  /** Keeps what the model did as one flow. */
+  onKeep?: () => void;
 }
 
 const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
 
 /** Everything said and done, the latest at the bottom. */
-export function Transcript({ talk, who = "Claude", goesOn = "", welcome, proposal, skills, connectors, keys }: Props) {
+export function Transcript({
+  talk,
+  who = "Claude",
+  goesOn = "",
+  welcome,
+  proposal,
+  skills,
+  connectors,
+  keys,
+  onOpenFlow,
+  onKeep,
+}: Props) {
   const { items, busy } = talk.chat;
   const log = useRef<HTMLDivElement>(null);
   const said = useRef<HTMLDivElement>(null);
@@ -53,6 +72,9 @@ export function Transcript({ talk, who = "Claude", goesOn = "", welcome, proposa
     if (said.current) watching.observe(said.current);
     return () => watching.disconnect();
   }, []);
+
+  const stopJob = (job: FlowJob) => void api.jobStop(job.id);
+  const finished = canKeep(items.flatMap((item) => (item.type === "job" ? [item.job] : [])));
 
   /** The flow the last message was about, for the answers that follow it. */
   let about: About | undefined;
@@ -107,11 +129,13 @@ export function Transcript({ talk, who = "Claude", goesOn = "", welcome, proposa
           <div key={at} className="agent-step" data-dot={item.state}>
             <p className="agent-tool">
               <span className="sr-only">{TOOL_STATE[item.state]}: </span>
-              <strong>{item.name}</strong>
+              <strong>{toolTitle(item.name)}</strong>
               <span className="mono selectable">{item.summary}</span>
             </p>
           </div>
         );
+      case "job":
+        return <JobCard key={item.job.id} job={item.job} onOpen={onOpenFlow} onStop={stopJob} />;
       case "ask":
         return <PermissionCard key={at} ask={item} who={who} goesOn={goesOn} onAnswer={talk.answer} />;
       case "note":
@@ -145,6 +169,14 @@ export function Transcript({ talk, who = "Claude", goesOn = "", welcome, proposa
       <div ref={said} className="agent-said">
         {!items.length && welcome}
         {items.map(draw)}
+        {onKeep && finished && !busy && (
+          <div className="job-keep">
+            <button type="button" className="btn" onClick={onKeep}>
+              Keep these as one flow
+            </button>
+            <p className="hint">Opens the flows it ran, joined in order, so you can run them again without a model.</p>
+          </div>
+        )}
         {busy && (
           <p className="agent-working" data-waiting={talk.waiting || undefined}>
             <span aria-hidden="true" />

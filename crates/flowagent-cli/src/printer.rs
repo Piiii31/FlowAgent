@@ -100,6 +100,7 @@ impl<W: Write> Printer<W> {
             // Passing words for a screen that can replace them, and what only
             // picking a run up again needs.
             RunEvent::Doing { .. }
+            | RunEvent::Wrote { .. }
             | RunEvent::Given { .. }
             | RunEvent::Kept(_)
             | RunEvent::Session { .. }

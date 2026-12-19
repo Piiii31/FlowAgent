@@ -8,7 +8,8 @@ use std::io;
 
 const PLUGIN: &str = "flowagent";
 
-const BUILTIN: [(&str, &str); 8] = [
+const BUILTIN: [(&str, &str); 9] = [
+    ("conduct", include_str!("../builtin/conduct/SKILL.md")),
     ("connect", include_str!("../builtin/connect/SKILL.md")),
     ("handbook", include_str!("../builtin/handbook/SKILL.md")),
     ("keys", include_str!("../builtin/keys/SKILL.md")),

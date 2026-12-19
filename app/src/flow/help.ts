@@ -1,4 +1,4 @@
-// The words the app uses, for the welcome on Home, and what the help page says.
+// The words the app uses, for the welcome on the New page, and what the help page says.
 import { SHORTCUTS } from "./shortcuts";
 
 export const WORDS: { word: string; means: string }[] = [
@@ -63,7 +63,7 @@ export const WORDS: { word: string; means: string }[] = [
   },
 ];
 
-export type Place = "canvas" | "skills" | "history" | "schedules" | "settings";
+export type Place = "home" | "canvas" | "skills" | "history" | "schedules" | "settings";
 
 /** One thing a person wants to do, asked the way they would ask it. */
 export interface HelpItem {
@@ -72,7 +72,7 @@ export interface HelpItem {
 }
 
 export interface Topic {
-  id: "flow" | "claude" | "models" | "run" | "skills" | "n8n" | "share" | "money" | "wrong";
+  id: "flow" | "claude" | "manager" | "models" | "run" | "skills" | "n8n" | "share" | "money" | "wrong";
   name: string;
   items: HelpItem[];
   /** Where these things are done, when it is one place. */
@@ -98,9 +98,10 @@ export const TOPICS: Topic[] = [
       q("Where is the File menu?", "In the bar at the very top of the window, beside the name Noon, with Edit, View, Run and Help. It opens, saves and imports flows, and adds one flow to another."),
       q("How do I bring in another flow?", "Press File at the top of the window, then Add a flow to this one."),
       q("How do I use a whole flow as one step?", "Press Advanced, then Flow. Or press File at the top, then Add a flow as one step."),
+      q("How do I use a saved flow as a step of another?", "Press + and choose Call a flow in the Flow group. Pick a saved flow and say what to give it: you can give it what another step made. The called flow sees only what you give it, and it runs on the models it names."),
       q("How do I see the steps inside a card?", "Double-click it, and use the names above the canvas to go back."),
       q("Where are the flows I made?", "Under Flows in the sidebar. Every flow you save or open is listed there, newest first, so you can open it again with one press."),
-      q("How do I keep a flow to use again?", "Press the star beside its name. It waits on Home and under Templates."),
+      q("How do I keep a flow to use again?", "Press the star beside its name. It waits under Favorites on the Flows page."),
       q("How do I fold the sidebar?", "Press the small button right next to the name Noon at the top of the sidebar. Press it again to open it. The View menu at the top has the same choice."),
       q("How do I get more room?", "Use the buttons at the two ends of the toolbar to hide the lists. Drag the left edge of the right panel to size it, and double-click the edge for the usual width."),
     ],
@@ -111,7 +112,7 @@ export const TOPICS: Topic[] = [
     place: { view: "canvas", name: "Playground" },
     items: [
       q("How do I change the open flow with words?", "Say what to change on the Agent tab at the right. Nothing applies until you press Apply changes."),
-      q("Which model answers me in the chat?", "The one on the model button under the box. Claude Code and any model Noon runs itself (OpenRouter, OpenAI, a local one) can read your folder and, after you say yes, change it. Gemini, Codex and OpenCode only look and answer: a change they suggest comes as a flow for you to review."),
+      q("Which model answers me in the chat?", "The one on the model button under the box. Claude Code and any model Noon runs itself (OpenRouter, OpenAI, a local one) can read your folder and, after you say yes, change it. Gemini, Codex and OpenCode only look at your files: a change they suggest comes as a flow for you to review. They can still run your flows, after you say yes."),
       q("How do I give the chat a file or a command?", "In its box, type @ for a file of the working folder, or / for commands and skills."),
       q("How do I choose how much it asks me?", "Use the mode button under the box, or press Shift+Tab in the box."),
       q("What do the modes mean?", "Manual asks before it changes anything. Accept edits changes files in your folder without asking. Plan makes a plan first and shows Approve and Change the plan: after you approve, it goes ahead. Auto goes ahead and asks only about risky things such as deleting, installing or sending. Claude decides what is risky for itself, and Noon checks it for the other models."),
@@ -120,11 +121,27 @@ export const TOPICS: Topic[] = [
     ],
   },
   {
+    id: "manager",
+    name: "Let a model manage your flows",
+    place: { view: "home", name: "New" },
+    items: [
+      q("What does it mean to let a model manage flows?", "On the New page, the model you chat with can look at your saved flows, run them, and write new ones. It hands the work to flows and keeps itself for deciding and checking, so the job costs less and is done the same way each time."),
+      q("Can flows run on other models?", "Yes. Each flow names the models of its steps, and the manager can also run a whole flow on one model, such as a free one. So Claude can lead while cheaper models do the reading."),
+      q("Can flows run at the same time?", "Yes, up to four. The manager starts them and waits for each result, so three research flows can work at once and a last flow joins what they found."),
+      q("Can one flow use what another made?", "Yes. Give the next flow what the first one made: the manager does this by itself, and in a flow of your own you do it with a Call a flow step."),
+      q("How do I see what is running?", "Each flow it starts shows a card in the chat with what it is doing and what it has cost. Press Stop on a card to stop that flow, or Stop in the chat to stop everything."),
+      q("Will it ask before it runs a flow?", "Yes, in Ask, Accept edits and Plan. Only Auto goes ahead by itself. Looking at your flows never needs a yes."),
+      q("What can it spend?", "A flow costs what its steps cost. A chat starts no new flow once its flows together have cost five dollars, and tells you so."),
+      q("Can I keep what it did?", "Yes. When flows have finished, press Keep these as one flow under the chat. They open as one flow with a step for each, joined where one was given what another made, and you can run it again without any model in charge."),
+      q("Which models can do this?", "All of them: Claude Code, Gemini, Codex, OpenCode, and any model Noon runs itself (OpenRouter, OpenAI, Anthropic with a key, DeepSeek, Groq, Mistral, a local one). A model that has no way of its own to use Noon's tools asks for them in words, and Noon does it under the same rules."),
+    ],
+  },
+  {
     id: "models",
     name: "Use other models",
     place: { view: "settings", name: "Settings" },
     items: [
-      q("Do I need Claude Code?", "No. The first time you open Noon, Home shows every model you can connect: Claude Code, Gemini, Codex, OpenCode, a model on your own computer, or a key from a company such as OpenRouter or OpenAI. Pick any one, connect it, and you can start. Add more later in Settings, and give each step the model that suits it."),
+      q("Do I need Claude Code?", "No. The first time you open Noon, the New page shows every model you can connect: Claude Code, Gemini, Codex, OpenCode, a model on your own computer, or a key from a company such as OpenRouter or OpenAI. Pick any one, connect it, and you can start. Add more later in Settings, and give each step the model that suits it."),
       q("Can a step use a model that is not Claude?", "Yes. Pick one in the step's model list, or write its name with the provider first, such as ollama:llama3.1:8b. A name with no provider is Claude, so flows made before work as they did."),
       q("How do I use Gemini, Codex or OpenCode?", "Install their program, sign in to it once, then use a name such as gemini:gemini-2.5-pro, or opencode:anthropic/claude-sonnet-4-5 for OpenCode, which names the company and the model. Settings, under Other models, says whether the program is found and can install it for you."),
       q("What is a key, and how do I get one?", "A key (also called a token or an API key) is a long password from a company such as OpenRouter or OpenAI. You make it on their website, in the part called API keys or Keys, and paste it on that company's card in Settings, under Other models, then press Test. Ask the chat how to get one and it will say where to click."),
@@ -172,7 +189,7 @@ export const TOPICS: Topic[] = [
     name: "Bring in n8n workflows",
     place: { view: "canvas", name: "Playground" },
     items: [
-      q("How do I open a workflow from n8n?", "Drop its .json file on the window, or copy the workflow in n8n and press Ctrl+V on Home. You read what became of every node before anything opens, and nothing runs."),
+      q("How do I open a workflow from n8n?", "Drop its .json file on the window, or copy the workflow in n8n and press Ctrl+V on the New page. You read what became of every node before anything opens, and nothing runs."),
       q("Does Noon run the n8n workflow?", "No. Noon does not run n8n's nodes. It reads the file and writes each step in words, so that Claude can do the job. Read the steps before you run them."),
       q("What is left out?", "Triggers that need a server, such as webhooks, forms and chats, notes for people, code that cannot be run safely, and links that go back on themselves. The list says what was left out and why, node by node."),
       q("What happens to my keys and passwords?", "They are never imported. Noon does not read n8n's saved logins, and it removes keys it finds written in a node's settings. Do not share the original file."),
@@ -211,7 +228,7 @@ export const TOPICS: Topic[] = [
     place: { view: "settings", name: "Settings" },
     items: [
       q("A step failed. Do I pay for everything again?", "No. Press Run again from on Results or on Runs. Finished steps that have not changed are kept, not paid for again."),
-      q("How do I find out what is not set up?", "On Home, press Check my setup. It lists Claude Code, your folder, other models, GitHub, and the connectors and programs of the open flow, and says which need you. It costs nothing."),
+      q("How do I find out what is not set up?", "On the New page, press Check my setup. It lists Claude Code, your folder, other models, GitHub, and the connectors and programs of the open flow, and says which need you. It costs nothing."),
       q("Claude Code is not connected.", "Open Settings and look under Claude Code. It says what is wrong. If you use another model, set it up under Other models and give the steps that model."),
       q("A connector is red.", "It is not ready. Press its card to see why, or press Connect in the line over the canvas."),
       q("My Claude limit ran out in the middle of a run.", "The run stops and asks. Nothing is lost: the steps that finished and what the stopped step had done are kept. Choose to wait, to try again, or to carry on as another account or model."),

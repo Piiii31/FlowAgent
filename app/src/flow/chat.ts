@@ -1,6 +1,8 @@
 // The conversation with Claude, as the window shows it. Rust runs it and sends
 // what happens; this keeps the transcript.
 
+import type { FlowJob } from "./jobs";
+
 export type ChatMode = "ask" | "edits" | "plan" | "auto";
 
 /** The same shapes as Rust's `ChatUpdate`. */
@@ -16,6 +18,8 @@ export type ChatUpdate =
       input: Record<string, unknown>;
       /** An edit outside the folder or to what decides what may run in it. */
       risky: boolean;
+      /** What a flow would be let do by a yes, in words. */
+      wants: string[];
     }
   | { kind: "done"; costUsd: number; error: string | null; stopped: boolean }
   /** The id that continues this conversation later. */
@@ -40,6 +44,8 @@ export interface About {
 
 export type ChatItem =
   | { type: "you"; text: string; about?: About; elsewhere?: boolean }
+  /** A flow the model started: the card is kept up to date as the flow goes. */
+  | { type: "job"; job: FlowJob }
   | { type: "claude"; text: string }
   | { type: "tool"; id: string; name: string; summary: string; state: "running" | "ok" | "failed" }
   | (Omit<Asked, "kind"> & {
@@ -101,6 +107,8 @@ export type ChatAction =
   | { type: "unqueued"; at: number }
   | { type: "resumed"; conversation: Resumed }
   | { type: "remoteAsked"; folder: string }
+  /** How a flow the model started is going. */
+  | { type: "job"; job: FlowJob }
   | { type: "cleared" };
 
 export function chatReducer(chat: Chat, action: ChatAction): Chat {
@@ -137,6 +145,17 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
     }
     case "remoteAsked":
       return { ...chat, folder: action.folder, remote: { state: "connecting", url: null } };
+    case "job": {
+      // News of a flow of a conversation that was cleared has nowhere to go.
+      if (!chat.items.length) return chat;
+      const known = chat.items.some((item) => item.type === "job" && item.job.id === action.job.id);
+      const items = known
+        ? chat.items.map((item) =>
+            item.type === "job" && item.job.id === action.job.id ? { ...item, job: action.job } : item,
+          )
+        : [...chat.items, { type: "job" as const, job: action.job }];
+      return { ...chat, items };
+    }
     case "update":
       return hear(chat, action.update);
   }
@@ -229,8 +248,43 @@ const ACTS: Record<string, string> = {
   WebSearch: "search the web",
 };
 
+/** The tools for working with flows, whichever way the model calls them: Claude Code says
+    `mcp__noon__run_flow`, another model `run_flow`. `null` for any other tool. */
+export function flowTool(tool: string): FlowToolName | null {
+  const name = tool.startsWith("mcp__noon__") ? tool.slice("mcp__noon__".length) : tool;
+  return name in FLOW_TOOLS ? (name as FlowToolName) : null;
+}
+
+const FLOW_TOOLS = {
+  list_flows: { title: "List flows", does: "look at your saved flows" },
+  read_flow: { title: "Read flow", does: "read a saved flow" },
+  write_flow: { title: "Write flow", does: "save a new flow" },
+  run_flow: { title: "Run flow", does: "run a flow" },
+  start_flow: { title: "Start flow", does: "start a flow" },
+  wait_flow: { title: "Wait for flow", does: "wait for a flow" },
+  wait_any: { title: "Wait for any", does: "wait for whichever flow ends first" },
+  flow_status: { title: "Flow status", does: "check on its flows" },
+  stop_flow: { title: "Stop flow", does: "stop a flow" },
+  find_work: { title: "Find earlier work", does: "look for earlier work" },
+  propose_mission: { title: "Propose mission", does: "start a mission" },
+  continue_mission: { title: "Continue mission", does: "go on with a mission" },
+  set_piece: { title: "Write piece", does: "write a piece of the mission" },
+  start_piece: { title: "Start piece", does: "start a piece of the mission" },
+  mission_status: { title: "Mission status", does: "check on its mission" },
+  note_mission: { title: "Note on the board", does: "write on its mission's board" },
+};
+type FlowToolName = keyof typeof FLOW_TOOLS;
+
+/** The name a row of the transcript shows for a tool. */
+export function toolTitle(name: string): string {
+  const flow = flowTool(name);
+  return flow ? FLOW_TOOLS[flow].title : name;
+}
+
 /** What Claude asks to do, to finish "Claude wants to …". */
 export function askWords(tool: string): string {
   if (tool.startsWith("mcp__claude-in-chrome__")) return "use your Chrome";
+  const flow = flowTool(tool);
+  if (flow) return FLOW_TOOLS[flow].does;
   return ACTS[tool] ?? `use ${tool}`;
 }

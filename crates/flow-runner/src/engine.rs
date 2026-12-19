@@ -68,7 +68,10 @@ impl ClaudeCli {
 
 /// Writes the settings to a file only this user can read, and points
 /// `--mcp-config` at it. Dropping the value removes the file.
-fn private_file(args: &mut [String], config: &str) -> std::io::Result<tempfile::TempPath> {
+pub(crate) fn private_file(
+    args: &mut [String],
+    config: &str,
+) -> std::io::Result<tempfile::TempPath> {
     let mut file = tempfile::Builder::new().suffix(".json").tempfile()?;
     file.write_all(config.as_bytes())?;
     let path = file.into_temp_path();

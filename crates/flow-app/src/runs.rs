@@ -14,9 +14,13 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+use crate::conductor_http::bridged;
 use crate::connectors::Keychain;
 use crate::history::{History, NewRun, RunStatus, Trigger};
+use crate::library::Library;
+use crate::roles::fill_roles;
 use crate::run::{run_recorded, CALL_TIMEOUT};
+use crate::settings::Settings;
 use crate::tools::with_tools;
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,19 +135,26 @@ impl Runs {
             connectors: Default::default(),
             hooked: run.hooked,
             tools: None,
+            serve: Some(bridged()),
         };
+        // Calls with no steps yet are filled in: from the file's own flows, or the saved ones.
+        let mut flow = run.flow;
+        Library::new(data).expand(&mut flow)?;
+        // Kept before the roles are filled, so that what is kept runs on any computer.
+        let text = to_markdown(&flow).ok();
+        fill_roles(&mut flow, &Settings::load(data));
         // The tools the flow carries, and the values the person saved for them.
-        let mut options = with_tools(&Keychain, data, &run.flow, options);
-        let inputs = preflight(&run.flow, &options).map_err(|e| e.to_string())?;
+        let mut options = with_tools(&Keychain, data, &flow, options);
+        let inputs = preflight(&flow, &options).map_err(|e| e.to_string())?;
 
         let recorder = History::new(data)
             .start(NewRun {
-                flow: run.flow.meta.name.clone(),
+                flow: flow.meta.name.clone(),
                 workdir: options.workdir.clone(),
                 inputs,
                 trigger: Trigger::Manual,
                 source: run.source,
-                text: to_markdown(&run.flow).ok(),
+                text,
                 user_settings: options.user_settings,
             })
             .ok();
@@ -168,7 +179,7 @@ impl Runs {
         let runs = self.clone();
         let task_id = id.clone();
         let task = tokio::spawn(async move {
-            let (flow, id) = (run.flow, task_id);
+            let id = task_id;
             let events = {
                 let (sink, id) = (sink.clone(), id.clone());
                 move |event| {

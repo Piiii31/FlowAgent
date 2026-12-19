@@ -177,6 +177,16 @@ fn chat() {
             say(&asked);
             asked
         }
+        // How its connector settings reached it.
+        "settings" => {
+            let given = config_path().unwrap_or_default();
+            let said = match std::fs::read_to_string(&given) {
+                Ok(text) => format!("in a file: {text}"),
+                Err(_) => format!("on the command line: {given}"),
+            };
+            say(&said);
+            said
+        }
         text => {
             say(text);
             text.to_string()

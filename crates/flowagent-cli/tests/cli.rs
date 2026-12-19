@@ -509,3 +509,14 @@ fn import_keeps_terminal_codes_from_the_file_off_the_screen() {
     );
     drop(dir);
 }
+
+#[test]
+fn a_mission_is_checked_and_run_with_its_own_flows_filled_in() {
+    let (_dir, path) = temp_flow(
+        "---\nflowagent: 1\nname: Tiny web OS\n---\n```flow\nflows:\n  build:\n    nodes: [{id: write, type: agent, prompt: write, model: cheap}]\nnodes: [{id: files, type: flow, calls: build}]\n```\n",
+    );
+    let out = bin(&["check", &path]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = bin(&["run", &path]);
+    assert!(out.stdout.contains("Run this flow?"), "{}", out.stderr);
+}

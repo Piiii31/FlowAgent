@@ -12,6 +12,9 @@ use flow_core::parse;
 use flow_runner::{preflight, Approver, PreflightError, RunOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::library::Library;
+use crate::roles::fill_roles;
+use crate::settings::Settings;
 use crate::system::{Job, Scheduler};
 
 const DAYS: [&str; 7] = [
@@ -172,6 +175,7 @@ impl Schedule {
             keep_sessions: true,
             resume: Default::default(),
             tools: None,
+            serve: Some(crate::bridged()),
         }
     }
 }
@@ -210,7 +214,12 @@ impl Schedules {
         if !workdir.is_dir() {
             return Err(ScheduleError::NotAFolder(workdir));
         }
-        let flow = parse(&new.flow_text).map_err(|e| ScheduleError::BadFlow(e.to_string()))?;
+        let mut flow = parse(&new.flow_text).map_err(|e| ScheduleError::BadFlow(e.to_string()))?;
+        // Checked as it will run. What is copied is the text as it was given.
+        Library::new(&self.data)
+            .expand(&mut flow)
+            .map_err(ScheduleError::BadFlow)?;
+        fill_roles(&mut flow, &Settings::load(&self.data));
 
         let random = uuid::Uuid::new_v4().simple().to_string();
         let schedule = Schedule {

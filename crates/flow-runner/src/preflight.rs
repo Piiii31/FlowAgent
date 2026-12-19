@@ -8,12 +8,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flow_core::{validate, Flow, Graph, NodeKind, StepMode, ValidationError, EFFORTS};
+use flow_core::{validate, workers_of, Flow, Graph, NodeKind, StepMode, ValidationError, EFFORTS};
 
 use crate::hooked::Hooked;
 use crate::limit::LimitGate;
 
 use crate::skills::{build_plugin, find_skill, skill_search_dirs, SkillError};
+use crate::toolbox::Toolbox;
 
 /// What a checkpoint asks a person.
 #[derive(Debug, Clone)]
@@ -106,6 +107,36 @@ impl ToolHost {
     }
 }
 
+/// Something held while a step is using the tools it was given.
+pub type Kept = Box<dyn std::any::Any + Send>;
+
+type Serving = Pin<Box<dyn Future<Output = Result<(serde_json::Value, Kept), String>> + Send>>;
+
+/// Hands a step its tools over a connector of Noon's own: it gives the connector's settings,
+/// and something to hold while the step uses it.
+#[derive(Clone)]
+pub struct Serve(Arc<dyn Fn(Arc<dyn Toolbox>) -> Serving + Send + Sync>);
+
+impl Serve {
+    pub fn new<F, Fut>(serve: F) -> Self
+    where
+        F: Fn(Arc<dyn Toolbox>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(serde_json::Value, Kept), String>> + Send + 'static,
+    {
+        Serve(Arc::new(move |tools| Box::pin(serve(tools))))
+    }
+
+    pub(crate) fn serve(&self, tools: Arc<dyn Toolbox>) -> Serving {
+        (self.0)(tools)
+    }
+}
+
+impl std::fmt::Debug for Serve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Serve")
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RunOptions {
     pub inputs: BTreeMap<String, String>,
@@ -133,6 +164,9 @@ pub struct RunOptions {
     pub resume: BTreeMap<String, String>,
     /// Where tools are installed. Without it, a flow that uses tools is refused.
     pub tools: Option<ToolHost>,
+    /// How a step that starts flows is given its tools. Without it, a flow with such a step
+    /// is refused.
+    pub serve: Option<Serve>,
 }
 
 /// A step's result from an earlier run.
@@ -157,6 +191,8 @@ pub enum PreflightError {
     AppRemoved { node: String, server: String },
     #[error("node `{0}` uses a tool, which this program cannot run. Open the flow in the Noon app or command line")]
     NoToolHost(String),
+    #[error("node `{0}` starts flows of its own, which this program cannot do. Open the flow in the Noon app or command line")]
+    NoManager(String),
     #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`")]
     ToolMissing { node: String, tool: String },
     #[error("node `{0}` is a checkpoint or a plan step, so a person has to approve it (--auto-approve approves everything)")]
@@ -203,6 +239,10 @@ struct Needs {
     servers: Vec<(String, String)>,
     /// Node id and each tool it names.
     tools: Vec<(String, String)>,
+    /// The first step that starts flows of its own.
+    manager: Option<String>,
+    /// Some step falls back on a flow kept in the file.
+    backup: bool,
 }
 
 /// Everything that does not depend on the inputs, so that `check` refuses
@@ -245,6 +285,9 @@ pub(crate) fn plan(flow: &Flow, opts: &RunOptions) -> Result<Plan, PreflightErro
             return Err(PreflightError::AppRemoved { node, server });
         }
     }
+    if let (Some(node), None) = (needs.manager, &opts.serve) {
+        return Err(PreflightError::NoManager(node));
+    }
     for (node, name) in needs.tools {
         let Some(host) = &opts.tools else {
             return Err(PreflightError::NoToolHost(node));
@@ -282,6 +325,14 @@ fn inspect(flow: &Flow) -> Result<Needs, PreflightError> {
     }
     let mut needs = Needs::default();
     inspect_graph(&flow.graph, &mut needs)?;
+    // The flows the file keeps are looked at too when a step can start or fall back on one.
+    if needs.manager.is_some() || needs.backup {
+        for (_, worker) in workers_of(flow) {
+            if let Ok(worker) = worker {
+                inspect_graph(&worker.graph, &mut needs)?;
+            }
+        }
+    }
     Ok(needs)
 }
 
@@ -308,6 +359,13 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
                 skills(&a.skills);
                 if a.mode == StepMode::Plan {
                     needs.checkpoint.get_or_insert_with(|| node.id.clone());
+                }
+                if a.manage {
+                    needs.manager.get_or_insert_with(|| node.id.clone());
+                }
+                if let Some(on_fail) = &a.on_fail {
+                    model(&on_fail.model)?;
+                    needs.backup |= on_fail.flow.is_some();
                 }
                 for server in &a.mcp {
                     needs.servers.push((node.id.clone(), server.clone()));

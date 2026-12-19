@@ -263,3 +263,34 @@ fn an_output_step_round_trips_and_unknown_fields_are_refused() {
     assert!(parse(&text.replace("show: image", "shows: image")).is_err());
     assert!(parse(&text.replace("show: image", "show: hologram")).is_err());
 }
+
+const WITH_CALL: &str = "---\nflowagent: 1\nname: Swarm\n---\n# Swarm\n\n```flow\nnodes:\n  - { id: start, type: agent, prompt: pick a topic }\n  - id: research\n    type: flow\n    calls: Research\n    with:\n      subject: '{{start.output}}'\n    body:\n      nodes:\n        - { id: research_notes, type: agent, prompt: 'study {{inputs.subject}}' }\n      edges: []\nedges: [ start -> research ]\n```\n";
+
+#[test]
+fn a_call_is_read_and_written_back() {
+    let f = parse(WITH_CALL).unwrap();
+    let NodeKind::Flow(step) = &f.graph.nodes[1].kind else {
+        panic!("{:?}", f.graph.nodes[1].kind)
+    };
+    assert_eq!(step.calls.as_deref(), Some("Research"));
+    assert_eq!(
+        step.with
+            .as_ref()
+            .unwrap()
+            .get("subject")
+            .map(String::as_str),
+        Some("{{start.output}}")
+    );
+    assert_eq!(parse(&to_markdown(&f).unwrap()).unwrap(), f);
+    assert!(validate(&f).is_ok(), "{:?}", validate(&f));
+}
+
+#[test]
+fn a_group_of_steps_writes_no_call_fields() {
+    let written = to_markdown(&parse(WITH_FLOW_STEP).unwrap()).unwrap();
+    let steps = written.split("```flow").nth(1).unwrap();
+    assert!(
+        !steps.contains("with:") && !steps.contains("calls:"),
+        "{written}"
+    );
+}

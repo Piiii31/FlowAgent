@@ -83,8 +83,86 @@ fn main() {
             r#"{"type":"result","status":"success","stats":{"total_tokens":30,"input_tokens":20,"output_tokens":10}}"#,
         ]
     };
+    // A conversation in which the model asks for one of Noon's tools, in words.
+    let asking = asking(&prompt);
+    let lines: Vec<String> = match &asking {
+        Some(words) => {
+            if let Ok(path) = std::env::var("FAKE_CLI_LOG") {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(format!("{path}.rounds"));
+                if let Ok(mut file) = file {
+                    let _ = write!(file, "{}\n---\n{prompt}\n=====\n", args.join(" "));
+                }
+            }
+            said(codex, opencode, words)
+        }
+        None => lines.iter().map(|line| line.to_string()).collect(),
+    };
     let mut out = std::io::stdout();
     for line in lines {
         let _ = writeln!(out, "{line}");
+    }
+}
+
+/// What to answer in a conversation about Noon's tools, if this is one. What a tool
+/// gave comes back in the next prompt, so the latest result decides.
+fn asking(prompt: &str) -> Option<String> {
+    let call = |name: &str, arguments: &str| {
+        format!("<tool_call>{{\"name\": \"{name}\", \"arguments\": {arguments}}}</tool_call>")
+    };
+    let came = |name: &str| prompt.contains(&format!("<tool_result name=\"{name}\">"));
+    Some(
+        if came("mcp__noon__echo") && prompt.contains("echo: again") {
+            call("mcp__noon__echo", r#"{"text": "again"}"#)
+        } else if came("mcp__noon__echo") {
+            "the connector said hi".into()
+        } else if prompt.contains("keep calling") {
+            call("mcp__noon__echo", r#"{"text": "again"}"#)
+        } else if prompt.contains("use the connector") {
+            call("mcp__noon__echo", r#"{"text": "hi"}"#)
+        } else if came("run_flow") && prompt.contains("Permission denied") {
+            "You said no.".into()
+        } else if came("run_flow") && prompt.contains("42") {
+            "done: 42".into()
+        } else if came("list_flows") {
+            call("run_flow", r#"{"name": "research"}"#)
+        } else if prompt.contains("That block was not read") {
+            "Sorry.".into()
+        } else if prompt.contains("misspell it") {
+            call("list_flowz", "{}")
+        } else if prompt.contains("use the flows") {
+            format!("Let me see the flows.\n{}", call("list_flows", "{}"))
+        } else {
+            return None;
+        },
+    )
+}
+
+/// One answer of words, as each program prints it.
+fn said(codex: bool, opencode: bool, words: &str) -> Vec<String> {
+    let words = serde_json::to_string(words).unwrap_or_default();
+    if opencode {
+        vec![
+            r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#.into(),
+            format!(r#"{{"type":"text","sessionID":"ses_fake","part":{{"type":"text","text":{words}}}}}"#),
+            r#"{"type":"step_finish","sessionID":"ses_fake","part":{"type":"step-finish","reason":"stop","cost":0.001,"tokens":{"input":10,"output":5}}}"#.into(),
+        ]
+    } else if codex {
+        vec![
+            r#"{"type":"thread.started","thread_id":"t-1"}"#.into(),
+            format!(
+                r#"{{"type":"item.completed","item":{{"id":"m","type":"agent_message","text":{words}}}}}"#
+            ),
+            r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}"#.into(),
+        ]
+    } else {
+        vec![
+            r#"{"type":"init","session_id":"g-1","model":"gemini-2.5-pro"}"#.into(),
+            format!(r#"{{"type":"message","role":"assistant","content":{words}}}"#),
+            r#"{"type":"result","status":"success","stats":{"input_tokens":10,"output_tokens":5}}"#
+                .into(),
+        ]
     }
 }

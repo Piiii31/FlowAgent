@@ -16,7 +16,7 @@ import {
   withGraph,
   type Path,
 } from "./graph";
-import type { Flow, FlowNode, Graph, NodeType } from "./types";
+import type { Flow, FlowNode, FlowStepNode, Graph, NodeType } from "./types";
 
 // A step's name has nothing in it that a pattern would read as special.
 const named = (from: string) => `\\{\\{\\s*${from}\\.output\\s*\\}\\}`;
@@ -63,6 +63,8 @@ function give(node: FlowNode, from: string): FlowNode {
         : node;
     case "loop":
     case "flow": {
+      // A call is handed what it is given, in `with`: the line fills the first input still empty.
+      if (node.type === "flow" && node.with) return giveCall(node, from);
       if (allNodes(node.body).some((n) => "prompt" in n && uses(n.prompt ?? "", from))) return node;
       const entry = first(node.body);
       const nodes = node.body.nodes.map((n) => (entry.has(n.id) ? tell(n, from) : n));
@@ -74,7 +76,25 @@ function give(node: FlowNode, from: string): FlowNode {
   }
 }
 
+/** A call, given `from`'s answer in the first input that is empty, unless one already is. */
+function giveCall(node: FlowStepNode, from: string): FlowNode {
+  const given = node.with ?? {};
+  if (Object.values(given).some((text) => uses(text, from))) return node;
+  const empty = Object.keys(given).find((name) => !given[name].trim());
+  return empty ? { ...node, with: { ...given, [empty]: `{{${from}.output}}` } } : node;
+}
+
+/** A call with nothing in the inputs that were its answer. */
+function takeCall(node: FlowStepNode, from: string): FlowNode {
+  const given = node.with ?? {};
+  return {
+    ...node,
+    with: Object.fromEntries(Object.entries(given).map(([name, text]) => [name, withoutAnswer(text, from)])),
+  };
+}
+
 function take(node: FlowNode, from: string): FlowNode {
+  if (node.type === "flow" && node.with) return takeCall(node, from);
   const body = bodyOf(node);
   if (body) {
     const nodes = body.nodes.map((n) => take(n, from));

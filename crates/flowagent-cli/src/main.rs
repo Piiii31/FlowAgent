@@ -16,8 +16,8 @@ use clap::{Parser, Subcommand};
 use flow_app::providers::engine_for;
 use flow_app::tools::with_tools;
 use flow_app::{
-    data_dir, global_skills, run_recorded, web_hub, History, Keychain, NewRun, Recorder, Settings,
-    Trigger,
+    bridged, data_dir, fill_roles, global_skills, run_recorded, web_hub, History, Keychain,
+    Library, NewRun, Recorder, Settings, Trigger,
 };
 use flow_core::{parse, to_markdown, Flow};
 use flow_runner::{
@@ -151,6 +151,7 @@ async fn main() -> ExitCode {
                 timeout: Some(Duration::from_secs(timeout)),
                 keep_sessions: true,
                 on_limit: Some(LimitGate::patient(Duration::from_secs(wait_for_limit * 60))),
+                serve: Some(bridged()),
                 ..Default::default()
             };
             run(&file, inputs, workdir, yes, options).await
@@ -195,7 +196,10 @@ fn refuse(flow: &Flow, file: &Path, error: PreflightError) -> ExitCode {
 fn load(file: &Path) -> Result<Flow, String> {
     let text = std::fs::read_to_string(file)
         .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    parse(&text).map_err(|e| e.to_string())
+    let mut flow = parse(&text).map_err(|e| e.to_string())?;
+    // Calls with no steps yet are filled in: from the file's own flows, or the saved ones.
+    Library::new(&data_dir()).expand(&mut flow)?;
+    Ok(flow)
 }
 
 fn check(file: &Path) -> ExitCode {
@@ -252,10 +256,13 @@ async fn run(
         workdir,
         ..options
     };
+    // What runs has the person's models in it. What is kept in the history has the roles.
+    let mut ready = flow.clone();
+    fill_roles(&mut ready, &Settings::load(&data_dir()));
     // The tools the flow carries, and the values saved for them.
-    let options = with_tools(&Keychain, &data_dir(), &flow, options);
+    let options = with_tools(&Keychain, &data_dir(), &ready, options);
 
-    let values = match preflight(&flow, &options) {
+    let values = match preflight(&ready, &options) {
         Ok(values) => values,
         Err(e) => return refuse(&flow, file, e),
     };
@@ -275,7 +282,7 @@ async fn run(
     let engine = engine_for(&data, &Settings::load(&data), claude);
     let mut printer = Printer::new(std::io::stdout());
     let outcome = {
-        let running = run_recorded(&flow, Arc::new(engine), options, recorder, |event| {
+        let running = run_recorded(&ready, Arc::new(engine), options, recorder, |event| {
             printer.event(event)
         });
         tokio::select! {

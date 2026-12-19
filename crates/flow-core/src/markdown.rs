@@ -1,8 +1,31 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 
-use crate::model::{Edge, Flow, FlowMeta, Graph};
+use crate::call::plain_calls;
+use crate::model::{Edge, Flow, FlowMeta, Graph, Node, Note, Worker, Zone};
 
 const VERSION: u64 = 1;
+
+/// The line after which a shared file holds the files it brings. Nothing below it is part of
+/// the flow, so those files are never read by a model or shown as words of the flow.
+pub const FILES_MARK: &str = "<!-- noon:built-files -->";
+
+/// What the ```flow block holds.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Block {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    flows: BTreeMap<String, Worker>,
+    nodes: Vec<Node>,
+    #[serde(default)]
+    edges: Vec<Edge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    zones: Vec<Zone>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
@@ -54,20 +77,74 @@ pub fn parse(md: &str) -> Result<Flow, ParseError> {
     let (body, block) = split_flow_block(rest)?;
     let value: Value = serde_yaml_ng::from_str(&block).map_err(yaml_error("flow block"))?;
     check_edges(&value)?;
-    let graph: Graph = serde_yaml_ng::from_str(&block).map_err(yaml_error("flow block"))?;
+    let block: Block = serde_yaml_ng::from_str(&block).map_err(yaml_error("flow block"))?;
 
-    Ok(Flow { meta, body, graph })
+    Ok(Flow {
+        meta,
+        body,
+        graph: Graph {
+            nodes: block.nodes,
+            edges: block.edges,
+        },
+        flows: block.flows,
+        notes: block.notes,
+        zones: block.zones,
+    })
 }
 
 pub fn to_markdown(flow: &Flow) -> Result<String, ParseError> {
     let front = serde_yaml_ng::to_string(&flow.meta).map_err(yaml_error("front matter"))?;
-    let graph = serde_yaml_ng::to_string(&flow.graph).map_err(yaml_error("flow block"))?;
+    let block = Block {
+        flows: flow.flows.clone(),
+        nodes: flow.graph.nodes.clone(),
+        edges: flow.graph.edges.clone(),
+        notes: flow.notes.clone(),
+        zones: flow.zones.clone(),
+    };
+    let mut block = serde_yaml_ng::to_value(&block).map_err(yaml_error("flow block"))?;
+    leave_calls(&mut block, &flow.flows, &plain_calls(flow));
+    let graph = serde_yaml_ng::to_string(&block).map_err(yaml_error("flow block"))?;
     let body = if flow.body.is_empty() {
         String::new()
     } else {
         format!("{}\n\n", flow.body)
     };
     Ok(format!("---\n{front}---\n{body}```flow\n{graph}```\n"))
+}
+
+/// A call to a flow kept in this file is written as the call alone, with no copy of its
+/// steps: the flow is written once, and filled in again when the file is read. A copy that
+/// is no longer what the flow gives, because it was changed by hand, is written out.
+fn leave_calls(value: &mut Value, own: &BTreeMap<String, Worker>, plain: &BTreeSet<String>) {
+    match value {
+        Value::Mapping(map) => {
+            let ours = map
+                .get("calls")
+                .and_then(Value::as_str)
+                .is_some_and(|name| own.contains_key(name));
+            let same = map
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| plain.contains(id));
+            let empty = map
+                .get("body")
+                .and_then(|body| body.get("nodes"))
+                .and_then(Value::as_sequence)
+                .is_some_and(Vec::is_empty);
+            if ours && (same || empty) {
+                map.remove("body");
+            }
+            for (_, inner) in map.iter_mut() {
+                leave_calls(inner, own, plain);
+            }
+        }
+        Value::Sequence(list) => {
+            for inner in list.iter_mut() {
+                leave_calls(inner, own, plain);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The run of backticks or tildes, and the info string, of a fence line.
@@ -85,6 +162,10 @@ fn split_flow_block(markdown: &str) -> Result<(String, String), ParseError> {
     let mut lines = markdown.lines();
 
     while let Some(line) = lines.next() {
+        // A mark inside a fence is taken by the loop below, so only a real one ends the flow.
+        if line.trim_end() == FILES_MARK {
+            break;
+        }
         let Some((ticks, info)) = fence(line) else {
             body.push(line);
             continue;
@@ -118,6 +199,30 @@ fn split_flow_block(markdown: &str) -> Result<(String, String), ParseError> {
     Ok((body.join("\n").trim_matches('\n').to_string(), block))
 }
 
+/// A shared file as the flow's own text and, when it brings files, what follows the mark.
+pub fn split_brought(md: &str) -> (String, Option<String>) {
+    let text = md.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut open: Option<&str> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        match open {
+            Some(ticks) => {
+                if matches!(fence(bare), Some((end, "")) if end.starts_with(ticks)) {
+                    open = None;
+                }
+            }
+            None if bare.trim_end() == FILES_MARK => {
+                let rest = text[at + line.len()..].to_string();
+                return (text[..at].to_string(), Some(rest));
+            }
+            None => open = fence(bare).map(|(ticks, _)| ticks),
+        }
+        at += line.len();
+    }
+    (text, None)
+}
+
 /// Reports a malformed edge by name before serde turns it into a generic error.
 fn check_edges(graph: &Value) -> Result<(), ParseError> {
     if let Some(edges) = graph.get("edges").and_then(Value::as_sequence) {
@@ -128,6 +233,11 @@ fn check_edges(graph: &Value) -> Result<(), ParseError> {
     if let Some(nodes) = graph.get("nodes").and_then(Value::as_sequence) {
         for body in nodes.iter().filter_map(|node| node.get("body")) {
             check_edges(body)?;
+        }
+    }
+    if let Some(flows) = graph.get("flows").and_then(Value::as_mapping) {
+        for (_, worker) in flows {
+            check_edges(worker)?;
         }
     }
     Ok(())

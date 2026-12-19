@@ -215,7 +215,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         write(rest);
       },
     })),
-    // Gemini, Codex and OpenCode only look from here, so there is no mode to choose.
+    // Gemini, Codex and OpenCode only look at files from here, so there is no mode to choose.
     ...(who.looksOnly ? [] : MODES.filter((each) => auto || each.id !== "auto")).map((each): Choice => ({
       id: `mode:${each.id}`,
       section: "Mode",

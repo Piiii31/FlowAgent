@@ -5,6 +5,7 @@ mod voice;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flow_app::{data_dir, run_scheduled, Chat, ModelList, Planner, RunStatus, Runs};
@@ -58,7 +59,19 @@ fn main() -> ExitCode {
     if let Some(code) = scheduled_run() {
         return code;
     }
+    let runs = Runs::default();
+    let data = data_dir();
+    let window = Arc::new(OnceLock::new());
+    let conductor = commands::conductor_for(data.clone(), runs.clone(), window.clone());
+    // The connector for Claude Code. If it cannot start, the rest of the app is unaffected.
+    let bridge = tauri::async_runtime::block_on(flow_app::Bridge::start())
+        .map_err(|e| eprintln!("the flow tools for Claude Code could not start: {e}"))
+        .ok();
     let built = tauri::Builder::default()
+        .setup(move |app| {
+            let _ = window.set(app.handle().clone());
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Used from Rust only, so it need not watch the page for links.
@@ -69,14 +82,24 @@ fn main() -> ExitCode {
         )
         .manage(App {
             models: ModelList::default(),
-            runs: Runs::default(),
+            runs,
             planner: Planner::default(),
             chat: Chat::default(),
             installing: flow_app::install::Installing::default(),
-            data: data_dir(),
+            data,
+            conductor,
+            bridge,
         })
         .invoke_handler(tauri::generate_handler![
             commands::default_folder,
+            commands::jobs_list,
+            commands::job_stop,
+            commands::jobs_as_flow,
+            commands::mission_get,
+            commands::pack_flow,
+            commands::save_pack,
+            commands::brought_files,
+            commands::receive_flow,
             voice::voice_typing,
             commands::chat_send,
             commands::chat_answer,
@@ -112,6 +135,7 @@ fn main() -> ExitCode {
             commands::favorites_list,
             commands::library_list,
             commands::library_forget,
+            commands::flow_expand,
             commands::favorite_add,
             commands::favorite_open,
             commands::favorite_remove,
@@ -197,6 +221,7 @@ fn main() -> ExitCode {
         }
         let state = handle.state::<App>();
         let runs = state.runs.stop_all();
+        state.conductor.stop_all();
         // And one kept for Remote Control could still be reached.
         state.chat.close();
         if runs > 0 {
